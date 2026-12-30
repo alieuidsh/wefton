@@ -1,0 +1,10 @@
+/* The opening is self-contained. Keep later chapters readable without scripts. */
+body[data-prefix] {background:var(--sky)}
+section:not(.hero),.pipe-scene {min-height:0;height:auto!important;padding:24px;overflow:visible}
+section:not(.hero) .headline,.world,section:not(.hero) .scene-canvas,section:not(.hero) .shaft-label,nav button,.install button,.end-links button {display:none!important}
+h2.screen-reader,.copy,.caption,.install,.end-note,.end-links {
+    position:static!important;transform:none!important;clip-path:none;width:auto!important;height:auto;
+    max-width:760px;overflow:visible;margin:20px auto;text-align:left;visibility:visible!important
+}
+h2 {font-size:1.7em}
+.install code {overflow-wrap:anywhere}
