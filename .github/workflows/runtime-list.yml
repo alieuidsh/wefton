@@ -202,9 +202,16 @@ jobs:
         # The check fails closed: if passwordless sudo still works, the job
         # stops here instead of running vendor code with sudo available.
         run: |
-          sudo rm -f /etc/sudoers.d/*
+          # One root shell does both: the runner's own user may be unable to
+          # list /etc/sudoers.d, so a glob expanded outside it removes nothing.
+          sudo sh -euc '
+            find /etc/sudoers.d -mindepth 1 -maxdepth 1 ! -type d -delete
+            sed -i "/NOPASSWD/d" /etc/sudoers
+          '
+          sudo -k
           if sudo -n true 2>/dev/null; then
             echo "passwordless sudo is still available; refusing to run vendor code" >&2
+            sudo -n -l >&2 || true
             exit 1
           fi
       - name: Build the wefton used by the candidate probe
