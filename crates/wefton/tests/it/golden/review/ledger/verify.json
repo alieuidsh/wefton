@@ -1,0 +1,27 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview ledger verify [--bundle <path>] [--project <id>] [--task <id>] [--json] [--data-dir <path>] / verify a run bundle or live run / 驗證執行包或即時執行\nPurpose / 用途: verify a run bundle or live run / 驗證執行包或即時執行\nOptions / 選項:\n  --bundle <path>: bundle path / 執行包路徑\n  --project <id>: project id / 專案編號\n  --task <id>: task id / 任務編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review ledger verify --bundle /tmp/demo-run-9.bundle --project demo\nNext: Check the task's next step / 下一步：查看任務的下一步\n  wefton task show task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--bundle",
+      "<DATA>/missing.json"
+    ],
+    "exit": 1,
+    "stderr": "error: cannot read the bundle file / 無法讀取執行包檔案 (reason=ledger_bundle_unreadable)\n",
+    "stdout": ""
+  }
+}

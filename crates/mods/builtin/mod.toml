@@ -1,0 +1,13 @@
+format_version = 1
+id = "builtin"
+version = "0.1.0"
+min_wefton = "0.1.0"
+[review]
+mode = "standard"
+max_rework_rounds = 3
+confirm_repair = true
+repair_files = 3
+repair_lines = 60
+blocks_after_first = "serious"
+[checks]
+rerun_failed_once = true

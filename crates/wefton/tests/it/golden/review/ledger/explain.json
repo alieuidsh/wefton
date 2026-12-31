@@ -1,0 +1,29 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview ledger explain [--task <id>] [--choice <id>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / explain a model choice / 解釋模型選擇\nPurpose / 用途: explain a model choice / 解釋模型選擇\nOptions / 選項:\n  --task <id>: task id / 任務編號\n  --choice <id>: choice id / 選擇編號\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review ledger explain --task task-7 --choice choice-3 --project demo --actor human:you\nNext: Browse ledger history / 下一步：瀏覽帳本歷史\n  wefton review ledger query --project demo --actor human:you --limit 20\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--task",
+      "golden"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": ""
+  }
+}

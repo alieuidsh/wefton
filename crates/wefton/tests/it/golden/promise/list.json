@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\npromise list [--after <id>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list the project's promises / 列出專案的承諾\nPurpose / 用途: list the project's promises / 列出專案的承諾\nOptions / 選項:\n  --after <id>: continue after this promise id / 從此承諾編號之後繼續\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton promise list --project demo --actor human:you\nNext: Mark a promise done / 下一步：將承諾標記為已完成\n  wefton promise done promise_example --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing input: project (--project); run `wefton project open` in your project folder first\n",
+    "stdout": ""
+  }
+}

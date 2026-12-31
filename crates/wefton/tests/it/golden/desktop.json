@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndesktop start [--app <command>] [--display <number>] [--json] [--data-dir <path>] / start the turn’s private display with an optional app. Install only the packages listed by wefton doctor. / 啟動本回合的私人顯示器，可附帶應用程式。只需安裝 wefton doctor 列出的套件\ndesktop tree [--json] [--data-dir <path>] / show the app's accessible element tree / 顯示應用程式的無障礙元素樹\ndesktop find <text> [--json] [--data-dir <path>] / find accessible elements by text or /regex/ / 依文字或 /正則/ 尋找無障礙元素\ndesktop act [<target>] <action> [<value>] [--append] [--replace] [--json] [--data-dir <path>] / act on a control, point or front window / 操作控制項、座標或前景視窗\ndesktop batch - [--json] [--data-dir <path>] / run the first 24 desktop actions from stdin / 從標準輸入執行前 24 個桌面動作\ndesktop shot [--out <path>] [--area <x,y,w,h>] [--json] [--data-dir <path>] / save a screenshot of the private display to a file / 將私人顯示的螢幕截圖存檔\ndesktop stop [--json] [--data-dir <path>] / stop the private display session / 停止私人顯示工作階段\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: desktop needs a verb (start|tree|find|act|batch|shot|stop). Start with wefton desktop start --app <command> / desktop 需要動詞（start|tree|find|act|batch|shot|stop），請先用 wefton desktop start --app <命令>\n",
+    "stdout": ""
+  }
+}

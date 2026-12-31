@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndispatch telemetry [--project <id>] [--actor <actor>] [--idle-minutes <minutes>] [--throughput-minimum <n>] [--throughput-window-minutes <minutes>] [--json] [--data-dir <path>]\nPurpose / 用途: Plan, launch, and track dispatched work with telemetry. / 規劃、啟動並以遙測追蹤派工。\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --idle-minutes <minutes>: idle minutes / 閒置分鐘數\n  --throughput-minimum <n>: minimum completions / 最低完成數\n  --throughput-window-minutes <minutes>: window minutes / 區間分鐘數\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton dispatch telemetry --project demo --actor human:you --idle-minutes 10\nNext: Check the tier deadline / 下一步：檢查層級期限\n  wefton dispatch check --project demo --actor human:you --tier T1 --elapsed-minutes 20\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "goal_id | task_id | attempt_id | kind | runtime | model | effort | tier | wall_s | verdict | quota_pct | cost_usd\nfirst-pass rate per task over retained rows (older rows are folded into lifetime totals below) / 每任務首審通過率（僅保留列；較舊列已併入下方累計）：-% (pass 0, fail 0, inconclusive 0 shown separately / 無結論 0 另外列出)\nlifetime totals including folded rows / 含已彙總列的累計：attempts 0 | pass 0 | fail 0 | inconclusive 0\ninconclusive attempts (all, including retried tasks) / 無結論嘗試總數（含已重試任務）：0\noptimiser table (rule-based routing input, lifetime totals including folded rows; no automatic learning yet) / 最佳化輸入表（累計含已彙總列；目前僅規則路由，尚無自動學習）：\n"
+  }
+}

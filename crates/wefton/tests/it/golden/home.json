@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nhome open [<path>] [--proposed] [--only <path,path>] [--actor <actor>] [--project <id>] [--task <id>] [--data-dir <path>] [--json] / open one file or folder of this computer, read-only, to the project's agents (or one task's); --proposed opens what the project's files name / 將這台電腦的一個檔案或資料夾以唯讀方式開放給專案（或單一任務）的代理；--proposed 開放專案檔案所指名的路徑\nhome close <path> [--actor <actor>] [--project <id>] [--task <id>] [--data-dir <path>] [--json] / close an opened path / 關閉已開放的路徑\nhome list [--project <id>] [--data-dir <path>] [--json] / list the project's opened paths and what is proposed / 列出專案已開放的路徑與提議開放的路徑\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: pass --project <id> / 請提供 --project <id>\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: use: wefton home <open|close|list> [<path>] [--proposed [--only <path,path>]] [--task <id>] --project <id> [--actor <actor>] [--data-dir <path>] [--json] / 用法：wefton home <open|close|list> [<路徑>] [--proposed [--only <路徑,路徑>]] [--task <id>] --project <id>\n",
+    "stdout": ""
+  }
+}

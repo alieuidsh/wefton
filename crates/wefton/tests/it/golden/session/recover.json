@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsession recover --project <id> [--session <id>] [--dry-run] [--json] [--data-dir <path>] / recover interrupted work / 復原中斷的工作\nPurpose / 用途: recover interrupted work / 復原中斷的工作\nOptions / 選項:\n  --project <id> (required / 必要): project id / 專案編號\n  --session <id>: session id / 工作階段編號\n  --dry-run: preview only / 僅預覽\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton session recover --project demo\nNext: List remaining held work / 下一步：列出剩餘暫停的工作\n  wefton session holds --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 6,
+    "stderr": "",
+    "stdout": "recovery_arguments_invalid Refused: check the project and session arguments. / 已拒絕：請檢查專案與工作階段參數。\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 6,
+    "stderr": "",
+    "stdout": "recovery_arguments_invalid Refused: check the project and session arguments. / 已拒絕：請檢查專案與工作階段參數。\n"
+  }
+}

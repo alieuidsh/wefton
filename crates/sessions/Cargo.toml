@@ -1,0 +1,45 @@
+[package]
+name = "wefton-sessions"
+description = "Coordinate authorized session turns and crash recovery."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+test-runtime = []
+
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-execution-ports = { path = "../execution-ports" }
+wefton-feature-ports = { path = "../feature-ports" }
+wefton-messages = { path = "../messages" }
+wefton-mods = { path = "../mods" }
+wefton-session-rules = { path = "../session-rules" }
+wefton-service = { path = "../service" }
+wefton-task-rules = { path = "../task-rules" }
+wefton-policy-rules = { path = "../policy-rules" }
+wefton-review-rules = { path = "../review-rules" }
+wefton-agents = { path = "../agents" }
+wefton-skills = { path = "../skills" }
+wefton-usage = { path = "../usage" }
+wefton-usage-rules = { path = "../usage-rules" }
+wefton-dispatcher-rules = { path = "../dispatcher-rules" }
+
+[dev-dependencies]
+wefton-process = { path = "../process", features = ["test-door"] }
+wefton-testkit = { path = "../testkit" }
+wefton-host-state = { path = "../host-state" }
+wefton-messages = { path = "../messages" }
+wefton-review = { path = "../review" }
+wefton-transports = { path = "../transports" }
+wefton-skills = { path = "../skills" }
+wefton-isolation-rules = { path = "../isolation-rules" }
+
+[lints]
+workspace = true

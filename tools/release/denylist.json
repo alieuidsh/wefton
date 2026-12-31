@@ -1,0 +1,10 @@
+{
+  "private-ip": "\\b(?:10\\.(?:[0-9]{1,3}\\.){2}[0-9]{1,3}|192\\.168\\.[0-9]{1,3}\\.[0-9]{1,3}|172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9]{1,3}\\.[0-9]{1,3})\\b",
+  "linux-user-path": "(?i)/home/[a-z][a-z0-9_.-]*",
+  "windows-user-path": "(?i)[a-z]:\\\\{1,2}users\\\\{1,2}[^\\\\\\s\"\\x00][^\\\\\\r\\n\"\\x00]*",
+  "private-host": "(?i)(?:(?<![!])\\b(?!self\\.)[a-z0-9][a-z0-9-]+\\.(?:internal|corp|local)\\b(?=$|[\\x00\\s\"\\'/:\\])}>])|(?<![!])\\b(?!self\\.)[a-z0-9][a-z0-9-]+\\.(?:internal|corp)\\b(?=[,.;](?:[\\s\\x00]|\\xc2\\xa0|$))|(?:(?<![!])\\b(?=[a-z0-9-]*[0-9-])|\\b(?:host(?:\\s+is)?|ssh|at|on|to)\\s+(?<![!])\\b)(?!self\\.)[a-z0-9][a-z0-9-]+(?:\\.[a-z0-9][a-z0-9-]*)*\\.local\\b(?=[,.;](?:[\\s\\x00]|\\xc2\\xa0|$)))",
+  "credential": "(?i)\\b(?:api[_-]?key|password|secret|token)[\"']?\\s*[:=]\\s*[\"']?[a-z0-9_+/=-]{20,}(?=[\"'\\s,;}\\]\\x00]|$)",
+  "private-key": "-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
+  "token-prefix": "\\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}\\b|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})",
+  "bearer-header": "(?i)\\bauthorization\\s*:\\s*bearer\\s+[a-z0-9._~+/-]{10,}"
+}

@@ -1,0 +1,19 @@
+[package]
+name = "wefton-isolation-rules"
+description = "Construct effective isolated-launch policy from authorized inputs."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-process = { path = "../process", features = ["test-door"] }

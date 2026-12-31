@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nagent ask [--project <id>] [--actor <actor>] --agent <agentId> --task <id> [--task-text <text>] [--request-id <id>] [--from <sender>] [--data-dir <path>] [--model <model>] [--effort <effort>] [--context <policy>] [--run] [--require-resource <resource>] [--tier <T0..T3>] / Give an agent the stored task brief. Use --task-text to supply a missing brief. --run also runs the session inline. --require-resource works only in builds that support resource requests. / 將已儲存的任務簡報交給代理。若尚無簡報，請用 --task-text 提供。--run 會一併在線執行工作階段。--require-resource 僅適用於支援資源請求的建置。\nagent list [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list project seats and why a seat cannot start / 列出專案席位及無法啟動的原因\nagent retire [<agent>] [--agent <id-or-name>] [--actor <actor>] [--project <id>] [--data-dir <path>] [--keep-refs] [--keep-state] / retire an agent / 將代理退役\nagent spawn --name <name> [--task-title <title>] [--project <id>] [--actor <actor>] [--role <role>] [--runtime <runtime>] [--model <model>] [--effort <effort>] [--task-text <text>] [--from <sender>] [--request-id <id>] [--seat] [--data-dir <path>] [--author-runtime <runtime>] [--tier <T0..T3>] / first spawn the leader itself (agent spawn --role leader takes the lead; add --seat for no first turn) or elect one (leader acquire, or project open takes the lead), or pass --from, then spawn; --task-title is required except for reviewer and --seat; --seat creates the seat and queues no turn / 第一次請先建立 leader 本人（agent spawn --role leader 會自行接手領導，不排首回合就加 --seat）或選出 leader（leader acquire，或以 project open 接手領導），或指定 --from，再 spawn；--task-title 除 reviewer 與 --seat 外皆必填；--seat 只建席位不排回合\nagent set-model [<agent>] [--agent <id-or-name>] [--actor <actor>] [--project <id>] [--data-dir <path>] [--model <model>] [--effort <effort>] [--route-default] / set an agent's model / 設定代理的模型\nagent resume [<agent>] [--actor <actor>] [--project <id>] [--agent <id-or-name>] [--data-dir <path>] / resume a paused agent / 恢復已暫停的代理\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: agent requires ask, list, retire, spawn, set-model, resume / agent 需要 ask、list、retire、spawn、set-model、resume\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: agent requires ask, list, retire, spawn, set-model, resume / agent 需要 ask、list、retire、spawn、set-model、resume\n",
+    "stdout": ""
+  }
+}

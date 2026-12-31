@@ -1,0 +1,30 @@
+{"skill":"wefton-leader","prompt":"Show the leader overview orientation map and available deeper skills.","should_trigger":true}
+{"skill":"wefton-leader","prompt":"Which leader-only permissions exist in wefton and which skill covers each step?","should_trigger":true}
+{"skill":"wefton-leader","prompt":"Give me the top-level wefton leader tier map before I start coordinating.","should_trigger":true}
+{"skill":"wefton-leader","prompt":"請列出負責人第一層導覽與可按需載入的進階技能清單。","should_trigger":true}
+{"skill":"wefton-leader","prompt":"Where do I find the entry map for wefton leader responsibilities?","should_trigger":true}
+{"skill":"wefton-leader","prompt":"Refactor the SQLite connection pool retry loop in crates/storage.","should_trigger":false}
+{"skill":"wefton-leader","prompt":"Write a unit test for UTF-8 boundary slicing in dead_ends.rs.","should_trigger":false}
+{"skill":"wefton-leader","prompt":"Check why clippy warns about int_plus_one in context_l2.rs.","should_trigger":false}
+{"skill":"wefton-leader","prompt":"請幫我把這段 Rust 程式碼的排序邏輯改為穩定排序。","should_trigger":false}
+{"skill":"wefton-leader","prompt":"Compare gzip and zstd compression ratios for log archives.","should_trigger":false}
+{"skill":"wefton-handover","prompt":"A worker report just landed with PASS verdict; walk me through handover verification and task close.","should_trigger":true}
+{"skill":"wefton-handover","prompt":"Explain how policy.review.mode t3-only and off affect auto-review delivery and audit.","should_trigger":true}
+{"skill":"wefton-handover","prompt":"Can an agent call override_diversity when no cross-vendor reviewer is available?","should_trigger":true}
+{"skill":"wefton-handover","prompt":"審查通過後交付給負責人時，結案前應該確認哪些項目？","should_trigger":true}
+{"skill":"wefton-handover","prompt":"What happens on a FAIL review verdict vs a sampled review delivery?","should_trigger":true}
+{"skill":"wefton-handover","prompt":"Open two new worker seats and one reviewer seat for project alpha.","should_trigger":false}
+{"skill":"wefton-handover","prompt":"Format a Markdown table comparing PostgreSQL index types.","should_trigger":false}
+{"skill":"wefton-handover","prompt":"Debug why git worktree add failed on a locked branch.","should_trigger":false}
+{"skill":"wefton-handover","prompt":"幫我寫一段 bash 腳本定期清理暫存目錄。","should_trigger":false}
+{"skill":"wefton-handover","prompt":"Explain the difference between TCP keepalive and HTTP/2 ping frames.","should_trigger":false}
+{"skill":"wefton-dispatch","prompt":"The dispatcher emitted SEATS_NEEDED t1: worker x2, reviewer x1 — what must the leader do?","should_trigger":true}
+{"skill":"wefton-dispatch","prompt":"Handle a RETURN directive from the dispatcher with missing acceptance criteria.","should_trigger":true}
+{"skill":"wefton-dispatch","prompt":"Verify the exact DISPATCH line syntax and which fields the host validates.","should_trigger":true}
+{"skill":"wefton-dispatch","prompt":"派發員回報 SEATS_NEEDED 或第三次 FAIL 交回負責人時該怎麼處理？","should_trigger":true}
+{"skill":"wefton-dispatch","prompt":"Why was the dispatcher refused with agent_spawn_forbidden when trying to open a seat?","should_trigger":true}
+{"skill":"wefton-dispatch","prompt":"Close task t9 after verifying the final review PASS verdict.","should_trigger":false}
+{"skill":"wefton-dispatch","prompt":"Optimize the CSS grid layout for mobile viewports.","should_trigger":false}
+{"skill":"wefton-dispatch","prompt":"Parse an ISO-8601 timestamp string into Unix milliseconds in Rust.","should_trigger":false}
+{"skill":"wefton-dispatch","prompt":"說明 Linux bubblewrap 只讀掛載根目錄的原理。","should_trigger":false}
+{"skill":"wefton-dispatch","prompt":"Benchmark serde_json deserialization of 10k records.","should_trigger":false}

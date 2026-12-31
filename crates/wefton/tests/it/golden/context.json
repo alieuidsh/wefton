@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ncontext set [--agent <id>] [--context <policy>] [--actor <actor>] [--project <id>] [--json] [--data-dir <path>]\ncontext show [--agent <id>] [--task <id>] [--context <policy>] [--role <role>] [--memory] [--offset <bytes>] [--max-bytes <bytes>] [--actor <actor>] [--project <id>] [--json] [--data-dir <path>]\ncontext clear [--agent <id>] [--project <id>] [--json] [--data-dir <path>]\n"
+  },
+  "invalid": {
+    "args": [
+      "--data-dir"
+    ],
+    "exit": 2,
+    "stderr": "error: option --data-dir needs a value\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: unknown or missing subcommand\n",
+    "stdout": ""
+  },
+  "volatile": "udb"
+}

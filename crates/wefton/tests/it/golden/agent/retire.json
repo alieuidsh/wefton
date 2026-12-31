@@ -1,0 +1,28 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nagent retire [<agent>] [--agent <id-or-name>] [--actor <actor>] [--project <id>] [--data-dir <path>] [--keep-refs] [--keep-state] / retire an agent / 將代理退役\nPurpose / 用途: retire an agent / 將代理退役\nOptions / 選項:\n  [<agent>] (positional / 位置參數)\n  --agent <id-or-name>: agent id or name / 代理編號或名稱\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --keep-refs: keep references / 保留參照\n  --keep-state: keep state / 保留狀態\nExample / 例如:\n  wefton agent retire --project demo --actor human:you worker-1 --keep-refs\nNext: Spawn a replacement / 下一步：產生替代代理\n  wefton agent spawn --project demo --actor human:you --name worker-2 --task-title \"take over\" --task-text \"take over open work\"\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "golden",
+      "--actor",
+      "human:golden"
+    ],
+    "exit": 1,
+    "stderr": "error: agent retirement refused (reason: agent_not_found) (reason=agent_not_found)\n",
+    "stdout": ""
+  }
+}

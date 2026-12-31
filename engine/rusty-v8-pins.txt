@@ -1,0 +1,17 @@
+# Pinned prebuilt V8 inputs for the engine build (Linux x86_64, release,
+# simdutf): the only V8 source this build accepts. A stranger fetches
+# exactly these with scripts/fetch-v8-inputs.sh, which checks every size
+# and hash here before and after unpacking; scripts/build-release.sh
+# re-checks the unpacked hashes at every build and refuses anything else.
+# Address, version and file names are as published by the rusty_v8
+# project; sizes and hashes were taken from the approved archives.
+version 150.4.0
+url https://github.com/denoland/rusty_v8/releases/download/v150.4.0
+file-archive librusty_v8_simdutf_release_x86_64-unknown-linux-gnu.a.gz
+size-archive-packed 38799023
+sha-archive-packed f48762ca10d1f1fc605a441c5ae430ec8ce1e9e80f14d78fbc42cb878c30b476
+size-archive 186655126
+archive 8c65c63246328268277bbc87e2a32128dd07f54c6e5438ac68e5b44e0b855a75
+file-bindings src_binding_simdutf_release_x86_64-unknown-linux-gnu.rs
+size-bindings 39884
+bindings 7727826ae479bdb645e807239fb12d1f8e2e23de7a6cf16f5ee592690d1d8506

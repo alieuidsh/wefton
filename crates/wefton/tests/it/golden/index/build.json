@@ -1,0 +1,27 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nindex build [--repo <id>] [--repo-root <path>] [--rev <commit>] [--space <id>] [--force-full] [--exclude <glob>] [--data-dir <path>] [--json] / build or incrementally update a code index generation / 建置或增量更新程式碼索引世代\nPurpose / 用途: build or incrementally update a code index generation / 建置或增量更新程式碼索引世代\nOptions / 選項:\n  --repo <id>: repository id / 倉庫編號\n  --repo-root <path>: repo root path / 倉庫根路徑\n  --rev <commit>: commit revision / 提交版本\n  --space <id>: space id / 空間編號\n  --force-full: force full rebuild / 強制完整重建\n  --exclude <glob>: exclude pattern / 排除樣式\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton index build --repo demo --repo-root /srv/demo\nNext: Show index status / 下一步：顯示索引狀態\n  wefton index status --repo demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown index option `--golden-unknown-option` / 未知的 index 選項 `--golden-unknown-option`\",\"messageZh\":\"未知的 index 選項 `--golden-unknown-option`\",\"ok\":false,\"reason\":\"index_unknown_option\"}\n"
+  },
+  "minimal": {
+    "args": [
+      "--repo-root",
+      "<DATA>/missing"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"RuntimeFailure\",\"message\":\"git rev-parse failed\",\"messageZh\":\"指令被拒絕（原因代碼：No such file or directory (os error 2)）；英文說明見 message\",\"ok\":false,\"reason\":\"No such file or directory (os error 2)\"}\n"
+  }
+}

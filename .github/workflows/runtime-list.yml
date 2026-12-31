@@ -1,0 +1,431 @@
+# .github/workflows/runtime-list.yml
+# Keyless signing of the runtime list: a Sigstore attestation bound to this
+# workflow on main. No job holds a private key.
+#
+# Privilege split:
+#   bootstrap  write       manual first release only, copies one Git blob
+#   observe    write       fetches pointers without executing vendor code,
+#                          then publishes the checked observation file
+#   candidate  read-only   runs vendor CLIs inside the product's candidate probe
+#   check      read-only   re-derives rows without executing anything,
+#                          writes the exact payload to attest
+#   attest     OIDC        first-party actions and one sha256 check only
+#   verify     read-only   assembles the envelope, runs the product verifier
+#   publish    write       pushes one sha-checked file to the runtime-list branch
+#
+# Default permissions are read-only; each job declares only what it needs.
+# Only the attest job may mint an OIDC token.
+# Every value that reaches a `run:` step comes through `env:`, never
+# inline `${{ }}`.
+name: runtime-list
+
+on:
+  # An urgent deny entry is signed right after it merges: a push to main
+  # that touches the list sources runs the workflow at once. No other push
+  # can trigger it (branch and path filters), and there is still no
+  # pull_request / pull_request_target trigger, so fork PRs reach no job.
+  push:
+    branches: [main]
+    paths:
+      - tools/runtime-list/clis.json
+      - tools/runtime-list/pins.json
+      - tools/runtime-list/deny.json
+  schedule:
+    - cron: "*/30 * * * *" # Cheap wake; per-vendor state decides when to look
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: "Create the missing branch from the signed list in the initial commit"
+        type: boolean
+        default: false
+      force_renew:
+        description: "Re-sign even when nothing changed"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: runtime-list
+  cancel-in-progress: false
+
+env:
+  LIST_BRANCH: runtime-list
+  PAYLOAD: runtime-list.payload.json
+  FLOOR: crates/contracts/assets/runtime-list-floor.json
+
+jobs:
+  bootstrap:
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.bootstrap }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+      - name: Seed only an empty branch before the first release
+        # No repository code, new signature or vendor input. A parentless
+        # commit cannot fast-forward a competing publication.
+        run: |
+          test "$(git rev-list --count --max-count=2 HEAD)" = 1
+          refs=$(git ls-remote --refs origin refs/heads/main "refs/heads/$LIST_BRANCH" refs/tags/v0.1.0)
+          test "$refs" = "$(printf '%s\trefs/heads/main' "$(git rev-parse HEAD)")"
+          blob=$(git rev-parse HEAD:assets/runtime-list.envelope.json)
+          v1=$(printf '100644 blob %s\truntime-list.json\n' "$blob" | git mktree)
+          root=$(printf '040000 tree %s\tv1\n' "$v1" | git mktree)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tip=$(git commit-tree "$root" -m "First signed runtime list")
+          git push origin "$tip:refs/heads/$LIST_BRANCH"
+
+  observe:
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' && !inputs.bootstrap }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    outputs:
+      should_run: ${{ steps.observe.outputs.run }}
+      tip: ${{ steps.publish.outputs.tip }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Check whether the runtime-list branch exists
+        id: branch
+        run: |
+          refs=$(git ls-remote --heads origin "refs/heads/$LIST_BRANCH")
+          if [ -z "$refs" ]; then
+            echo "The runtime-list branch has not been created yet."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      # This job reads vendor data but never executes a vendor program. The
+      # branch checkout with write credentials occurs after all such reads.
+      - name: Observe runtime pointers
+        if: steps.branch.outputs.exists == 'true'
+        id: observe
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          git fetch --no-tags --depth=2 origin "$LIST_BRANCH"
+          echo "base_tip=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+          git show FETCH_HEAD:observation-state.json > observation-state.json || rm -f observation-state.json
+          git show FETCH_HEAD^:observation-state.json > previous-state.json || rm -f previous-state.json
+          python3 tools/runtime-list/state_guard.py observation-state.json previous-state.json
+          git show FETCH_HEAD:v1/runtime-list.json > published-list.json
+          python3 tools/runtime-list/grok_discovery.py --state observation-state.json --measured-observation --event "$EVENT_NAME" > grok-result.json
+          python3 tools/runtime-list/pi_discovery.py --state observation-state.json --event "$EVENT_NAME" > pi-result.json
+          python3 tools/runtime-list/workflow_due.py --state observation-state.json --current published-list.json --grok-result grok-result.json --pi-result pi-result.json --event "$EVENT_NAME" > due-result.json
+          # Only this job writes sightings. Candidates and checks read the
+          # committed state and re-derive artifact bytes before publication.
+          python3 tools/runtime-list/pipeline.py observe --current published-list.json --floor "$FLOOR" --state observation-state.json --pins tools/runtime-list/pins.json --github-output observations-result.txt
+          if grep -qx 'confirmed=true' observations-result.txt; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=$(python3 -c 'import json; print(str(json.load(open("due-result.json"))["run"]).lower())')" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha256=$(sha256sum observation-state.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: steps.branch.outputs.exists == 'true'
+        with:
+          ref: ${{ env.LIST_BRANCH }}
+          path: published-state
+      - name: Write observation-state.json to runtime-list
+        if: steps.branch.outputs.exists == 'true'
+        id: publish
+        env:
+          EXPECTED: ${{ steps.observe.outputs.sha256 }}
+          BASE_TIP: ${{ steps.observe.outputs.base_tip }}
+        run: |
+          test "$(git -C published-state rev-parse HEAD)" = "$BASE_TIP"
+          echo "${EXPECTED}  observation-state.json" | sha256sum --check --strict
+          test "$(wc -c < observation-state.json)" -le 65536
+          cp observation-state.json published-state/observation-state.json
+          git -C published-state config user.name "github-actions[bot]"
+          git -C published-state config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C published-state add observation-state.json
+          if ! git -C published-state diff --cached --quiet; then
+            git -C published-state commit -m "runtime observations: workflow run ${GITHUB_RUN_ID}"
+            git -C published-state push origin "HEAD:${LIST_BRANCH}"
+          fi
+          echo "tip=$(git -C published-state rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  candidate:
+    needs: observe
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' && needs.observe.outputs.should_run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.prep.outputs.changed }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # Reports only: these observations have no signing or admission authority.
+      # Each runner starts with empty state; maturity is never inferred from it.
+      - name: Observe Grok unified pointer
+        continue-on-error: true
+        run: |
+          mkdir -p out/observations
+          python3 tools/runtime-list/grok_discovery.py --state "$RUNNER_TEMP/grok-observation.json" > out/observations/grok.json
+      - name: Observe pi native release
+        continue-on-error: true
+        run: |
+          mkdir -p out/observations
+          python3 tools/runtime-list/pi_discovery.py > out/observations/pi.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: grok-pointer-observation
+          path: out/observations/
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Allow bubblewrap on this disposable runner
+        # Ubuntu 24.04 restricts unprivileged user namespaces by default, and
+        # the candidate probe runs vendor binaries under bubblewrap, which
+        # needs them. This runner is thrown away after the job, so lowering
+        # the restriction here affects only this single run.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Drop passwordless sudo before any vendor step
+        # Nothing from a vendor package may run with root or sudo available.
+        # The steps above are the last ones that need sudo; everything after
+        # this (build, candidate probe, smoke) runs without it. The runner is
+        # disposable, so removing the sudoers drop-ins affects only this run.
+        # The check fails closed: if passwordless sudo still works, the job
+        # stops here instead of running vendor code with sudo available.
+        run: |
+          sudo rm -f /etc/sudoers.d/*
+          if sudo -n true 2>/dev/null; then
+            echo "passwordless sudo is still available; refusing to run vendor code" >&2
+            exit 1
+          fi
+      - name: Build the wefton used by the candidate probe
+        run: cargo build --locked --release -p wefton
+      - name: Read the published list
+        # A failed fetch fails the run: falling back to the embedded asset
+        # could sign a sequence at or below the live one and roll clients
+        # back past a break-glass deny. Before the branch is bootstrapped
+        # this fails too, which is correct: publish could not check out a
+        # missing branch either.
+        env:
+          LIST_BRANCH: ${{ env.LIST_BRANCH }}
+          OBSERVATION_TIP: ${{ needs.observe.outputs.tip }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$LIST_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$OBSERVATION_TIP"
+          git show FETCH_HEAD:observation-state.json > observation-state.json
+          git show "FETCH_HEAD:v1/runtime-list.json" > current.json
+      - name: Prepare the candidate (no signing authority here)
+        id: prep
+        env:
+          FORCE_RENEW: ${{ inputs.force_renew }}
+          LIST_BRANCH: ${{ env.LIST_BRANCH }}
+          PAYLOAD: ${{ env.PAYLOAD }}
+          FLOOR: ${{ env.FLOOR }}
+        run: |
+          python3 tools/runtime-list/pipeline.py candidate \
+            --current current.json --floor "$FLOOR" --observations observation-state.json \
+            --pins tools/runtime-list/pins.json \
+            --deny-file tools/runtime-list/deny.json \
+            --setup-cmd "tools/runtime-list/ci/setup.sh target/release/wefton" \
+            --smoke-cmd "tools/runtime-list/ci/smoke.sh" \
+            --renew-below-days 21 --force-renew "${FORCE_RENEW:-false}" \
+            --out out/candidate.json --out-dir out \
+            --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate
+          path: |
+            out/candidate.json
+            out/outcomes.json
+          retention-days: 14
+          if-no-files-found: error
+
+  check:
+    needs: [candidate, observe]
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' && needs.candidate.outputs.changed == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      payload_sha256: ${{ steps.payload.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Build the product's list verifier
+        run: cargo build --locked --release -p wefton-contracts --example verify_runtime_list
+      - name: Verify the published list (fetched here, not taken from candidate)
+        # Like candidate: a failed fetch fails the run, never falls back.
+        env:
+          LIST_BRANCH: ${{ env.LIST_BRANCH }}
+          OBSERVATION_TIP: ${{ needs.observe.outputs.tip }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$LIST_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$OBSERVATION_TIP"
+          git show FETCH_HEAD:observation-state.json > observation-state.json
+          git show "FETCH_HEAD:v1/runtime-list.json" > current.json
+          target/release/examples/verify_runtime_list --print-payload current.json > previous.payload.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+          path: candidate
+      - name: Re-derive every new or changed row without running vendor code
+        env:
+          PAYLOAD: ${{ env.PAYLOAD }}
+          FLOOR: ${{ env.FLOOR }}
+        run: |
+          python3 tools/runtime-list/pipeline.py recheck \
+            --previous previous.payload.json --candidate candidate/candidate.json --observations observation-state.json \
+            --floor "$FLOOR" --pins tools/runtime-list/pins.json \
+            --deny-file tools/runtime-list/deny.json
+      - name: Write the exact payload to attest
+        id: payload
+        env:
+          PAYLOAD: ${{ env.PAYLOAD }}
+        run: |
+          python3 tools/runtime-list/pipeline.py payload \
+            --previous previous.payload.json --candidate candidate/candidate.json \
+            --expiry-days 30 --out "$PAYLOAD"
+          echo "sha256=$(sha256sum "$PAYLOAD" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: payload
+          path: ${{ env.PAYLOAD }}
+          retention-days: 14
+          if-no-files-found: error
+
+  attest:
+    needs: check
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: runtime-list-signing # deployment branches: main only
+    permissions:
+      contents: read
+      id-token: write # Fulcio certificate for this workflow
+      attestations: write # keep the attestation with the repo
+    steps:
+      # While an OIDC token can be minted, only first-party actions and
+      # coreutils run. Nothing from the repository is executed here.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: payload
+      - name: Attest only the payload that check approved
+        env:
+          EXPECTED: ${{ needs.check.outputs.payload_sha256 }}
+          PAYLOAD: ${{ env.PAYLOAD }}
+        run: echo "${EXPECTED}  ${PAYLOAD}" | sha256sum --check --strict
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
+        with:
+          subject-path: ${{ env.PAYLOAD }}
+      - name: Keep the bundle
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" bundle.sigstore.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bundle
+          path: bundle.sigstore.json
+          retention-days: 14
+          if-no-files-found: error
+
+  verify:
+    needs: [check, attest]
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      envelope_sha256: ${{ steps.envelope.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: payload
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bundle
+      - name: Same payload as approved
+        env:
+          EXPECTED: ${{ needs.check.outputs.payload_sha256 }}
+          PAYLOAD: ${{ env.PAYLOAD }}
+        run: echo "${EXPECTED}  ${PAYLOAD}" | sha256sum --check --strict
+      - name: Assemble and verify with the product verifier
+        id: envelope
+        env:
+          PAYLOAD: ${{ env.PAYLOAD }}
+        run: |
+          python3 tools/runtime-list/pipeline.py envelope \
+            --payload "$PAYLOAD" --bundle bundle.sigstore.json --out runtime-list.json
+          cargo run --locked --release -p wefton-contracts \
+            --example check_release_runtime_list -- runtime-list.json
+          echo "sha256=$(sha256sum runtime-list.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime-list
+          path: runtime-list.json
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Nothing is built from the repository in the only job that can
+      # write: it checks one hash, one sequence step, copies one file to its
+      # two paths, and pushes. The sequence script runs from the trusted checkout of main
+      # below (the same trust as this workflow file, which also runs from
+      # main); the live tip stays checked out at the root.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ env.LIST_BRANCH }}
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          path: main
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: runtime-list
+          path: incoming
+      - name: Refuse a list that does not move the sequence forward
+        # This job checked out the live `runtime-list` branch at the root,
+        # so v1/runtime-list.json is the live tip. The incoming list must
+        # carry a strictly greater sequence, or the run stops before
+        # anything is pushed: a stale or replayed list can never overwrite
+        # the branch. Only the standard library runs here; nothing is built
+        # from any checkout.
+        run: python3 main/tools/runtime-list/ci/check-sequence.py --live v1/runtime-list.json --incoming incoming/runtime-list.json
+      - name: Publish the verified list
+        env:
+          EXPECTED: ${{ needs.verify.outputs.envelope_sha256 }}
+          LIST_BRANCH: ${{ env.LIST_BRANCH }}
+        run: |
+          echo "${EXPECTED}  incoming/runtime-list.json" | sha256sum --check --strict
+          # v1/runtime-list.json is the one address of the list, for the
+          # program, the docs and the owner's steps alike.
+          mkdir -p v1
+          cp incoming/runtime-list.json v1/runtime-list.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add v1/runtime-list.json
+          git commit -m "runtime list: signed by workflow run ${GITHUB_RUN_ID}"
+          git push origin "HEAD:${LIST_BRANCH}"

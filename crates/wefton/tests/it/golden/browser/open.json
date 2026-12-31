@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbrowser open <url> [--keep <name>] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / open a web page / 開啟網頁\nPurpose / 用途: open a web page / 開啟網頁\nOptions / 選項:\n  <url> (positional / 位置參數)\n  --keep <name>: kept session name / 保留的工作階段名稱\n  --json: JSON output / JSON 輸出\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton browser open --project demo --actor human:you https://example.com\nNext: Snapshot the page / 下一步：快照頁面\n  wefton browser snap --project demo --actor human:you\n\nWith network policy none, only pages inside the space (file://) open. / 網路政策為 none 時，只能開啟空間內的頁面（file://）。\nThe browser does not isolate web origins. Sign in only to a site you run on this machine for development, with a test account made for it. Never a real account, never on a public site. / 瀏覽器沒有隔離不同的網頁來源。只能登入自己在這台機器上執行的開發網站，並使用專為該站建立的測試帳號。絕不要使用真實帳號，也不要登入公開網站。\nIn a worker turn, use `browser open` once, sign in with `act`, then use `snap` and `act` to follow links. A new `open` loses the session even with `--keep`. / 工作代理在同一回合只用一次 `browser open`，用 `act` 登入後，以 `snap` 取得新快照，再用 `act` 點連結。再次 `open` 即使加上 `--keep` 也會失去登入狀態。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (unknown flag: --golden-unknown-option)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (open needs an address)\n",
+    "stdout": ""
+  }
+}

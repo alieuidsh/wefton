@@ -1,0 +1,18 @@
+diff --git a/vendor/cosmic-text/README.md b/vendor/cosmic-text/README.md
+index 979a333296..cd6ec479d8 100644
+--- a/vendor/cosmic-text/README.md
++++ b/vendor/cosmic-text/README.md
+@@ -19,13 +19,10 @@ feature set. Other platforms may need to implement font fallback capabilities.
+ ## Screenshots
+ 
+ Arabic translation of Universal Declaration of Human Rights
+-[![Arabic screenshot](screenshots/arabic.png)](screenshots/arabic.png)
+ 
+ Hindi translation of Universal Declaration of Human Rights
+-[![Hindi screenshot](screenshots/hindi.png)](screenshots/hindi.png)
+ 
+ Simplified Chinese translation of Universal Declaration of Human Rights
+-[![Simplified Chinses screenshot](screenshots/chinese-simplified.png)](screenshots/chinese-simplified.png)
+ 
+ ## Roadmap
+ 

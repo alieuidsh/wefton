@@ -1,0 +1,27 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview ledger query [--task <id>] [--project <id>] [--actor <actor>] [--batch <id>] [--purpose <purpose>] [--limit <count>] [--cursor <cursor>] [--json] [--data-dir <path>] / query the review ledger history / 查詢審查帳本歷史\nPurpose / 用途: query the review ledger history / 查詢審查帳本歷史\nOptions / 選項:\n  --task <id>: task id / 任務編號\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --batch <id>: batch id / 批次編號\n  --purpose <purpose>: query purpose / 查詢用途\n  --limit <count>: max results / 結果上限\n  --cursor <cursor>: paging cursor / 分頁游標\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review ledger query --project demo --actor human:you --batch batch-9 --limit 20\nNext: Explain one model choice / 下一步：解釋一筆模型選擇\n  wefton review ledger explain --task task-7 --choice choice-3 --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": ""
+  }
+}

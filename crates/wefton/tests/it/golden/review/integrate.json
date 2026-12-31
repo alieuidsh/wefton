@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview integrate [--project <id>] [--actor <actor>] --json [--data-dir <path>] / read one JSON request from stdin (v=1, op and operation fields) / 從標準輸入讀取單一 JSON 請求，含 v=1、op 和操作欄位\nPurpose / 用途: read one JSON request from stdin (v=1, op and operation fields) / 從標準輸入讀取單一 JSON 請求，含 v=1、op 和操作欄位\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --json (required / 必要): JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review integrate --project demo --actor human:you --json\nNext: Promote the planned batch / 下一步：推進規劃好的批次\n  wefton review promote --project demo --batch <id> --expect-tip <oid> --version <n> --expect-main <main-oid> --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: review integrate requires --json\n",
+    "stdout": ""
+  }
+}

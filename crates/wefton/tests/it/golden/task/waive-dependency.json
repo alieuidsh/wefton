@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask waive-dependency <task-id> [--project <id>] [--actor <actor>] --depends-on <task-id> [--data-dir <path>]\nPurpose / 用途: Create, show, report, waive, and close tasks. / 建立、查看、回報、豁免與關閉工作。\nOptions / 選項:\n  <task-id> (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --depends-on <task-id> (required / 必要): dependency task id / 相依工作編號\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton task waive-dependency task-7 --depends-on task-6 --project demo --actor human:you\nNext: Show the task / 下一步：檢視工作\n  wefton task show task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option; task waive-dependency accepts: --project --actor --depends-on --data-dir (see task waive-dependency --help)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: task requires a task id\n",
+    "stdout": ""
+  }
+}

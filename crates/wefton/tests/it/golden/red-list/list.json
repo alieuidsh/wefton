@@ -1,0 +1,26 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nred-list list [--actor <actor>] [--project <id>] [--data-dir <path>] [--json] / list machine-wide red-list entries and exceptions (host only, all projects) / 列出全機紅名單項目與例外（僅限主機，涵蓋所有專案）\nPurpose / 用途: list machine-wide red-list entries and exceptions (host only, all projects) / 列出全機紅名單項目與例外（僅限主機，涵蓋所有專案）\nOptions / 選項:\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton red-list list --actor human:you\nNext: Add one more path / 下一步：再新增一路徑\n  wefton red-list add \"**/secrets/**\" --project demo --actor human:you\n\nPrecedence: a user-added red-list entry wins over a user exception for the same path. / 優先順序：同一路徑上，使用者新增的紅名單項目優先於使用者例外規則。\nA new entry applies to launches started after it is added. A path that does not exist yet is still accepted: launches started after the path exists will hide it, while a sandbox already running when it appears can still see it. On Windows, launches do not apply red-list entries yet. / 新項目適用於新增後啟動的沙盒。不存在的路徑仍可新增：在其出現後啟動的沙盒會將其隱藏，但在其出現時已在執行的沙盒仍可看見。在 Windows 上，啟動目前不會套用紅名單項目。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option; use: wefton red-list <add|remove|list> [<path-or-glob>] [--actor <actor>] [--project <id>] [--data-dir <path>] [--json] / 請使用：wefton red-list <add|remove|list> [<路徑或萬用字元>] [--actor <操作者>] [--project <id>] [--data-dir <路徑>] [--json]\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--json"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"enforcedOnThisPlatform\":true,\"entries\":[],\"exceptions\":[],\"file\":\"<DATA>/data/red-list.txt\",\"precedence\":\"user_red_wins_over_user_exception\"}\n"
+  }
+}

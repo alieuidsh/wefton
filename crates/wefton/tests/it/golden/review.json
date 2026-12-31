@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview assign [<task-id>] [--task <id>] [--project <id>] [--actor <actor>] [--reviewer <id>] [--note <note>] [--focus-file <path>] [--audit-of <audit-of>] [--part <part>] [--area <area>] [--override-diversity] [--json] [--data-dir <path>]\nreview bisect --project <id> --base <oid> --members <oids> --integration-ref <ref> [--actor <actor>] [--data-dir <path>] / bisect a batch failure / 二分定位批次失敗\nreview integrate [--project <id>] [--actor <actor>] --json [--data-dir <path>] / read one JSON request from stdin (v=1, op and operation fields) / 從標準輸入讀取單一 JSON 請求，含 v=1、op 和操作欄位\nreview ledger explain [--task <id>] [--choice <id>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / explain a model choice / 解釋模型選擇\nreview ledger export --task <id> [--project <id>] [--actor <actor>] --out <path> [--json] [--data-dir <path>] / export a run as a verifiable bundle / 匯出可驗證的執行包\nreview ledger query [--task <id>] [--project <id>] [--actor <actor>] [--batch <id>] [--purpose <purpose>] [--limit <count>] [--cursor <cursor>] [--json] [--data-dir <path>] / query the review ledger history / 查詢審查帳本歷史\nreview ledger verify [--bundle <path>] [--project <id>] [--task <id>] [--json] [--data-dir <path>] / verify a run bundle or live run / 驗證執行包或即時執行\nreview promote --project <id> --expect-main <oid> (--task <id> [--integration-ref <ref>] [--version <n>] | --batch <id> --version <n> --expect-tip <oid>) [--no-check-reason <text>] [--actor <actor>] [--data-dir <path>] / promote reviewed work to main / 推進主分支\nreview record [<task-id>] [--task <id>] [--project <id>] [--actor <actor>] --reviewer <id> [--verdict <verdict>] [--summary <text>] [--request <request>] [--findings-file <path>] [--close] [--data-dir <path>] / record structured findings / 記錄結構化結果\nreview verify --task <id> [--project <id>] [--actor <actor>] [--data-dir <path>] / verify a review submission / 驗證審查提交\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Expected a review operation / 請指定審查操作\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Expected a review operation / 請指定審查操作\n",
+    "stdout": ""
+  }
+}

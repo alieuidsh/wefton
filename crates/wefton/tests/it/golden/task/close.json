@@ -1,0 +1,28 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask close <task-id> [--actor <actor>] [--project <id>] [--reason <text>] [--waive-review <text>] [--data-dir <path>] [--force] [--drop] [--answered]\nPurpose / 用途: Create, show, report, waive, and close tasks. / 建立、查看、回報、豁免與關閉工作。\nOptions / 選項:\n  <task-id> (positional / 位置參數)\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --reason <text>: reason / 原因\n  --waive-review <text>: waive review note / 免審查說明\n  --data-dir <path>: data directory / 資料目錄\n  --force: force / 強制執行\n  --drop: drop without merging / 捨棄而不合併\n  --answered: accept the saved answer without changes / 接受已儲存的答案且無變更\nExample / 例如:\n  wefton task close task-7 --actor human:you\nNext: Show the closed task / 下一步：查看已關閉的工作\n  wefton task show task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option; task close accepts: --force --drop --answered --actor --project --reason --waive-review --data-dir (see task close --help)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "golden",
+      "--actor",
+      "human:golden"
+    ],
+    "exit": 1,
+    "stderr": "error: task not found\n",
+    "stdout": ""
+  }
+}

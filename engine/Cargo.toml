@@ -1,0 +1,222 @@
+# The published `wefton`: the program of crates/wefton with its browser engine
+# linked in. A workspace of its own with its own lock file, so that the main
+# workspace neither builds nor locks the engine.
+
+[workspace]
+resolver = "3"
+# the engine sources are a workspace of their own, in ../vendor/obscura
+
+[package]
+name = "wefton-full"
+description = "The published wefton program, browser engine included."
+version = "0.1.0"
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+[[bin]]
+name = "wefton"
+path = "src/main.rs"
+
+[dependencies]
+# The release feature set (`-p wefton --features pdf` in the main
+# workspace): the published program with the engine does everything the
+# release program does.
+wefton = { path = "../crates/wefton", features = ["pdf"] }
+obscura-cdp = { path = "../vendor/obscura/crates/obscura-cdp", features = ["render"] }
+obscura-render = { path = "../vendor/obscura/crates/obscura-render", features = ["paint"] }
+base64.workspace = true
+flate2.workspace = true
+rand = "=0.9.5"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread"] }
+reqwest.workspace = true
+zip.workspace = true
+url.workspace = true
+htmd.workspace = true
+getrandom.workspace = true
+rustls.workspace = true
+regex.workspace = true
+wefton-foundation = { path = "../crates/foundation" }
+wefton-contracts = { path = "../crates/contracts" }
+wefton-state-ports = { path = "../crates/state-ports" }
+wefton-execution-ports = { path = "../crates/execution-ports" }
+wefton-feature-ports = { path = "../crates/feature-ports" }
+wefton-policy-rules = { path = "../crates/policy-rules" }
+wefton-model-rules = { path = "../crates/model-rules" }
+wefton-plugin-rules = { path = "../crates/plugin-rules" }
+wefton-task-rules = { path = "../crates/task-rules" }
+wefton-dispatcher-rules = { path = "../crates/dispatcher-rules" }
+wefton-session-rules = { path = "../crates/session-rules" }
+wefton-usage-rules = { path = "../crates/usage-rules" }
+wefton-skill-rules = { path = "../crates/skill-rules" }
+wefton-isolation-rules = { path = "../crates/isolation-rules" }
+wefton-review-rules = { path = "../crates/review-rules" }
+wefton-mods = { path = "../crates/mods" }
+wefton-setup-rules = { path = "../crates/setup-rules" }
+wefton-environment-rules = { path = "../crates/environment-rules" }
+wefton-library = { path = "../crates/library" }
+wefton-code-index = { path = "../crates/code-index" }
+wefton-context-index = { path = "../crates/context-index" }
+wefton-setup = { path = "../crates/setup" }
+wefton-sign-in = { path = "../crates/sign-in" }
+wefton-sessions = { path = "../crates/sessions" }
+wefton-messages = { path = "../crates/messages" }
+wefton-review = { path = "../crates/review" }
+wefton-agents = { path = "../crates/agents" }
+wefton-projects = { path = "../crates/projects" }
+wefton-usage = { path = "../crates/usage" }
+wefton-skills = { path = "../crates/skills" }
+wefton-models = { path = "../crates/models" }
+wefton-plugins = { path = "../crates/plugins" }
+wefton-artifacts = { path = "../crates/artifacts" }
+wefton-maintenance = { path = "../crates/maintenance" }
+wefton-lifecycle = { path = "../crates/lifecycle" }
+wefton-isolation = { path = "../crates/isolation" }
+wefton-service = { path = "../crates/service" }
+wefton-storage = { path = "../crates/storage" }
+wefton-host-state = { path = "../crates/host-state" }
+wefton-process = { path = "../crates/process" }
+wefton-encoding = { path = "../crates/encoding" }
+wefton-transports = { path = "../crates/transports" }
+wefton-isolation-backends = { path = "../crates/isolation-backends" }
+wefton-cli = { path = "../crates/cli" }
+wefton-desktop = { path = "../crates/desktop" }
+wefton-gateway = { path = "../crates/gateway" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["event", "fs", "net", "process", "std", "stdio"] }
+
+[target.'cfg(windows)'.dependencies]
+ring.workspace = true
+winapi-util = "=0.1.11"
+windows.workspace = true
+
+[workspace.dependencies]
+flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
+tar = { version = "=0.4.45", default-features = false }
+ignore = "=0.4.25"
+# Seekable directory enumeration for bounded live find pages (already locked).
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }
+globset = "=0.4.18"
+# HTTPS client (blocking). TLS = rustls with NO bundled crypto provider (reqwest's `rustls`
+# feature would pull aws-lc-rs, which needs cmake/nasm on Windows); the provider is ring (rustls feature below).
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls-no-provider"] }
+# Streaming SHA-256 (transfers, audit chain, backups).
+sha2 = { version = "=0.11.1", default-features = false }
+# HMAC for audit-chain / backup signatures.
+hmac = { version = "=0.13.0", default-features = false }
+# OS CSPRNG.
+getrandom = { version = "=0.4.3", default-features = false, features = ["std"] }
+# Base64 encode/decode (host-state records); no SIMD feature.
+base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
+# JSON parser (foundation's JsonValue has no parser).
+serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
+# Float printer with ECMAScript JSON.stringify output (canonical JSON numbers match reference hashes).
+ryu-js = { version = "=1.0.3", default-features = false }
+# YAML 1.2 core-schema parser (plugin manifests; `off` stays a string); no encoding_rs.
+yaml-rust2 = { version = "=0.13.0", default-features = false }
+# Regex syntax parser (reply-pattern guard: capture groups, nested quantifiers).
+regex-syntax = { version = "=0.8.11", default-features = false, features = ["std", "unicode"] }
+# Regex engine (transports reply pattern); linear-time, no perf extras.
+regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode"] }
+# WHATWG URL parsing (A2A base URL).
+url = { version = "=2.5.9", default-features = false, features = ["std"] }
+# TLS library: wefton-artifacts bounded transfer client.
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
+# SQLite store engine; bundled SQLite source (libsqlite3-sys builds it with cc), no system library.
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
+# ChaCha8 seeded generator (paired bootstrap, spec-optimization.md:266); rand_core only, no OS entropy.
+rand_chacha = { version = "=0.10.0", default-features = false }
+# Unicode NFC (review feedback dedup key, spec-optimization.md:88); 0.1.25 keeps the MIT/Apache-only licence.
+unicode-normalization = { version = "=0.1.25", default-features = false, features = ["std"] }
+# Offline certificate path validation for runtime list attestations.
+rustls-webpki = { version = "=0.103.16", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = { version = "=1.15.1", default-features = false, features = ["std"] }
+# Ed25519 (signed runtime list) and ECDSA P-256 (npm registry signatures) verification; already in the lockfile through rustls.
+ring = { version = "=0.17.14", default-features = false, features = ["alloc"] }
+# Semantic version ordering of reviewed CLI versions; already in the lockfile.
+semver = { version = "=1.0.28", default-features = false, features = ["std"] }
+# Windows-only (members use it under [target.'cfg(windows)'.dependencies]).
+windows = { version = "=0.62.2", default-features = false, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+# Windows-only: in-process MXC ProcessContainer.
+mxc-sdk = { version = "=1.0.1", default-features = false }
+# Zip reader (pi Windows ships a .zip; 9.9.0 is
+# already in Cargo.lock via pdf_oxide/office_oxide, so this adds no new package).
+# Only `deflate` is enabled: Stored needs no decoder and the remaining methods are
+# refused; every other zip feature would pull packages outside the lockfile.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+# Tree-sitter runtime + 8 V1 language grammars.
+# Source crates only (C parsers compiled locally by cc); used exclusively by crates/code-index.
+tree-sitter = { version = "=0.27.3", default-features = false, features = ["std"] }
+tree-sitter-rust = { version = "=0.24.2", default-features = false }
+tree-sitter-python = { version = "=0.25.0", default-features = false }
+tree-sitter-typescript = { version = "=0.23.2", default-features = false }
+tree-sitter-javascript = { version = "=0.25.0", default-features = false }
+tree-sitter-go = { version = "=0.25.0", default-features = false }
+tree-sitter-java = { version = "=0.23.5", default-features = false }
+tree-sitter-c = { version = "=0.24.2", default-features = false }
+tree-sitter-cpp = { version = "=0.23.4", default-features = false }
+tree-sitter-c-sharp = { version = "=0.25.0", default-features = false }
+# Embedding / ONNX Runtime dynamic loader (pre-release exact pin; no build-time download).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-20"] }
+# N-dimensional arrays matching ort =2.0.0-rc.15.
+ndarray = { version = "=0.17.2", default-features = false, features = ["std"] }
+# HuggingFace tokenizer (pure-Rust fancy-regex, no C++ onig/esaxx or hf-hub).
+tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"] }
+# Full-text keyword backend for large libraries (injected tokenizer, no bundled stemmer/stopwords).
+tantivy = { version = "=0.27.0", default-features = false, features = ["mmap", "lz4-compression"] }
+# Dynamic PDFium bindings for 150 dpi page rendering (no build-time binary download).
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_latest", "image_025", "thread_safe"] }
+# Runtime-linking OpenVINO bindings for NPU embedding (no build-time native library download).
+openvino = { version = "=0.11.2", default-features = false, features = ["runtime-linking"] }
+# Protobuf encoding/decoding for ONNX graph rewrite (no protoc required).
+prost = { version = "=0.14.6", default-features = false, features = ["derive", "std"] }
+# Web fetch: HTML parsing, readable part and Markdown (on html5ever).
+htmd = { version = "=0.8.1", default-features = false, features = ["ego-tree"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+# The tests hash whole program binaries; unoptimised that took one test 24 s instead of 3 s. (The test profile takes this too.)
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false

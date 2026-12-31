@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask show <task-id> [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] [--brief-raw]\nPurpose / 用途: Create, show, report, waive, and close tasks. / 建立、查看、回報、豁免與關閉工作。\nOptions / 選項:\n  <task-id> (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\n  --brief-raw: raw brief output / 原始簡報輸出\nExample / 例如:\n  wefton task show task-7 --project demo --actor human:you\nNext: Report progress / 下一步：回報進度\n  wefton task report task-7 --actor human:you --summary \"PARTIAL: half done\"\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Invalid task arguments / 任務參數無效 (reason=usage_error)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: task requires a task id / 請提供任務編號 (reason=usage_error)\n",
+    "stdout": ""
+  }
+}

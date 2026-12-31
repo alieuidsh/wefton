@@ -1,0 +1,22 @@
+{
+  "schema": "wefton-crate-map/1",
+  "layers": [
+    {"name": "foundation", "may_depend_on": []},
+    {"name": "contracts", "may_depend_on": ["foundation"]},
+    {"name": "ports", "may_depend_on": ["foundation", "contracts"]},
+    {"name": "domain", "may_depend_on": ["foundation", "contracts", "ports", "domain"]},
+    {"name": "orchestration", "may_depend_on": ["foundation", "contracts", "ports", "domain", "orchestration"]},
+    {"name": "adapter", "may_depend_on": ["foundation", "contracts", "ports", "adapter"]},
+    {"name": "app", "may_depend_on": ["foundation", "contracts", "ports", "domain", "orchestration", "adapter"]},
+    {"name": "dev", "may_depend_on": ["foundation", "contracts", "ports", "domain", "orchestration", "adapter", "app", "dev"]}
+  ],
+  "crates": [
+    {"name": "wefton", "path": "crates/wefton", "layer": "app", "kind": "bin",
+     "job": "The single shipped executable: argument parsing and the composition root.",
+     "areas": ["cli-shell"], "deps": [], "target_deps": {}, "edge_reasons": {}, "platforms": ["all"], "line_budget": 800},
+    {"name": "xtask", "path": "xtask", "layer": "dev", "kind": "bin",
+     "job": "Development-only checks: file size, layering, source rules, fmt, clippy and tests; never shipped.",
+     "areas": [], "deps": [], "target_deps": {}, "edge_reasons": {}, "platforms": ["all"], "line_budget": 2400}
+  ],
+  "modules": [], "interfaces": [], "pending": [], "extension_points": [], "packets": []
+}

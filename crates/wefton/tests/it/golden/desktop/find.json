@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndesktop find <text> [--json] [--data-dir <path>] / find accessible elements by text or /regex/ / 依文字或 /正則/ 尋找無障礙元素\nPurpose / 用途: find accessible elements by text or /regex/ / 依文字或 /正則/ 尋找無障礙元素\nOptions / 選項:\n  <text> (positional / 位置參數)\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton desktop find \"calc.exe\"\nNext: Show the element tree / 下一步：顯示元素樹\n  wefton desktop tree\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: desktop find needs a query; use: wefton desktop find <text|/regex/> / desktop find 需要查詢；用法：wefton desktop find <文字|/正則/>\n",
+    "stdout": ""
+  }
+}

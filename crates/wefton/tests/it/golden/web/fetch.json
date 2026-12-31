@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nweb fetch <url> [--max-bytes <n>] [--raw] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>]\nPurpose / 用途: Fetch a web page for an agent. / 為代理抓取網頁。\nOptions / 選項:\n  <url> (positional / 位置參數)\n  --max-bytes <n>: max bytes / 位元組上限\n  --raw: raw output / 原始輸出\n  --json: JSON output / JSON 輸出\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton web fetch https://example.com/docs --project demo --actor human:you\nNext: Create a follow-up task / 下一步：建立後續工作\n  wefton task create --project demo --actor human:you --brief-file brief.md\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Usage: wefton web fetch <url> [--max-bytes N] [--raw] (unknown flag: --golden-unknown-option)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Usage: wefton web fetch <url> [--max-bytes N] [--raw] (a fetch address is required)\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsession release --project <id> --work <ref> --outcome <settled|abandoned> --reason <text> [--actor <actor>] [--json] [--data-dir <path>] / resolve held work / 解除工作暫停\nPurpose / 用途: resolve held work / 解除工作暫停\nOptions / 選項:\n  --project <id> (required / 必要): project id / 專案編號\n  --work <ref> (required / 必要): work reference / 工作參照\n  --outcome <settled|abandoned> (required / 必要): settled or abandoned / 已結或放棄\n  --reason <text> (required / 必要): reason / 原因\n  --actor <actor>: acting principal / 執行身分\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton session release --project demo --work task-7 --outcome settled --reason \"work finished\" --actor human:you\nNext: Verify nothing is still held / 下一步：確認無暫停項目\n  wefton session holds --project demo\nMore / 更多:\n  A person or the current project leader can release a hold. Check external effects first. / 人員或現任專案組長可解除暫停，請先確認外部操作的結果。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 6,
+    "stderr": "",
+    "stdout": "recovery_arguments_invalid Refused: check the project and session arguments. / 已拒絕：請檢查專案與工作階段參數。\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 6,
+    "stderr": "",
+    "stdout": "recovery_arguments_invalid Refused: check the project and session arguments. / 已拒絕：請檢查專案與工作階段參數。\n"
+  }
+}

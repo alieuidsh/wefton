@@ -1,0 +1,192 @@
+diff --git a/crates/obscura-js/src/module_loader.rs b/crates/obscura-js/src/module_loader.rs
+index b1438da183..07a6fab43b 100644
+--- a/crates/obscura-js/src/module_loader.rs
++++ b/crates/obscura-js/src/module_loader.rs
+@@ -94,6 +94,11 @@ pub struct ObscuraModuleLoader {
+     /// prepared root with the dependencies that its successful evaluation also
+     /// evaluates.
+     loaded_specifiers: Rc<RefCell<Vec<String>>>,
++    /// The document the file policy checks loads against when the base
++    /// URL says nothing about its rights (a `data:` document): the
++    /// maker's URL, mirrored from the page state so the gate never
++    /// borrows (wefton patch 07).
++    policy_document_url: RefCell<Option<String>>,
+     /// Module fetches that some graph load still awaits, keyed by request URL.
+     /// deno_core runs each `import()` and module script as its own graph load
+     /// and only dedups a module once it is registered, so concurrent graphs
+@@ -150,6 +155,7 @@ impl ObscuraModuleLoader {
+             import_map,
+             activity: Arc::new(ModuleLoadActivity::default()),
+             loaded_specifiers: Rc::new(RefCell::new(Vec::new())),
++            policy_document_url: RefCell::new(None),
+             inflight: RefCell::new(InflightModules::default()),
+         }
+     }
+@@ -168,6 +174,7 @@ impl ObscuraModuleLoader {
+             import_map,
+             activity: Arc::new(ModuleLoadActivity::default()),
+             loaded_specifiers: Rc::new(RefCell::new(Vec::new())),
++            policy_document_url: RefCell::new(None),
+             inflight: RefCell::new(InflightModules::default()),
+         }
+     }
+@@ -176,6 +183,13 @@ impl ObscuraModuleLoader {
+         self.activity.clone()
+     }
+ 
++    /// Mirror the document the file policy checks loads against (see the
++    /// field): the runtime sets it next to the page state, because the
++    /// gate runs while the state may be borrowed.
++    pub(crate) fn set_policy_document_url(&self, maker: Option<String>) {
++        *self.policy_document_url.borrow_mut() = maker;
++    }
++
+     pub(crate) fn loaded_specifiers(&self) -> Rc<RefCell<Vec<String>>> {
+         self.loaded_specifiers.clone()
+     }
+@@ -266,12 +280,33 @@ impl ModuleLoader for ObscuraModuleLoader {
+         options: ModuleLoadOptions,
+     ) -> ModuleLoadResponse {
+         let url = module_specifier.to_string();
++        // A page never reads a file through its module loader (wefton patch
++        // 07): a `file:` module needs a `file:` document in the work folder
++        // and a target below the work folder, through the one document
++        // policy. A `data:` document is checked against the document that
++        // made it; anything unparseable never loads. The refusal names no
++        // path: the page reads this error.
++        let document = self
++            .policy_document_url
++            .borrow()
++            .clone()
++            .unwrap_or_else(|| self.base_url.clone());
++        if !obscura_net::file_policy::document_may_load(&document, &url) {
++            return ModuleLoadResponse::Async(Pin::from(Box::new(async move {
++                Err::<ModuleSource, _>(io_err(
++                    obscura_net::file_policy::FILE_LOAD_REFUSED.to_string(),
++                ))
++            })));
++        }
+         // Module-graph CORS and same-origin credentials are relative to the
+         // owning document, not to the importing module. The importer remains
+         // the HTTP referrer for a dependency; keeping these URLs distinct
+         // prevents a cross-origin parent module from gaining CDN cookies when
+-        // it imports a sibling on that CDN.
+-        let document_url = ModuleSpecifier::parse(&self.base_url)
++        // it imports a sibling on that CDN. The owning document is the
++        // effective one (a `data:` document's maker): the net layer checks
++        // the same policy again on the request, and it must see the same
++        // document the gate above saw (wefton patch 07).
++        let document_url = ModuleSpecifier::parse(&document)
+             .unwrap_or_else(|_| module_specifier.clone());
+         let referrer = maybe_referrer
+             .map(|referrer| referrer.specifier.clone())
+@@ -366,6 +401,16 @@ async fn fetch_module(
+ 
+     let requested = ModuleSpecifier::parse(&url)
+         .map_err(|e| io_err(format!("Invalid module URL {}: {}", url, e)))?;
++    // The page reads module failures: for a file: target they never carry
++    // the path (wefton patch 07).
++    let hide_url = requested.scheme() == "file";
++    let load_error = |message: String| {
++        io_err(if hide_url {
++            "file module load failed".to_string()
++        } else {
++            message
++        })
++    };
+     static NEXT_MODULE_REQUEST_ID: std::sync::atomic::AtomicU64 =
+         std::sync::atomic::AtomicU64::new(1);
+     let request_id = format!("module-{}", NEXT_MODULE_REQUEST_ID.fetch_add(
+@@ -428,7 +473,7 @@ async fn fetch_module(
+                     .await
+             }
+         }
+-        .map_err(|e| io_err(format!("Failed to fetch module {}: {}", url, e)))?;
++        .map_err(|e| load_error(format!("Failed to fetch module {}: {}", url, e)))?;
+         #[cfg(not(feature = "stealth"))]
+         let response = {
+             let _ = &stealth;
+@@ -439,7 +484,7 @@ async fn fetch_module(
+                     callbacks.as_deref(),
+                 )
+                 .await
+-                .map_err(|e| io_err(format!("Failed to fetch module {}: {}", url, e)))?
++                .map_err(|e| load_error(format!("Failed to fetch module {}: {}", url, e)))?
+         };
+         response
+     };
+@@ -474,13 +519,13 @@ async fn fetch_module(
+         }
+     }
+     if !(200..=299).contains(&resp.status) {
+-        return Err(io_err(format!(
++        return Err(load_error(format!(
+             "Module {} returned HTTP {}",
+             url, resp.status
+         )));
+     }
+     let found = ModuleSpecifier::parse(resp.url.as_str()).map_err(|e| {
+-        io_err(format!("Invalid final module URL {}: {}", resp.url, e))
++        load_error(format!("Invalid final module URL {}: {}", resp.url, e))
+     })?;
+     let code = if is_data {
+         let mime = resp.content_type().unwrap_or("").split(';').next().unwrap_or("");
+@@ -507,6 +552,58 @@ async fn fetch_module(
+ mod tests {
+     use super::*;
+ 
++    // Wefton patch 07: a web document never loads a file: module (the
++    // refusal leaves no trace in the loader); a file: document in the work
++    // folder loads below the work folder. The futures are never polled, so
++    // no fetch runs; the page-visible refusal text is covered by the engine
++    // integration tests.
++    #[test]
++    fn module_load_checks_file_targets_against_the_document() {
++        let options = || ModuleLoadOptions {
++            is_dynamic_import: true,
++            is_synchronous: false,
++            requested_module_type: deno_core::RequestedModuleType::None,
++        };
++        let root = obscura_net::file_policy::work_folder();
++        let inside = ModuleSpecifier::parse(
++            url::Url::from_file_path(root.join("lib.mjs"))
++                .unwrap()
++                .as_str(),
++        )
++        .unwrap();
++        let web = ObscuraModuleLoader::new("http://example.test/page");
++        let _ = web.load(&inside, None, options());
++        assert!(
++            web.loaded_specifiers.borrow().is_empty(),
++            "a refused file: load leaves no trace"
++        );
++        let document = url::Url::from_file_path(root.join("page.html"))
++            .unwrap()
++            .to_string();
++        let file = ObscuraModuleLoader::new(&document);
++        let _ = file.load(&inside, None, options());
++        assert_eq!(
++            file.loaded_specifiers.borrow().as_slice(),
++            [inside.to_string()],
++            "a work-folder document loads its work folder"
++        );
++        let mut outside = url::Url::from_file_path(root.join("placeholder")).unwrap();
++        outside
++            .path_segments_mut()
++            .unwrap()
++            .pop()
++            .pop()
++            .push("file-policy-outside")
++            .push("lib.mjs");
++        let outside = ModuleSpecifier::parse(outside.as_str()).unwrap();
++        let _ = file.load(&outside, None, options());
++        assert_eq!(
++            file.loaded_specifiers.borrow().len(),
++            1,
++            "outside the work folder stays refused"
++        );
++    }
++
+     #[test]
+     fn inflight_registry_stays_bounded_and_reuses_live_fetches() {
+         let loader = ObscuraModuleLoader::new("https://module-cache.test/");

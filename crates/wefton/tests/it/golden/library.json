@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlibrary add --root <path> [--scope <scope>] [--id <id>] [--project <id>] [--include <pattern>] [--exclude <pattern>] [--data-dir <path>] [--json]\nlibrary find [<query> ...] [--query <text>] [--library <id>] [--project <id>] [--limit <count>] [--scope <scope>] [--mode <mode>] [--k <count>] [--byte-budget <bytes>] [--structured] [--data-dir <path>] [--json]\nlibrary index <library-id> [--project <id>] [--no-embed] [--retry-failed] [--show-skipped] [--max-model-turns <count>] [--data-dir <path>] [--json]\nlibrary list [--scope <scope>] [--project <id>] [--data-dir <path>] [--json]\nlibrary remove <library-id> [--project <id>] [--data-dir <path>] [--json]\nlibrary status [<library-id>] [--library <id>] [--id <id>] [--project <id>] [--show-skipped] [--data-dir <path>] [--json]\nlibrary wiki <status|init|apply|find|lint|save|eval> [--wiki-id <id>] [--source-id <id>] [--topic <text>] [--batch-file <path>] [--answer-file <path>] [--query <text>] [--intent <intent>] [--k <count>] [--byte-budget <bytes>] [--project <id>] [--data-dir <path>] [--json] / manage and search library wikis (experimental) / 管理及搜尋知識庫維基（實驗中）\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"unknown library command / 未知的知識庫命令\",\"reason\":\"library_command_unknown\"},\"message\":\"unknown library command / 未知的知識庫命令\",\"messageZh\":\"未知的知識庫命令\",\"ok\":false,\"reason\":\"library_command_unknown\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"unknown library command / 未知的知識庫命令\",\"reason\":\"library_command_unknown\"},\"message\":\"unknown library command / 未知的知識庫命令\",\"messageZh\":\"未知的知識庫命令\",\"ok\":false,\"reason\":\"library_command_unknown\"}\n"
+  },
+  "volatile": "udb"
+}

@@ -1,0 +1,10 @@
+name: Question
+description: Ask about using wefton
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to know?
+      description: Do not include keys, sign-in details, or private code.
+    validations:
+      required: true

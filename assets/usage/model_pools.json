@@ -1,0 +1,19 @@
+{
+  "meta.muse": {"default": "default"},
+  "xai.grok": {"default": "default"},
+  "github.copilot": {"default": "premium requests"},
+  "google.agy": {
+    "model_pools": [
+      {
+        "pool": "gemini",
+        "label": "Gemini Models",
+        "models": ["Gemini Neon", "Gemini Carbon", "Gemini Helium", "Gemini Hydrogen", "Orchestrator (Neon)", "Orchestrator (Carbon)"]
+      },
+      {
+        "pool": "3p",
+        "label": "Claude and GPT models",
+        "models": ["Claude Opus 5.5", "Claude Sonnet 5.5"]
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\napi-route check --provider <id> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / try the key with one to three small requests / 以一到三個小型請求檢查金鑰\nPurpose / 用途: try the key with one to three small requests / 以一到三個小型請求檢查金鑰\nOptions / 選項:\n  --provider <id> (required / 必要): provider name / 供應商名稱\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton api-route check --provider groq --project demo --actor human:you\nNext: Add the checked provider to a route / 下一步：將檢查通過的供應商加入路由\n  wefton api-route route-add --route fast --provider groq --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: use: wefton api-route set --provider <id> [--model <id>] [--base-url <url>] | list | check --provider <id> | remove --provider <id> | route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] | route-remove --route <name> --provider <id> [--model <id>] | route-order --route <name> --provider <id> [--model <id>] --position <n> | route-limits --route <name> [--turn-tokens <n|off>] [--day-tokens <n|off>]; changes and checks require --actor human:<name> [--json] / 請使用上列指令格式\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing input: actor (--actor agent:<leader-id>|human:<name>)\n",
+    "stdout": ""
+  }
+}

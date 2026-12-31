@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject memory add [<text>] [--project <id>] [--text <text>] [--json] [--data-dir <path>] / add shared project memory / 新增專案共用記憶體\nproject memory list [--project <id>] [--offset <bytes>] [--max-bytes <bytes>] [--json] [--data-dir <path>] / list shared project memory / 列出專案共用記憶體\nproject memory remove [<entry-id>] [--project <id>] [--id <id>] [--json] [--data-dir <path>] / remove shared project memory / 移除專案共用記憶體\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: project memory add|list|remove [--project <id>] [--text <text>] [--id <id>] [--offset <bytes>] [--max-bytes <bytes>] [--json] [--data-dir <path>] / 用法：project memory add|list|remove\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: project memory add|list|remove [--project <id>] [--text <text>] [--id <id>] [--offset <bytes>] [--max-bytes <bytes>] [--json] [--data-dir <path>] / 用法：project memory add|list|remove\n",
+    "stdout": ""
+  }
+}

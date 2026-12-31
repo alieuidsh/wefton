@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "sequence": 0,
+  "issued_at": "2026-01-01T00:00:00Z",
+  "expires_at": "2099-01-01T00:00:00Z",
+  "deny": [],
+  "clis": [
+    {
+      "runtime_id": "meta.muse",
+      "protocol_id": "meta.muse.one-shot.v1",
+      "min_version": "1.4.14-R7309.1",
+      "vendor_evidence_kind": "meta-manifest-sha256",
+      "versions": [
+        {
+          "version": "1.4.14-R7309.1",
+          "admission": "signed",
+          "platforms": [
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "manifest_sha256": "96f7374832c726c7ca0f98eadc4edca2457fb30f2c896582fe79994ee5985758",
+              "manifest_url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.14-R7309.1&file=manifest.json",
+              "executable": {
+                "relpath": "muse",
+                "sha256": "96f7374832c726c7ca0f98eadc4edca2457fb30f2c896582fe79994ee5985758"
+              },
+              "helpers": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

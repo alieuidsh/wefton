@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask hand-over <task-id> [--project <id>] [--actor <actor>] --agent <id> [--data-dir <path>] [--json] [--without-work] / give a task to another seat / 將任務移交給另一席位\nPurpose / 用途: give a task to another seat / 將任務移交給另一席位\nOptions / 選項:\n  <task-id> (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --agent <id> (required / 必要): agent id or name / 代理編號或名稱\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\n  --without-work: move without the old seat's work / 不攜帶舊席位工作即移交\nExample / 例如:\n  wefton task hand-over task-7 --project demo --actor human:you --agent worker-2\nNext: Show the handed-over task / 下一步：查看移交的工作\n  wefton task show task-7 --project demo --actor human:you\nMore / 更多:\n  The new seat's branch and worktree start at the carried commit: the old seat's branch tip plus, when there is any, one commit 'unfinished work of <seat>' of the worktree as it lies. The new seat's brief says whose work is in its branch and how many commits it holds, as unproven; the old folder stays as it is until the task is closed. An untracked file of the new seat that collides with nothing stays where it is and the hand-over goes on. Ignored files are named in the brief and the notice, secret-looking files are never committed, only named. When work cannot be carried (too large, unreadable), the hand-over refuses and names the folder; only --without-work proceeds without it, and records that decision. / 新席位的分支與工作樹從攜帶提交開始：舊席位的分支尖加上（若有）工作樹現狀的一個「unfinished work of <席位>」提交。新席位的簡報會說明分支中是誰的工作、有幾個提交，並標為未經驗證；舊資料夾原處未動，直到任務結案。新席位未衝突的未追蹤檔案原處保留，移交繼續。忽略檔案會在簡報與通知中列名，疑似機密檔案永不提交、只列名。工作無法攜帶（過大、無法讀取）時，移交會拒絕並指出資料夾；只有 --without-work 會不攜帶工作繼續，並記下該決定。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option; task hand-over accepts: --project --actor --agent --data-dir --without-work (see task hand-over --help)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: task requires a task id\n",
+    "stdout": ""
+  }
+}

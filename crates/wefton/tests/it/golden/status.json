@@ -1,0 +1,28 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nstatus [--json] [--human] [--data-dir <path>] / show data directory, project and plugin status / 顯示資料目錄、專案與外掛狀態\nPurpose / 用途: show data directory, project and plugin status / 顯示資料目錄、專案與外掛狀態\nOptions / 選項:\n  --json: JSON output / JSON 輸出\n  --human: human-readable output / 人類可讀輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton status\nNext: Check usage status / 下一步：查看用量狀態\n  wefton usage status --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--json",
+      "--data-dir",
+      "<DATA>/missing"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"ready\":false,\"next\":\"wefton setup --data-dir '<DATA>/missing'\",\"data_dir_missing\":true,\"version\":{\n  \"version\": \"0.1.0\",\n  \"note\": \"version only (not a git checkout, no archive info)\",\n  \"browser\": {\n    \"builtIn\": false,\n    \"engine\": null\n  },\n  \"listSequence\": 5\n},\"runtime_list\":{\"expiresAt\":\"9999-12-31T23:59:59Z\",\"sequence\":0,\"source\":\"floor\"}}\n"
+  }
+}

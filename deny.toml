@@ -1,0 +1,46 @@
+# cargo-deny configuration (C-deps-1). Graph targets are the build platforms the project ships.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
+
+# Restrict dependency sources to the crates.io registry.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# Allow the licenses in the dependency inventory and ignore unpublished workspace crates.
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+private = { ignore = true }
+
+# Warn about duplicate versions and deny wildcard registry requirements while allowing private path dependencies.
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# Advisories are checked separately; the gate runs `cargo deny --offline check bans licenses sources`.
+
+[advisories]
+ignore = [
+    # transitive via pinned mxc-sdk =1.0.1; no direct use; remove when mxc-sdk upgrades; review 2027-01-02
+    "RUSTSEC-2026-0543",
+    # Approved pdf_oxide 0.3.78 requires unmaintained ttf-parser; no safe upgrade exists.
+    "RUSTSEC-2026-0192",
+    # Approved tokenizers 0.22.2 requires unmaintained paste; no safe upgrade exists.
+    "RUSTSEC-2026-0436",
+]

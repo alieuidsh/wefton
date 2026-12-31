@@ -1,0 +1,65 @@
+diff --git a/crates/obscura-js/js/bootstrap.js b/crates/obscura-js/js/bootstrap.js
+index dbbb67e6fb..02389da760 100644
+--- a/crates/obscura-js/js/bootstrap.js
++++ b/crates/obscura-js/js/bootstrap.js
+@@ -18449,7 +18449,14 @@ function _canvasRealmDispatch(operation, args) {
+ }
+ /* NATIVE_WEBGL */
+ 
+-Element.prototype.getBBox = function() { return { x: 0, y: 0, width: 0, height: 0 }; };
++Element.prototype.getBBox = function() {
++  if (this.localName === 'circle') {
++    const length = key => parseFloat(this.getAttribute(key)) || 0;
++    const r = Math.max(0, length('r'));
++    return { x: length('cx')-r, y: length('cy')-r, width: 2*r, height: 2*r };
++  }
++  return { x: 0, y: 0, width: 0, height: 0 };
++};
+ Element.prototype.getComputedTextLength = function() { return 0; };
+ Element.prototype.getExtentOfChar = function(ch) { return { x: 0, y: 0, width: 0, height: 0 }; };
+ Element.prototype.getSubStringLength = function(ch, len) { return 0; };
+@@ -20548,13 +20555,25 @@ function _retargetPointHit(hit, root) {
+   return null;
+ }
+ 
++function _svgPointHit(hit, x, y) {
++  if (hit?.localName !== 'svg' || hit.hasAttribute('viewBox')) return hit;
++  const rect = hit.getBoundingClientRect();
++  let remaining = 256;
++  for (let c = hit.lastElementChild; c && remaining--; c = c.previousElementSibling) {
++    if (c.localName !== 'circle' || c.hasAttribute('transform')) break;
++    const b = c.getBBox(), r = b.width / 2, style = getComputedStyle(c);
++    if (r && Math.hypot(x-rect.left-b.x-r, y-rect.top-b.y-r) <= r &&
++        style.pointerEvents !== 'none' && style.display !== 'none' && style.visibility !== 'hidden') return c;
++  }
++  return hit;
++}
+ Object.defineProperty(globalThis, '__obscura_deepElementFromPoint', {
+   value(x, y) {
+     if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y) ||
+         x < 0 || y < 0 || x > innerWidth || y > innerHeight ||
+         typeof __obscuraCore.ops.op_layout_hit_test !== 'function') return null;
+     const nid = __obscuraCore.ops.op_layout_hit_test(x, y, _realmFrameId);
+-    return nid >= 0 ? _wrapEl(nid) : null;
++    return nid >= 0 ? _svgPointHit(_wrapEl(nid), x, y) : null;
+   },
+ });
+ 
+@@ -20580,7 +20599,7 @@ if (typeof Document !== 'undefined' && !Document.prototype.elementFromPoint) {
+     if (typeof __obscuraCore.ops.op_layout_hit_test === 'function') {
+       var hitNid = __obscuraCore.ops.op_layout_hit_test(x, y, _realmFrameId);
+       if (hitNid >= 0) {
+-        var hit = _retargetPointHit(_wrapEl(hitNid), this);
++        var hit = _svgPointHit(_retargetPointHit(_wrapEl(hitNid), this), x, y);
+         return hit === this.documentElement && this.body ? this.body : hit;
+       }
+       // The root canvas still belongs to the document when no descendant box
+@@ -20676,7 +20695,7 @@ Object.defineProperty(globalThis, '__obscura_inputElementFromPoint', {
+     }
+     if (nativeId !== undefined) {
+       if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return null;
+-      const hit = nativeId === null ? null : _wrapEl(nativeId);
++      const hit = nativeId === null ? null : _svgPointHit(_wrapEl(nativeId), x, y);
+       return !hit || hit === document.documentElement ? document.body || document.documentElement : hit;
+     }
+     const hit = globalThis.__obscura_deepElementFromPoint(x, y);

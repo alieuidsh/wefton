@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlogin agy [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Antigravity / 登入 Antigravity\nPurpose / 用途: Sign in to Antigravity / 登入 Antigravity\nOptions / 選項:\n  --timeout <seconds>: timeout seconds / 逾時秒數\n  --confirmed: already confirmed / 已確認\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton login agy\nNext: Show who is signed in / 下一步：查看登入狀態\n  wefton login status\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: agy is not installed yet: run `wefton setup fetch --runtime google.agy` first / 尚未安裝 agy；請先執行 `wefton setup fetch --runtime google.agy` (reason=login_not_admitted)\n",
+    "stdout": ""
+  }
+}

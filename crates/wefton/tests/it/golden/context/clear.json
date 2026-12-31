@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ncontext clear [--agent <id>] [--project <id>] [--json] [--data-dir <path>]\nPurpose / 用途: Inspect and manage per-agent context policies. / 檢視與管理各代理的上下文政策。\nOptions / 選項:\n  --agent <id>: agent id or name / 代理編號或名稱\n  --project <id>: project id / 專案編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton context clear --agent worker-1\nNext: Confirm the policy is gone / 下一步：確認政策已清除\n  wefton context show --agent worker-1\n"
+  },
+  "invalid": {
+    "args": [
+      "--data-dir"
+    ],
+    "exit": 2,
+    "stderr": "error: option --data-dir needs a value\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"agent\":\"default\",\"explicit\":null}\n"
+  },
+  "volatile": "udb"
+}

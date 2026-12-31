@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask return <task-id> [--project <id>] [--actor <actor>] --reason <text> [--data-dir <path>]\nPurpose / 用途: Create, show, report, waive, and close tasks. / 建立、查看、回報、豁免與關閉工作。\nOptions / 選項:\n  <task-id> (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --reason <text> (required / 必要): reason / 原因\n  --to <seat>: pending repair only / 僅限待決修補\n  --base <repaired|before-repair>: pending repair only / 僅限待決修補\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton task return task-7 --project demo --actor human:you --reason \"needs rework\"\nNext: Show the returned task / 下一步：查看退回的工作\n  wefton task show task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option; task return accepts: --project --actor --reason --data-dir (see task return --help)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: task requires a task id\n",
+    "stdout": ""
+  }
+}

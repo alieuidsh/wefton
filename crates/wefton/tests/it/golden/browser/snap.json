@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbrowser snap [--all] [--interactive] [--depth <n>] [--scope <ref>] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / list the elements of the page; a snapshot is approximate: button borders and backgrounds are not drawn, so read the text, not the pixels / 列出網頁上的元素；快照只是近似：按鈕的框線和背景不會畫出來，請讀文字，不要看畫面\nPurpose / 用途: list the elements of the page; a snapshot is approximate: button borders and backgrounds are not drawn, so read the text, not the pixels / 列出網頁上的元素；快照只是近似：按鈕的框線和背景不會畫出來，請讀文字，不要看畫面\nOptions / 選項:\n  --all: all, no filter / 全部，不過濾\n  --interactive: interactive elements only / 僅互動元素\n  --depth <n>: depth limit / 深度上限\n  --scope <ref>: limit scope / 限定範圍\n  --json: JSON output / JSON 輸出\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton browser snap --project demo --actor human:you --all\nNext: Find text on the page / 下一步：在頁面中尋找文字\n  wefton browser find --project demo --actor human:you \"Sign in\"\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (unknown flag: --golden-unknown-option)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: No browser is open in this space; run wefton browser open <url> first. (reason=engine_unavailable)\n",
+    "stdout": ""
+  }
+}

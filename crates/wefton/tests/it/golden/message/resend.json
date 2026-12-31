@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmessage resend [--actor <actor>] [--project <id>] [--id <id>] [--json] [--data-dir <path>] / Send the same message again, with an answer wanted / 將同一訊息重送一次，並要求回覆\nPurpose / 用途: Send the same message again, with an answer wanted / 將同一訊息重送一次，並要求回覆\nOptions / 選項:\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --id <id>: id / 編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton message resend --id msg-001 --project demo --actor human:you\nNext: Check the new message / 下一步：查看新的訊息\n  wefton inbox --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton message resend --id <message-id> --project <id> --actor <actor> / 用法：wefton message resend --id <訊息編號> --project <專案> --actor <操作者>\n",
+    "stdout": ""
+  }
+}

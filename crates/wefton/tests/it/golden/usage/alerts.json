@@ -1,0 +1,30 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nusage alerts [--actor <actor>] [--project <id>] [--json] [--strict] [--data-dir <path>]\nPurpose / 用途: Show usage, quotas, alerts, and reports. / 顯示用量、配額、提醒與報告。\nOptions / 選項:\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --json: JSON output / JSON 輸出\n  --strict: strict accounting / 嚴格結算\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton usage alerts --project demo --actor human:you\nNext: Pull the detailed report / 下一步：拉取詳細報告\n  wefton usage report --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden",
+      "--json"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"alerts\":[],\"exit\":0,\"incomplete\":false}\n"
+  }
+}

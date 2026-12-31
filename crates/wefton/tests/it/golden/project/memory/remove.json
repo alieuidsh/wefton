@@ -1,0 +1,28 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject memory remove [<entry-id>] [--project <id>] [--id <id>] [--json] [--data-dir <path>] / remove shared project memory / 移除專案共用記憶體\nPurpose / 用途: remove shared project memory / 移除專案共用記憶體\nOptions / 選項:\n  [<entry-id>] (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --id <id>: id / 編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton project memory remove mem-001 --project demo\nNext: List what remains / 下一步：列出剩餘記憶\n  wefton project memory list --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option for project memory / project memory 有未知的選項\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "golden-entry",
+      "--project",
+      "golden"
+    ],
+    "exit": 1,
+    "stderr": "error: project `golden` was not found / 找不到專案 `golden` (reason=project_not_found)\n",
+    "stdout": ""
+  }
+}

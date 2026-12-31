@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nuninstall [--yes] [--plan <id>] [--data-dir <path>] [--json] / preview removal of this program and its autostart files, keeping all data / 預覽移除此程式及其自動啟動檔案，保留所有資料\nPurpose / 用途: preview removal of this program and its autostart files, keeping all data / 預覽移除此程式及其自動啟動檔案，保留所有資料\nOptions / 選項:\n  --yes: confirm removal / 確認移除\n  --plan <id>: plan id / 計畫編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton uninstall\nNext: Confirm the removal / 下一步：確認移除\n  wefton uninstall --yes --plan <id>\nMore / 更多:\n  Stop runners and wait for active seats first. Confirm with the printed command. Only the unchanged program recorded by install.sh and matching autostart files go. Changed files are named and kept. All folders, project records, sign-in copies, downloads, runtimes and skills stay. If interrupted, preview again with the same program. If it is gone, removal finished. / 請先停止執行器並等候席位完成工作，再用列出的指令確認。只會移除 install.sh 記錄且未變更的程式，以及相符的自動啟動檔案。已變更的檔案會列出並保留。所有資料夾、專案紀錄、登入副本、下載檔、執行環境與技能都會保留。若中斷，請用同一程式重新預覽。程式已不在即表示移除完畢。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown argument --golden-unknown-option / 未知參數 --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Planned changes:\nLeft alone: <WEFTON> (not recorded by install.sh, or changed since)\nSeats' work copies inside it may hold uncommitted work and commits that were never joined to main: before you delete the folder, look inside each work copy with `git -C <copy> status` and `git -C <copy> branch -vva`. `refs/wefton/*` (including `refs/wefton/kept/*`) stay in your project repositories; list them with `git -C <repo> for-each-ref 'refs/wefton/*'` and inspect each with `git -C <repo> log --oneline -5 <ref>`.\nYour data stays in <DATA>/data:\n  Downloaded programs and models: 0 MB\n  Projects' records and sign-ins: 0 MB\nTo do it: wefton uninstall --yes --plan e3b0c44298fc1c14\n"
+  }
+}

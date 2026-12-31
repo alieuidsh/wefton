@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndesktop start [--app <command>] [--display <number>] [--json] [--data-dir <path>] / start the turn’s private display with an optional app. Install only the packages listed by wefton doctor. / 啟動本回合的私人顯示器，可附帶應用程式。只需安裝 wefton doctor 列出的套件\nPurpose / 用途: start the turn’s private display with an optional app. Install only the packages listed by wefton doctor. / 啟動本回合的私人顯示器，可附帶應用程式。只需安裝 wefton doctor 列出的套件\nOptions / 選項:\n  --app <command>: app command / 應用程式命令\n  --display <number>: display number / 顯示器編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton desktop start --app xcalc\nNext: Show the element tree / 下一步：顯示元素樹\n  wefton desktop tree\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: Desktop is not available for this space / 此空間無法使用桌面 (reason=desktop_not_enabled)\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,152 @@
+{
+  "schema": 1,
+  "note": "Coverage of reviewed_releases.json for every public runtime on linux-x86_64 and windows-x86_64. status row = a row exists in reviewed_releases.json; unavailable = no row, reason + vendor source given. needs_rule = product rule the fetch still needs. list_evidence_kind = what the signed runtime list can use (EvidenceKind); vendor_evidence = what the vendor really publishes.",
+  "platforms": [
+    "linux-x86_64",
+    "windows-x86_64"
+  ],
+  "runtimes": [
+    {
+      "runtime_id": "openai.codex",
+      "list_evidence_kind": "npm-registry-signature",
+      "vendor_evidence": "npm registry signature (dist.signatures, keyid SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U) on every platform package",
+      "allowed_hosts": [
+        "registry.npmjs.org"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "status": "row",
+          "source": "https://registry.npmjs.org/@openai/codex/0.180.0-linux-x64 dist.integrity sha512-J4NDVus5...arcyQg==",
+          "proof": "Download check: 200, 163489578 bytes, sha512 equals the row; npm registry signature verified (openssl); executable and 3 helpers measured from the tarball"
+        },
+        "windows-x86_64": {
+          "status": "row",
+          "source": "https://registry.npmjs.org/@openai/codex/0.180.0-win32-x64 dist.integrity sha512-d2lvL89P...RH6g0Q==",
+          "proof": "Measured 173135347 bytes, npm registry signature, integrity and helper digests checked. Windows file measured without execution."
+        }
+      }
+    },
+    {
+      "runtime_id": "github.copilot",
+      "list_evidence_kind": "npm-registry-signature",
+      "vendor_evidence": "npm registry signature on @github/copilot-linux-x64 and @github/copilot-win32-x64 (two signatures, keyid SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U)",
+      "allowed_hosts": [
+        "registry.npmjs.org"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "status": "row",
+          "source": "https://registry.npmjs.org/@github/copilot-linux-x64/-/copilot-linux-x64-1.0.129.tgz",
+          "proof": "Measured 190067851 bytes, SHA-512 matches the reviewed SRI. Linux candidate and smoke passed."
+        },
+        "windows-x86_64": {
+          "status": "row",
+          "source": "https://registry.npmjs.org/@github/copilot-win32-x64/-/copilot-win32-x64-1.0.129.tgz",
+          "proof": "Measured 161321978 bytes, SHA-512 matches the reviewed SRI. Windows file measured without execution."
+        }
+      }
+    },
+    {
+      "runtime_id": "xai.grok",
+      "list_evidence_kind": "https-binary-sha512",
+      "vendor_evidence": "digest sidecar file next to each artifact (<name>.sha256, same host, no detached signature); the Windows installer also demands a valid Authenticode signature of X Corp. (install.ps1)",
+      "allowed_hosts": [
+        "x.ai"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "status": "row",
+          "source": "https://x.ai/cli/unified/agent-host-2.0.31-linux-x86_64",
+          "proof": "Measured 367875576 bytes, SHA-512 matches the reviewed SRI. Linux candidate and smoke passed."
+        },
+        "windows-x86_64": {
+          "status": "row",
+          "source": "https://x.ai/cli/unified/agent-host-2.0.31-windows-x86_64.exe",
+          "proof": "Measured 332534928 bytes, SHA-512 matches the reviewed SRI. Windows file measured without execution."
+        }
+      }
+    },
+    {
+      "runtime_id": "meta.muse",
+      "list_evidence_kind": "meta-manifest-sha256",
+      "vendor_evidence": "release manifest with sha256 and size per artifact (manifest.json next to the artifacts; channel pointer https://api.meta.ai/muse-code/channels/muse-stable)",
+      "allowed_hosts": [
+        "lookaside.facebook.com"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "status": "row",
+          "source": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-linux",
+          "proof": "Measured 562870904 bytes, SHA-512 matches the reviewed SRI. Linux candidate and smoke passed.",
+          "needs_rule": [
+            "send_user_agent_header"
+          ]
+        },
+        "windows-x86_64": {
+          "status": "row",
+          "source": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-windows.exe",
+          "proof": "Measured 424959224 bytes, SHA-512 matches the reviewed SRI. Windows file measured without execution.",
+          "needs_rule": [
+            "send_user_agent_header"
+          ]
+        }
+      }
+    },
+    {
+      "runtime_id": "pi.pi",
+      "list_evidence_kind": "https-archive-sha512",
+      "vendor_evidence": "SHA256SUMS release asset beside the binaries (same GitHub release, unsigned); GitHub also shows an asset digest. The npm package @earendil-works/pi-coding-agent has registry signatures and provenance but needs node and a dependency install, so it is not the runnable file",
+      "allowed_hosts": [
+        "github.com"
+      ],
+      "redirect_hosts": [
+        "release-assets.githubusercontent.com"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "status": "row",
+          "source": "https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-linux-x64.tar.gz",
+          "proof": "Measured 59087655 bytes, SHA-512 matches the reviewed SRI. Linux candidate and smoke passed.",
+          "needs_rule": [
+            "follow_redirect_to_release-assets.githubusercontent.com"
+          ]
+        },
+        "windows-x86_64": {
+          "status": "row",
+          "source": "https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-windows-x64.zip",
+          "proof": "Measured 62104500 bytes, SHA-512 matches the reviewed SRI. Windows file measured without execution.",
+          "needs_rule": [
+            "follow_redirect_to_release-assets.githubusercontent.com"
+          ],
+          "candidate": {
+            "version": "1.12.0",
+            "url": "https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-windows-x64.zip",
+            "sri": "sha512-IjwWkO/TLFYjzvS5eyZnG+sOj0J/osO3pU6zuv1COc0swruj6BcColfr1eHaYNSt1pI65ajgH6mb6gp6E6ngXg==",
+            "bytes": 62104500,
+            "entry": "pi.exe"
+          }
+        }
+      }
+    },
+    {
+      "runtime_id": "google.agy",
+      "list_evidence_kind": "https-archive-sha512",
+      "vendor_evidence": "per-platform manifest with sha512 (https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json, the endpoint the official install.sh and install.ps1 read); no detached signature",
+      "allowed_hosts": [
+        "storage.googleapis.com"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "status": "row",
+          "source": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz",
+          "proof": "Measured 134345772 bytes, SHA-512 matches the reviewed SRI. Linux candidate and smoke passed."
+        },
+        "windows-x86_64": {
+          "status": "row",
+          "source": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/windows-x64/cli_windows_x64.exe",
+          "proof": "Measured 336719392 bytes, SHA-512 matches the reviewed SRI. Windows file measured without execution."
+        }
+      }
+    }
+  ]
+}

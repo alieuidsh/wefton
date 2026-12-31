@@ -1,0 +1,201 @@
+agent ask | - | -
+agent list | - | -
+agent resume | - | -
+agent retire | - | -
+agent set-model | - | -
+agent spawn | - | -
+agent-role | read | worker engineer reviewer researcher
+api-route check | - | -
+api-route list | - | -
+api-route remove | - | -
+api-route route-add | - | -
+api-route route-limits | - | -
+api-route route-order | - | -
+api-route route-remove | - | -
+api-route set | - | -
+backup create | - | -
+backup restore | - | -
+backup verify | - | -
+batch | - | -
+browser act | - | -
+browser batch | - | -
+browser close | - | -
+browser find | - | -
+browser open | - | -
+browser shot | - | -
+browser snap | - | -
+context clear | - | -
+context set | - | -
+context show | read | worker engineer reviewer researcher
+context show --role | read | worker engineer
+desktop act | - | -
+desktop batch | - | -
+desktop find | - | -
+desktop shot | - | -
+desktop start | - | -
+desktop stop | - | -
+desktop tree | - | -
+dispatch check | - | -
+dispatch decide | write | dispatcher
+dispatch launch | - | -
+dispatch plan | - | -
+dispatch record | - | -
+dispatch show | - | -
+dispatch telemetry | - | -
+docs-query | read | worker engineer reviewer researcher
+doctor | - | -
+find callees | - | -
+find callers | - | -
+find files | - | -
+find impact | - | -
+find outline | - | -
+find refs | - | -
+find related | - | -
+find symbol | - | -
+find text | - | -
+guide | - | -
+home close | - | -
+home list | - | -
+home open | - | -
+inbox | - | -
+index build | - | -
+index experiment | - | -
+index prune | - | -
+index status | - | -
+index verify | - | -
+index-status | read | researcher
+leader acquire | - | -
+leader release | - | -
+leader renew | - | -
+leader status | - | -
+leader transfer | - | -
+library add | - | -
+library find | - | -
+library index | - | -
+library list | - | -
+library remove | - | -
+library status | - | -
+library wiki | - | -
+library-status | read | researcher
+login agy | - | -
+login codex | - | -
+login copilot | - | -
+login grok | - | -
+login logout agy | - | -
+login logout codex | - | -
+login logout copilot | - | -
+login logout grok | - | -
+login logout muse | - | -
+login muse | - | -
+login revoke codex | - | -
+login status | - | -
+maintenance | - | -
+mcp | - | -
+mcp-server decide | - | -
+mcp-server list | - | -
+mcp-server propose | - | -
+mcp-server replay | - | -
+mcp-server revoke | - | -
+message resend | - | -
+message retry | - | -
+message send | - | -
+message settle | - | -
+message show | - | -
+message withdraw | - | -
+mod check | - | -
+mod copy | - | -
+mod list | - | -
+mod use | - | -
+models list | - | -
+optimize | - | -
+optimize report | - | -
+outline | read | worker engineer reviewer researcher
+project checks refresh | - | -
+project checks require | - | -
+project checks set | - | -
+project checks show | - | -
+project limits set | - | -
+project limits show | - | -
+project limits spaces | - | -
+project memory add | write | worker engineer
+project memory list | read | worker engineer reviewer researcher
+project memory remove | - | -
+project move | - | -
+project open | - | -
+project set-main-branch | - | -
+promise add | - | -
+promise done | - | -
+promise list | - | -
+red-list add | - | -
+red-list list | - | -
+red-list remove | - | -
+relations | read | worker engineer reviewer researcher
+resource require | - | -
+result ack | - | -
+review assign | - | -
+review bisect | - | -
+review integrate | write | integrator
+review ledger explain | - | -
+review ledger export | - | -
+review ledger query | - | -
+review ledger verify | - | -
+review promote | - | -
+review record | - | -
+review verdict | write | reviewer
+review verify | - | -
+runner resume | - | -
+runner run | - | -
+runner start | - | -
+runner status | - | -
+runner stop | - | -
+runner watchdog | - | -
+runtime community add | - | -
+runtime community list | - | -
+runtime community login | - | -
+runtime community remove | - | -
+runtime-hold clear | - | -
+sandbox clear-grant | - | -
+sandbox explain | - | -
+sandbox probe | - | -
+sandbox prove | - | -
+sandbox revoke | - | -
+sandbox setup | - | -
+sandbox space | - | -
+scorecard | - | -
+search | read | worker engineer reviewer researcher
+session holds | - | -
+session recover | - | -
+session release | - | -
+session run | - | -
+session stop | - | -
+settings set | - | -
+settings show | - | -
+setup | - | -
+skill add | - | -
+skill list | - | -
+skill remove | - | -
+skill route | - | -
+status | - | -
+task ask | write | worker engineer reviewer researcher dispatcher
+task close | - | -
+task create | - | -
+task hand-over | - | -
+task list | - | -
+task precheck | write | worker engineer
+task reply | read | worker engineer reviewer researcher
+task report | write | worker engineer
+task return | - | -
+task set-due | - | -
+task show | read | worker engineer reviewer researcher
+task waive-checks | - | -
+task waive-dependency | - | -
+tool-server call | write | worker engineer
+uninstall | - | -
+update | - | -
+usage | - | -
+usage alerts | - | -
+usage report | - | -
+usage status | - | -
+version | - | -
+wait | - | -
+web fetch | - | -

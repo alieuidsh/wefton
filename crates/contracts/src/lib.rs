@@ -1,0 +1,53 @@
+#![deny(warnings)]
+
+pub mod acp_live_facts;
+pub mod acp_manifest_facts;
+pub mod acp_signin;
+pub mod activity_event;
+pub mod actor_hint;
+pub mod child_env;
+pub mod choice;
+pub mod codex_quota;
+pub mod directive_lines;
+pub mod dispatch_directives;
+pub mod guarded_set;
+pub mod host_files;
+pub mod isolation_plan;
+pub mod launch_answer;
+pub mod meta_muse_session;
+pub mod model_ids;
+pub mod outside_text;
+pub mod platform_policy_records;
+pub mod platform_records;
+pub mod platform_recovery_records;
+pub mod platform_tree_records;
+pub mod printed_commands;
+pub mod project_autorun;
+pub mod project_memory;
+pub mod proto_envelope;
+pub mod proto_mcp_wire;
+pub mod proto_vocab;
+pub mod restack_scope;
+pub mod review_choice;
+pub mod review_wait;
+pub mod runtime_list;
+pub mod runtime_roles;
+pub mod runtime_start;
+pub mod sandbox_role;
+pub mod seat_skills;
+pub mod setup_context;
+pub mod stall_zero;
+pub mod steer;
+pub mod turn_contract;
+pub mod turn_text;
+pub mod usage_check_records;
+pub mod usage_outcome_records;
+pub mod usage_records;
+pub mod vendor_fault;
+pub mod win_acl_records;
+pub mod wire_model;
+
+pub mod launch_scope;
+
+pub mod request;
+pub mod retained_launch;

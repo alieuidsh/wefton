@@ -1,0 +1,162 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+# C-deps-1: external crates, pinned exact; members opt in with `x.workspace = true`.
+[workspace.dependencies]
+flate2 = { version = "=1.1.5", default-features = false, features = ["rust_backend"] }
+tar = { version = "=0.4.45", default-features = false }
+ignore = "=0.4.25"
+# Seekable directory enumeration for bounded live find pages (already locked).
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }
+globset = "=0.4.18"
+# HTTPS client (blocking). TLS = rustls with NO bundled crypto provider (reqwest's `rustls`
+# feature would pull aws-lc-rs, which needs cmake/nasm on Windows); the provider is ring (rustls feature below).
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls-no-provider"] }
+# Streaming SHA-256 (transfers, audit chain, backups).
+sha2 = { version = "=0.11.1", default-features = false }
+# HMAC for audit-chain / backup signatures.
+hmac = { version = "=0.13.0", default-features = false }
+# OS CSPRNG.
+getrandom = { version = "=0.4.3", default-features = false, features = ["std"] }
+# Base64 encode/decode (host-state records); no SIMD feature.
+base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
+# JSON parser (foundation's JsonValue has no parser).
+serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
+# Float printer with ECMAScript JSON.stringify output (canonical JSON numbers match reference hashes).
+ryu-js = { version = "=1.0.3", default-features = false }
+# YAML 1.2 core-schema parser (plugin manifests; `off` stays a string); no encoding_rs.
+yaml-rust2 = { version = "=0.13.0", default-features = false }
+# Regex syntax parser (reply-pattern guard: capture groups, nested quantifiers).
+regex-syntax = { version = "=0.8.11", default-features = false, features = ["std", "unicode"] }
+# Regex engine (transports reply pattern); linear-time, no perf extras.
+regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode"] }
+# WHATWG URL parsing (A2A base URL).
+url = { version = "=2.5.9", default-features = false, features = ["std"] }
+# TLS library: wefton-artifacts bounded transfer client.
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
+# SQLite store engine; bundled SQLite source (libsqlite3-sys builds it with cc), no system library.
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
+# ChaCha8 seeded generator (paired bootstrap, spec-optimization.md:266); rand_core only, no OS entropy.
+rand_chacha = { version = "=0.10.0", default-features = false }
+# Unicode NFC (review feedback dedup key, spec-optimization.md:88); 0.1.25 keeps the MIT/Apache-only licence.
+unicode-normalization = { version = "=0.1.25", default-features = false, features = ["std"] }
+# Offline certificate path validation for runtime list attestations.
+rustls-webpki = { version = "=0.103.16", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = { version = "=1.15.1", default-features = false, features = ["std"] }
+# Ed25519 (signed runtime list) and ECDSA P-256 (npm registry signatures) verification; already in the lockfile through rustls.
+ring = { version = "=0.17.14", default-features = false, features = ["alloc"] }
+# Semantic version ordering of reviewed CLI versions; already in the lockfile.
+semver = { version = "=1.0.28", default-features = false, features = ["std"] }
+# Windows-only (members use it under [target.'cfg(windows)'.dependencies]).
+windows = { version = "=0.62.2", default-features = false, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+# Windows-only: in-process MXC ProcessContainer.
+mxc-sdk = { version = "=1.0.1", default-features = false }
+# Zip reader (pi Windows ships a .zip; 9.9.0 is
+# already in Cargo.lock via pdf_oxide/office_oxide, so this adds no new package).
+# Only `deflate` is enabled: Stored needs no decoder and the remaining methods are
+# refused; every other zip feature would pull packages outside the lockfile.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+# Tree-sitter runtime + 8 V1 language grammars.
+# Source crates only (C parsers compiled locally by cc); used exclusively by crates/code-index.
+tree-sitter = { version = "=0.27.3", default-features = false, features = ["std"] }
+tree-sitter-rust = { version = "=0.24.2", default-features = false }
+tree-sitter-python = { version = "=0.25.0", default-features = false }
+tree-sitter-typescript = { version = "=0.23.2", default-features = false }
+tree-sitter-javascript = { version = "=0.25.0", default-features = false }
+tree-sitter-go = { version = "=0.25.0", default-features = false }
+tree-sitter-java = { version = "=0.23.5", default-features = false }
+tree-sitter-c = { version = "=0.24.2", default-features = false }
+tree-sitter-cpp = { version = "=0.23.4", default-features = false }
+tree-sitter-c-sharp = { version = "=0.25.0", default-features = false }
+# Embedding / ONNX Runtime dynamic loader (pre-release exact pin; no build-time download).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-20"] }
+# N-dimensional arrays matching ort =2.0.0-rc.15.
+ndarray = { version = "=0.17.2", default-features = false, features = ["std"] }
+# HuggingFace tokenizer (pure-Rust fancy-regex, no C++ onig/esaxx or hf-hub).
+tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"] }
+# Full-text keyword backend for large libraries (injected tokenizer, no bundled stemmer/stopwords).
+tantivy = { version = "=0.27.0", default-features = false, features = ["mmap", "lz4-compression"] }
+# Dynamic PDFium bindings for 150 dpi page rendering (no build-time binary download).
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_latest", "image_025", "thread_safe"] }
+# Runtime-linking OpenVINO bindings for NPU embedding (no build-time native library download).
+openvino = { version = "=0.11.2", default-features = false, features = ["runtime-linking"] }
+# Protobuf encoding/decoding for ONNX graph rewrite (no protoc required).
+prost = { version = "=0.14.6", default-features = false, features = ["derive", "std"] }
+# Web fetch: HTML parsing, readable part and Markdown (on html5ever).
+htmd = { version = "=0.8.1", default-features = false, features = ["ego-tree"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+# The tests hash whole program binaries; unoptimised that took one test 24 s instead of 3 s. (The test profile takes this too.)
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.test]
+strip = "symbols"
+debug = 0
+incremental = false
+
+# The integration tests start the CLI hundreds of times, opening the real
+# store and parsing, validating and redacting even multi-megabyte records.
+# Keep the test assertions and overflow checks, optimise these hot paths.
+[profile.test.package.wefton-foundation]
+opt-level = 2
+
+[profile.test.package.wefton-contracts]
+opt-level = 1
+
+[profile.test.package.wefton-storage]
+opt-level = 1
+
+[profile.test.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.test.package.serde_json]
+opt-level = 2
+
+# The short-lived processes also spend time executing prepared statements
+# and converting message rows between the state and command interfaces.
+[profile.test.package.rusqlite]
+opt-level = 2
+
+[profile.test.package.wefton-state-ports]
+opt-level = 1
+
+[profile.test.package.wefton-messages]
+opt-level = 1

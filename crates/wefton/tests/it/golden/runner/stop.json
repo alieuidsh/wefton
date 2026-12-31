@@ -1,0 +1,27 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nrunner stop [--project <id>] [--actor <actor>] [--json] [--keep-auto-start] [--data-dir <path>]\nPurpose / 用途: Start, stop, and inspect the background task runner. / 啟動、停止並查看背景任務執行器。\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --json: JSON output / JSON 輸出\n  --keep-auto-start: keep auto-start enabled / 保留自動啟動\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton runner stop --project demo --actor human:you\nNext: Start the runner again / 下一步：重新啟動執行器\n  wefton runner start --project demo --actor human:you\n\nCommands that queue runner work start an idle-exited runner again through the same start path as `runner start` and print one plain line to standard error that they did; when the start fails the command still succeeds in queuing and the line tells how to start the runner by hand (`wefton runner start --project <id>`). A queuing command never needs an explicit start, and standard output stays machine-readable. Pending timer alerts also keep the runner resident past the idle window: the first alert step (`runner.alert_first_minutes`, default 15) fires first. The project limit `runner.auto_start` (default true) opts out of automatic starts. The environment override `WEFTON_RUNNER_AUTO_START=0` disables automatic starts; `=1` keeps them enabled unless the project limit opts out. / 排入執行器工作的指令會以與 `runner start` 相同的啟動路徑重新啟動已閒置結束的執行器，並向標準錯誤印出一行純文字說明；若啟動失敗，指令仍會成功排入工作，該行會說明如何手動啟動（`wefton runner start --project <id>`）。排入工作的指令永遠不需要明確啟動，且標準輸出保持機器可讀。尚未觸發的計時器提醒也會讓執行器在閒置期限之後保持常駐：第一個提醒步驟（`runner.alert_first_minutes`，預設 15）會先觸發。專案限制 `runner.auto_start`（預設 true）可退出自動啟動。環境變數 `WEFTON_RUNNER_AUTO_START=0` 可停用自動啟動，`=1` 則保持啟用（專案限制退出時仍不啟動）。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found / 執行 runner 失敗\n",
+    "stdout": ""
+  }
+}

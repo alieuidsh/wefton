@@ -1,0 +1,2 @@
+{"payload":{"kind":"run_output_delta","text":"Working on it."}}
+{"payload":{"kind":"run_terminal","model_id":"muse-spark-1.3","terminal":"rate_limit_exceeded","text":"Rate limit exceeded, retry later."}}

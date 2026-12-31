@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\napi-route remove --provider <id> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / remove a route and its key / 移除路由與金鑰\nPurpose / 用途: remove a route and its key / 移除路由與金鑰\nOptions / 選項:\n  --provider <id> (required / 必要): provider name / 供應商名稱\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton api-route remove --provider groq --project demo --actor human:you\nNext: List what is left / 下一步：列出剩餘路由\n  wefton api-route list\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: use: wefton api-route set --provider <id> [--model <id>] [--base-url <url>] | list | check --provider <id> | remove --provider <id> | route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] | route-remove --route <name> --provider <id> [--model <id>] | route-order --route <name> --provider <id> [--model <id>] --position <n> | route-limits --route <name> [--turn-tokens <n|off>] [--day-tokens <n|off>]; changes and checks require --actor human:<name> [--json] / 請使用上列指令格式\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing input: actor (--actor agent:<leader-id>|human:<name>)\n",
+    "stdout": ""
+  }
+}

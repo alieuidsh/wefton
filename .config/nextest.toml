@@ -1,0 +1,221 @@
+[profile.default]
+# Name every test slower than 20 s, fail every test slower
+# than 60 s. The few tests that honestly need longer carry their own
+# override below, each with its reason.
+slow-timeout = { period = "20s", terminate-after = 3 }
+fail-fast = false
+test-threads = 6
+
+# All twenty workers must overlap. Competing workloads can delay a
+# launch until its retry needs recovery from the workers at the barrier.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(=linux_prod_path::real_iso_manyseats_twenty_workers_commit_once)'
+threads-required = "num-test-threads"
+
+# The skill bundle includes one file per guide topic. Each interrupted
+# write starts a fresh child and another child verifies recovery, over
+# 600 launches for the cache and the installed bundle together.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(=desktop_switch_acceptance::real_iso_setup_restarts_after_each_interrupted_write)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# The soak and its idle fault each include a long CPU observation.
+[[profile.default.overrides]]
+filter = 'package(wefton) & (test(=linux_prod_path::soak::real_iso_soak_rehearsal) | test(=linux_prod_path::soak_faults::real_iso_soak_fault_sleep))'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# The interrupted soak waits for the real 10s backoff, then holds the
+# second turn for 51s. The send matrix starts a fresh host at every cut.
+[[profile.default.overrides]]
+filter = 'package(wefton) & (test(=linux_prod_path::soak::real_iso_soak_hang_holds_until_question) | test(=message_send_turn::nopin_take_limit_four_retries_stop_once))'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+[test-groups.app-entry-fixtures]
+max-threads = 1
+
+[test-groups.process-count-fixtures]
+max-threads = 1
+
+[test-groups.copilot-stdio]
+max-threads = 1
+
+# These store keys in the kernel, which keeps 200 for one user, everything
+# beside the tests included.
+[test-groups.key-store]
+max-threads = 3
+
+# A whole run of several tasks through the installed program takes minutes.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(real_iso_otherday_review_policy_matrix)'
+threads-required = "num-test-threads"
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+[[profile.default.overrides]]
+filter = 'package(wefton) & (test(=testclock2_load::load_proof_testclock2_under_load) | test(=testclock2_load::load_proof_testclock2_pi_under_load))'
+slow-timeout = { period = "300s", terminate-after = 36 }
+
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/rehearsal::real_iso_rehearsal|retry_effect::real_iso_retry_|bigpack::real_iso_worker_copy_measures|pi_real_turn::real_iso_pi_a_/)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# These tests check the stop of a transient runner unit. Under high
+# concurrency systemd can unload it before the stop request arrives.
+[[profile.default.overrides]]
+filter = 'package(wefton) & (test(=linux_prod_path::rehearsal::partsfit::real_iso_partsfit_runner_restart_between_two_parts) | test(=community_first_run_acceptance::real_iso_uninstall_under_a_running_runner_leaves_files_and_runner_alone))'
+priority = 100
+threads-required = "num-test-threads"
+
+# This real index build can wait up to five minutes for the base pointer.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(=ci_code_index_space_acceptance::real_iso_bubblewrap_space_runs_wefton_search_and_mcp_enforces_scope_and_triggers_zero_resident)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# This rehearsal runs two vendors through assignment and review in turn.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(=linux_prod_path::rehearsal::decisions::real_iso_a_dispatch_and_a_verdict_said_by_command_count)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# Each PARTSFIT rehearsal starts its own runner and several seats.
+# Keep these apart without leaving every other CPU idle.
+[test-groups.partsfit]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/rehearsal::partsfit::real_iso_partsfit_/)'
+priority = 85
+test-group = "partsfit"
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/^app_entry_tests::(auto_wake|auto_wake_poll|b2d_wake_policy|b2d_wake_policy_delegate|probescope_step06_real)::/)'
+test-group = "app-entry-fixtures"
+
+[[profile.default.overrides]]
+filter = '(package(wefton-encoding) & test(=resident_reap::linux_reap::descendant_holding_stdin_leaves_nothing_behind)) | (package(wefton-isolation-backends) & (test(/^rt3_secret_ff::ff_(nul_byte|oversize|just_under)/) | test(=rt3_secret_env::cases_b::rt3_channel_cleanup)))'
+test-group = "process-count-fixtures"
+
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(real_iso_spinhost_)'
+# Put both exclusive samples together before opening the parallel queue.
+priority = 100
+# It starts 2,000 processes: every test beside it that looks through the
+# process table would run out of its own time.
+threads-required = "num-test-threads"
+success-output = "final"
+
+[[profile.default.overrides]]
+filter = 'package(wefton-transports) & test(/^rt_transport_copilot_acceptance::live::/)'
+test-group = "copilot-stdio"
+
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(=n01_report_checks::real_iso_installed_sh_check_records_bad_and_fixed_source)'
+priority = 100
+threads-required = "num-test-threads"
+
+# A test that left early for want of a key store says KEYRING-SKIP; it is shown
+# at the end of the run although the test passes, so that it can be counted.
+[[profile.default.overrides]]
+filter = '(package(wefton) & test(/^(multi_provider_acceptance|api_route_acceptance|lnx_d14_keyring_acceptance|pi_real_turn|uninstall_program|harness::keyring_guard)::|real_iso_a_whole_job_leaves_no_secret/)) | (package(wefton-host-state) & test(/^linux_credential::/)) | (package(wefton-isolation-backends) & test(/launcher_key$/))'
+test-group = "key-store"
+success-output = "final"
+
+# The really-full test holds the user's whole quota for seconds; a concurrent
+# paste would meet EDQUOT, so nothing else runs beside it.
+[[profile.default.overrides]]
+filter = 'package(wefton-host-state) & test(=linux_credential::tests::a_store_that_is_really_full_still_reads_and_says_so)'
+priority = 100
+threads-required = "num-test-threads"
+
+# Two hundred rounds of a resident runner, some of them held up for seconds.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/^linux_prod_path::runner_children::real_iso_(two_hundred_rounds|five_minutes)/)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# A copy of 150,000 files, a file at a time, takes minutes in a debug build.
+[[profile.default.overrides]]
+filter = 'package(wefton-review) & test(/^rvc_big::slow_/)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+# The text table test lists missing Chinese entries while passing.
+[[profile.default.overrides]]
+filter = 'test(text_table_covers_the_sources)'
+success-output = 'final'
+
+# The soft-fd-cap tests narrow only inside a child process running that
+# one test (see narrowed_child/narrowed_64), so they need no exclusive
+# slot under any runner.
+
+# Start the longest cases early. Otherwise a single late case or an
+# exclusive test can leave most of the machine waiting for the slowest.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/real_iso_five_minutes_count_the_checks|real_iso_worker_copy_measures_|real_iso_soak_rehearsal/)'
+priority = 90
+
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/real_iso_(r3_|two_hundred_rounds|rehearsal_|diskfair_kept_cache_growth|leadwords_story_b|dependson_ten_tasks)|printed_commands_run_with_filled_values|verdict_after_reply_evidence_limit|task_report_keeps_all_200_reports/)'
+priority = 80
+
+# Two independent vendor installations exercise their complete workflows.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(=onevendor2_r2_real_iso::real_iso_onevendor2_every_vendor_alone_first_command_to_merged_work)'
+priority = 80
+threads-required = 2
+
+# Two clean installs at a time share only the read-only archives.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(=uninstall_program::uninstall_accepts_the_standing_program_after_every_install_step)'
+priority = 80
+threads-required = 2
+
+# These fixtures start several independent seats and busy runners. Leave
+# room for lighter tests while their turns settle, even at high -j values.
+[test-groups.runner-workflows]
+max-threads = 4
+
+# These two wait out a real vendor reset after a hung
+# probe (or a kill between claim and answer), minutes by nature. The first
+# matching override wins, so this sits before the runner-workflows catch-all
+# it also matches (proven: placed after, the 240 s default killed the hang).
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/rehearsal::quotahold::real_iso_quotahold_codex_hanging_probe_keeps_hold_until_reset|rehearsal::quotahold::real_iso_quotahold_codex_runner_killed_between_claim_and_answer/)'
+test-group = "runner-workflows"
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# Codex waits for the next 60 s maintenance pass after the first pass.
+# The Muse probe checks the full 100 s wait when usage is unknown.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/rehearsal::quotahold::real_iso_quotahold_(codex_early_vendor_reset_frees_pool|codex_little_room_keeps_hold_and_notifies_leader|muse_unknown_probe_keeps_hold_until_reset)$/)'
+test-group = "runner-workflows"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/^(linux_prod_path::(rehearsal|retry_effect)|leadwords_e2e|onevendor2_r2_real_iso)::/) & test(real_iso_)'
+test-group = "runner-workflows"
+
+# A full simulated year (3,650 tasks) plus kill-recovery through the real
+# maintenance CLI takes about a minute on a free host; the shared build
+# host measured 11x slower under load, so the ceiling is generous. The
+# loops are a fixed number of bounded passes, so this cannot mask a hang.
+[[profile.default.overrides]]
+filter = 'package(wefton) & (test(growth_year_) | test(growth_kill_in_the_middle_of_prune) | test(growth_kill_in_the_middle_of_storage))'
+slow-timeout = { period = "60s", terminate-after = 16 }
+
+# Growth r1's other CLI-scale convergence tests: seconds on a free host,
+# over the 60 s default on a loaded one.
+[[profile.default.overrides]]
+filter = 'package(wefton) & (test(growth_runner_pages_) | test(growth_1040_) | test(growth_dispatch_) | test(growth_merged_) | test(growth_storage_) | test(_over_the_limit_) | test(_over_the_scan_cap_) | test(resident_prune_past_the_scan_cap_))'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+# Each class test admits a vendor stand-in and drives setup,
+# login, models, usage, logout, doctor and status through the real
+# binary (about half a minute of bounded commands on a free host).
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(/ownjoin_class/)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# Five sequential waves each create a shared installation and start eight
+# real sandboxed session commands. Reserve the test host's slots for them.
+[[profile.default.overrides]]
+filter = 'package(wefton) & test(=real_iso_loginrenew_turns::real_iso_fourstart_muse_and_grok_share_eight_starts)'
+threads-required = "num-test-threads"
+slow-timeout = { period = "60s", terminate-after = 10 }

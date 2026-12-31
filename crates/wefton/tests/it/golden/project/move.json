@@ -1,0 +1,31 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject move [--project <id>] --repo <path> [--actor <actor>] [--data-dir <path>] / link a moved repository to its project again / 將搬移後的儲存庫重新連結到專案\nPurpose / 用途: link a moved repository to its project again / 將搬移後的儲存庫重新連結到專案\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --repo <path> (required / 必要): repository id / 倉庫編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton project move --project demo --repo /srv/demo-new --actor human:you\nNext: Show the project's required checks / 下一步：顯示專案的必要檢查\n  wefton project checks show --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--repo",
+      "<DATA>/repo",
+      "--actor",
+      "human:golden"
+    ],
+    "exit": 1,
+    "stderr": "error: data directory '<DATA>/data' is not set up yet; run 'wefton setup --data-dir '<DATA>/data'' first / 資料目錄 '<DATA>/data' 尚未設定；請先執行 'wefton setup --data-dir '<DATA>/data'' (reason=data_dir_not_setup)\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask list [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list the tasks of a project / 列出專案的任務\nPurpose / 用途: list the tasks of a project / 列出專案的任務\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton task list --project demo --actor human:you\nNext: Show one task / 下一步：查看單一工作\n  wefton task show task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option; task list accepts: --project --actor --data-dir --json (see task list --help)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: task list requires --actor / task list 需要 --actor\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,77 @@
+diff --git a/crates/obscura-net/src/client.rs b/crates/obscura-net/src/client.rs
+index b8524d6ec7..fac8a21d59 100644
+--- a/crates/obscura-net/src/client.rs
++++ b/crates/obscura-net/src/client.rs
+@@ -3685,42 +3685,49 @@ mod ssrf_tests {
+         (port, ca_cert.pem())
+     }
+ 
+-    // The two configured-roots tests set/rely on SSL_CERT_FILE, which is
+-    // cached once per process at client build. They are only correct under
+-    // `cargo nextest` (one process per test), the same constraint the whole
+-    // workspace already has.
++    // The roots cache once per process, so each configured-roots test
++    // runs its fetch in a fresh child process with only its own variable
++    // set; in one process they fail one after the other too.
++    fn run_fetch_child(port: u16, var: &str, value: &std::path::Path) {
++        let ok = std::process::Command::new(std::env::current_exe().unwrap())
++            .args(["--nocapture", "configured_roots_child_fetch"])
++            .env("OBSCURA_TEST_HTTPS_PORT", port.to_string())
++            .env_remove("SSL_CERT_FILE")
++            .env_remove("SSL_CERT_DIR")
++            .env(var, value)
++            .status()
++            .expect("run the fetch child")
++            .success();
++        assert!(ok, "fetch child failed");
++    }
+ 
+     #[tokio::test]
+-    async fn configured_roots_trust_a_private_ca_via_ssl_cert_file() {
+-        let (port, ca_pem) = https_fixture_with_private_ca().await;
+-        let ca_file = tempfile::NamedTempFile::new().unwrap();
+-        std::fs::write(ca_file.path(), ca_pem).unwrap();
+-        std::env::set_var("SSL_CERT_FILE", ca_file.path());
+-
++    async fn configured_roots_child_fetch() {
++        let Ok(port) = std::env::var("OBSCURA_TEST_HTTPS_PORT") else {
++            return;
++        };
+         let client =
+             ObscuraHttpClient::with_full_options(Arc::new(CookieJar::new()), None, true);
+         let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
+-        let resp = client.fetch(&url).await.expect("private CA in SSL_CERT_FILE must be trusted");
++        let resp = client.fetch(&url).await.expect("private CA must be trusted");
+         assert_eq!(resp.status, 200);
+         assert_eq!(resp.text(), "private ca ok");
+     }
+ 
+-    #[tokio::test]
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn configured_roots_trust_a_private_ca_via_ssl_cert_file() {
++        let (port, ca_pem) = https_fixture_with_private_ca().await;
++        let ca_file = tempfile::NamedTempFile::new().unwrap();
++        std::fs::write(ca_file.path(), ca_pem).unwrap();
++        run_fetch_child(port, "SSL_CERT_FILE", ca_file.path());
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+     async fn configured_roots_trust_a_private_ca_via_ssl_cert_dir() {
+         let (port, ca_pem) = https_fixture_with_private_ca().await;
+         let ca_dir = tempfile::tempdir().unwrap();
+         std::fs::write(ca_dir.path().join("private-ca.pem"), ca_pem).unwrap();
+-        std::env::set_var("SSL_CERT_DIR", ca_dir.path());
+-
+-        let client =
+-            ObscuraHttpClient::with_full_options(Arc::new(CookieJar::new()), None, true);
+-        let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
+-        let resp = client
+-            .fetch(&url)
+-            .await
+-            .expect("private CA in SSL_CERT_DIR must be trusted");
+-        assert_eq!(resp.status, 200);
+-        assert_eq!(resp.text(), "private ca ok");
++        run_fetch_child(port, "SSL_CERT_DIR", ca_dir.path());
+     }
+ 
+     #[tokio::test]

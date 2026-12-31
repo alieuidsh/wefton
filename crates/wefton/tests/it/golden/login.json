@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlogin codex [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Codex (Windows: approve the sign-in) / 登入 Codex（Windows：核准登入）\nlogin muse [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Muse / 登入 Muse\nlogin grok [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Grok / 登入 Grok\nlogin copilot [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to GitHub Copilot / 登入 GitHub Copilot\nlogin agy [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Antigravity / 登入 Antigravity\nlogin logout agy [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's Antigravity sign-in / 登出 wefton 的 Antigravity 登入\nlogin logout codex [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's Codex sign-in / 登出 wefton 的 Codex 登入\nlogin logout copilot [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's GitHub Copilot sign-in / 登出 wefton 的 GitHub Copilot 登入\nlogin logout grok [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's Grok sign-in / 登出 wefton 的 Grok 登入\nlogin logout muse [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's Muse sign-in / 登出 wefton 的 Muse 登入\nlogin status [--data-dir <path>] [--json] / Show who is signed in (Windows: Codex approval) / 顯示登入狀態（Windows：Codex 核准狀態）\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton login status | codex | muse | grok | copilot | agy | logout <tool> / 用法：wefton login status | codex | muse | grok | copilot | agy | logout <tool>\n",
+    "stdout": ""
+  }
+}

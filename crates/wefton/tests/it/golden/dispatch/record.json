@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndispatch record [--project <id>] [--actor <actor>] [--goal-id <id>] [--task-id <id>] [--attempt-id <id>] [--kind <worker|review>] [--plan-id <plan-id>] [--runtime <runtime>] [--model <model>] [--effort <effort>] [--tier <tier>] [--wall-seconds <n>] [--verdict <verdict>] [--quota-pct <pct>] [--cost-usd <usd>] [--json] [--data-dir <path>]\nPurpose / 用途: Plan, launch, and track dispatched work with telemetry. / 規劃、啟動並以遙測追蹤派工。\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --goal-id <id>: goal id / 目標編號\n  --task-id <id>: task id / 任務編號\n  --attempt-id <id>: attempt id / 嘗試編號\n  --kind <worker|review>: which kind / 哪一種\n  --plan-id <plan-id>: plan id / 計畫編號\n  --runtime <runtime>: runtime id / 執行環境編號\n  --model <model>: model name / 模型名稱\n  --effort <effort>: reasoning effort / 推理強度\n  --tier <tier>: difficulty tier / 難度層級\n  --wall-seconds <n>: elapsed wall seconds / 經過秒數\n  --verdict <verdict>: verdict / 判定\n  --quota-pct <pct>: quota percent / 配額百分比\n  --cost-usd <usd>: cost in USD / 成本美元\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton dispatch record --project demo --actor human:you --goal-id g1 --task-id t1 --attempt-id a1 --runtime codex --model muse-spark-1.3 --tier T1 --wall-seconds 120 --verdict PASS\nNext: Review aggregate telemetry / 下一步：檢視彙總遙測\n  wefton dispatch telemetry --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: dispatch record needs --goal-id, --task-id, --attempt-id, --runtime, --model, --tier, --wall-seconds and --verdict / dispatch record 需要 --goal-id、--task-id、--attempt-id、--runtime、--model、--tier、--wall-seconds 與 --verdict\n",
+    "stdout": ""
+  }
+}

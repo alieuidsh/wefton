@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nindex prune [--repo <id>] [--grace-ms <ms>] [--data-dir <path>] [--json] / prune expired code index generations outside grace / 清理逾期的程式碼索引世代\nPurpose / 用途: prune expired code index generations outside grace / 清理逾期的程式碼索引世代\nOptions / 選項:\n  --repo <id>: repository id / 倉庫編號\n  --grace-ms <ms>: grace milliseconds / 寬限毫秒數\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton index prune --repo demo\nNext: Show index status / 下一步：顯示索引狀態\n  wefton index status --repo demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown index option `--golden-unknown-option` / 未知的 index 選項 `--golden-unknown-option`\",\"messageZh\":\"未知的 index 選項 `--golden-unknown-option`\",\"ok\":false,\"reason\":\"index_unknown_option\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"data\":{\"kept\":[],\"removed\":[],\"repo_id\":\"default\"},\"ok\":true}\n"
+  }
+}

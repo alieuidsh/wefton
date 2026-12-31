@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlogin revoke codex [--data-dir <path>] / Revoke Codex approval / 撤銷 Codex 核准\nPurpose / 用途: Revoke Codex approval / 撤銷 Codex 核准\nOptions / 選項:\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton login revoke codex\nNext: Show who is signed in / 下一步：查看登入狀態\n  wefton login status\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton login status | codex | muse | grok | copilot | agy; sign out with the tool's own command / 用法：wefton login status | codex | muse | grok | copilot | agy；登出請用各工具自己的指令\n",
+    "stdout": ""
+  }
+}

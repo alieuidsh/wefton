@@ -1,0 +1,20 @@
+[package]
+name = "wefton-mods"
+description = "Load, check and store working-style mods (texts and settings, no code)."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+wefton-state-ports = { path = "../state-ports" }
+toml = "=0.8.23"
+semver.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-process = { path = "../process", features = ["test-door"] }

@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nleader status [--project <id>] [--actor <actor>] [--data-dir <path>]\nleader acquire [--project <id>] [--actor <actor>] [--ttl <seconds>] [--agent <id>] [--data-dir <path>]\nleader renew [--project <id>] [--actor <actor>] [--ttl <seconds>] [--agent <id>] [--data-dir <path>]\nleader release [--project <id>] [--actor <actor>] [--data-dir <path>] [--force]\nleader transfer [--project <id>] [--actor <actor>] --to <id> [--data-dir <path>] [--force]\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown leader subcommand\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: leader requires status, acquire, renew, release or transfer\n",
+    "stdout": ""
+  }
+}

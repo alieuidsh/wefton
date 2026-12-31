@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\napi-route route-limits --route <name> [--turn-tokens <count|off>] [--day-tokens <count|off>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / show or set a route's token limits / 顯示或設定路由的用量上限\nPurpose / 用途: show or set a route's token limits / 顯示或設定路由的用量上限\nOptions / 選項:\n  --route <name> (required / 必要): route name / 路由名稱\n  --turn-tokens <count|off>: turn token limit / 每回合 token 上限\n  --day-tokens <count|off>: day token limit / 每日 token 上限\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton api-route route-limits --route fast --day-tokens 100000 --turn-tokens 20000 --project demo --actor human:you\nNext: List routes and their limits / 下一步：列出路由與上限\n  wefton api-route list\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: use: wefton api-route set --provider <id> [--model <id>] [--base-url <url>] | list | check --provider <id> | remove --provider <id> | route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] | route-remove --route <name> --provider <id> [--model <id>] | route-order --route <name> --provider <id> [--model <id>] --position <n> | route-limits --route <name> [--turn-tokens <n|off>] [--day-tokens <n|off>]; changes and checks require --actor human:<name> [--json] / 請使用上列指令格式\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: use: wefton api-route set --provider <id> [--model <id>] [--base-url <url>] | list | check --provider <id> | remove --provider <id> | route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] | route-remove --route <name> --provider <id> [--model <id>] | route-order --route <name> --provider <id> [--model <id>] --position <n> | route-limits --route <name> [--turn-tokens <n|off>] [--day-tokens <n|off>]; changes and checks require --actor human:<name> [--json] / 請使用上列指令格式\n",
+    "stdout": ""
+  }
+}

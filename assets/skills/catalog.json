@@ -1,0 +1,29 @@
+{
+  "skills": [
+    {
+      "tier": 1,
+      "name": "wefton-leader",
+      "destination": "wefton-leader/SKILL.md",
+      "role_delivery": ["leader"]
+    },
+    {
+      "tier": 2,
+      "name": "wefton-handover",
+      "destination": "wefton-handover/SKILL.md",
+      "role_delivery": ["leader"]
+    },
+    {
+      "tier": 2,
+      "name": "wefton-dispatch",
+      "destination": "wefton-dispatch/SKILL.md",
+      "role_delivery": ["leader"]
+    }
+  ],
+  "role_delivery": {
+    "leader": [
+      "wefton-leader",
+      "wefton-handover",
+      "wefton-dispatch"
+    ]
+  }
+}

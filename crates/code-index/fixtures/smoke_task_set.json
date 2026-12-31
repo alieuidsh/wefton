@@ -1,0 +1,37 @@
+{
+  "schema_version": "code-index-experiment:1",
+  "is_smoke_set": true,
+  "note": "3-task offline smoke set for harness verification; V1 pass rule is NOT evaluated until the real 3-repo 24-task set exists.",
+  "runtime": "offline-smoke",
+  "model": "smoke-local-v1",
+  "effort": "medium",
+  "space_image": "wefton-smoke-fixture:1",
+  "trials_per_task": 5,
+  "arms": ["A", "B"],
+  "tasks": [
+    {
+      "id": "smoke-loc-01",
+      "repo_url": "fixture://wefton-smoke-repo",
+      "commit": "fixture-head",
+      "kind": "localization",
+      "prompt": "Locate the definition of handle_dispatch_order and its calling module.",
+      "answer_key_or_test_cmd": "src/router.rs:handle_dispatch_order"
+    },
+    {
+      "id": "smoke-imp-02",
+      "repo_url": "fixture://wefton-smoke-repo",
+      "commit": "fixture-head",
+      "kind": "impact",
+      "prompt": "Identify all modules impacted if validate_quota_token changes signature.",
+      "answer_key_or_test_cmd": "src/quota.rs:validate_quota_token"
+    },
+    {
+      "id": "smoke-edt-03",
+      "repo_url": "fixture://wefton-smoke-repo",
+      "commit": "fixture-head",
+      "kind": "edit",
+      "prompt": "Find the retry backoff constant and the test verifying it.",
+      "answer_key_or_test_cmd": "src/retry.rs:RETRY_BACKOFF_MS"
+    }
+  ]
+}

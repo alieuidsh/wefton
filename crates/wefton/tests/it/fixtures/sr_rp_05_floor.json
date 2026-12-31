@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "sequence": 0,
+  "issued_at": "2026-01-01T00:00:00Z",
+  "expires_at": "2099-01-01T00:00:00Z",
+  "deny": [],
+  "clis": [
+    {
+      "runtime_id": "fixture.sr-rp-05",
+      "protocol_id": "openai.codex.app-server.v2",
+      "min_version": "1.0.0",
+      "vendor_evidence_kind": "none",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "admission": "signed",
+          "platforms": [
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "executable": {
+                "relpath": "runtime.exe",
+                "sha256": "097e2da0796adf8fe058f3de2270c483caa365558bfbb16c081bf9140a3342a2"
+              },
+              "helpers": []
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "executable": {
+                "relpath": "runtime.exe",
+                "sha256": "097e2da0796adf8fe058f3de2270c483caa365558bfbb16c081bf9140a3342a2"
+              },
+              "helpers": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

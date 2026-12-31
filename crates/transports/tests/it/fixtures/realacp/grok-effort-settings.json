@@ -1,0 +1,11 @@
+{
+  "seen": "grok 2.0.21, signed in, session/set_config_option configId model, no prompt sent",
+  "accepted": [
+    "grok-4.7[reasoning_effort=medium]",
+    "grok-4.7-medium"
+  ],
+  "refused_code": -32602,
+  "refused_value": "setting 'reasoning_effort' of model 'grok-4.7' has no value 'high'; the row stays at 'medium'",
+  "refused_setting": "has no setting 'reasoning_effort'",
+  "note": "session/new names no levels; one account was offered medium only for grok-4.7, other accounts may be offered more (not proven)"
+}

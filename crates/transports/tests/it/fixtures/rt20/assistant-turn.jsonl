@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"probe-fixture","timestamp":"2026-11-22T03:24:33.404Z","cwd":"/tmp"}
+{"type":"agent_start"}
+{"type":"message_start","message":{"role":"assistant","timestamp":1}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"PONG"}],"stopReason":"complete","timestamp":2}}
+{"type":"turn_end","message":{"role":"assistant"},"toolResults":[]}
+{"type":"agent_end","messages":[],"willRetry":false}
+{"type":"agent_settled","aborted":false}

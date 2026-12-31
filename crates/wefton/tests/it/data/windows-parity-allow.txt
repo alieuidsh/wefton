@@ -1,0 +1,31 @@
+# WIN-PARITY-01 allow-list: every (group, subcommand) the installed Linux build
+# serves that is unregistered or answers a platform refusal on Windows.
+# Format: `<group> <subcommand|*> <reason> <row-id-that-will-fix-it>`.
+# The gate fails when a missing pair has no line here, and when a line here
+# names a pair that is in fact served (stale), so this list can only shrink.
+find * not_registered CI-06
+index * not_registered CI-06
+project limits linux_only WIN-CMD-UNIFY
+review ledger linux_only WIN-REVIEW-LEDGER
+runner resume linux_only WIN-RUNNER-01b
+runner start linux_only WIN-RUNNER-01b
+runner stop linux_only WIN-RUNNER-01b
+runner watchdog linux_only WIN-RUNNER-01b
+runtime community linux_only WIN-ACP-RUNTIMES
+session run windows_session_once_required WIN-SESSION-01
+skill add not_registered WIN-CMDS-02
+skill list not_registered WIN-CMDS-02
+skill remove not_registered WIN-CMDS-02
+skill route not_registered WIN-CMDS-02
+mcp-server * not_registered WIN-CMDS-02
+dispatch * not_registered WIN-DISPATCH-01
+desktop * desktop_unsupported_on_platform WIN-DESKTOP-01
+mod * not_registered WIN-CMDS-02
+web fetch linux_only browser-windows-slice
+browser * linux_only browser-windows-slice
+api-route * not_registered WIN-CMDS-02
+models list not_registered WIN-CMDS-02
+settings set not_registered WIN-CMDS-02
+settings show not_registered WIN-CMDS-02
+outline * not_registered CI-06
+relations * not_registered CI-06

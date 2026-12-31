@@ -1,0 +1,6 @@
+{"payload_type":"task.lifecycle.started","payload":{"kind":"task_lifecycle","task_id":"tool-1"}}
+{"payload_type":"task.lifecycle.completed","payload":{"kind":"task_lifecycle","task_id":"tool-1"}}
+{"payload_type":"task.lifecycle.started","payload":{"kind":"task_lifecycle","task_id":"tool-2"}}
+{"payload_type":"task.lifecycle.completed","payload":{"kind":"task_lifecycle","task_id":"tool-2"}}
+{"payload_type":"run.output.delta","payload":{"kind":"run_output_delta","text":"two tools ran"}}
+{"payload_type":"run.terminal.completed","payload":{"kind":"run_terminal","terminal":"completed","text":"two tools ran"}}

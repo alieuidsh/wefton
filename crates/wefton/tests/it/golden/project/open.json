@@ -1,0 +1,37 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject open [--actor <actor>] [--name <name>] [--repo <path>] [--main-branch <name>] [--worktree <path>] [--evidence-dir <path>] [--owner-agent <id>] [--sandbox-checks <path>] [--data-dir <path>]\nPurpose / 用途: Open projects and manage their memory. / 開啟專案並管理其記憶。\nOptions / 選項:\n  --actor <actor>: acting principal / 執行身分\n  --name <name>: project name / 專案名稱\n  --repo <path>: repository path / 倉庫路徑\n  --main-branch <name>: project main branch name / 專案主分支名稱\n  --worktree <path>: worktree path / 工作樹路徑\n  --evidence-dir <path>: evidence directory / 證據目錄\n  --owner-agent <id>: owner agent / 擁有者代理\n  --sandbox-checks <path>: sandbox checks path / 沙盒檢查路徑\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton project open --actor human:ann --name demo --repo /srv/demo\nNext: Show the limits / 下一步：顯示專案限制\n  wefton project limits show --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--actor",
+      "human:golden",
+      "--name",
+      "golden",
+      "--repo",
+      "<DATA>/repo",
+      "--worktree",
+      "<DATA>/worktree",
+      "--evidence-dir",
+      "<DATA>/evidence",
+      "--owner-agent",
+      "golden"
+    ],
+    "exit": 1,
+    "stderr": "error: projects.worker_git_copy effect authorization is not implemented yet / projects.worker_git_copy 效果授權尚未實作 (reason=authorization_unavailable)\n",
+    "stdout": ""
+  }
+}

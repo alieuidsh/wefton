@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsession run --agent <agentId> [--project <id>] [--actor <actor>] [--model <model>] [--effort <effort>] [--poll-ms <ms>] [--max-hops <n>] [--instructions <path>] [--no-instructions] [--context <policy>] [--run-id <id>] [--data-dir <path>] [--write] [--once] [--fresh] [--ignore-quota] / run an agent session / 執行代理工作階段\nsession recover --project <id> [--session <id>] [--dry-run] [--json] [--data-dir <path>] / recover interrupted work / 復原中斷的工作\nsession holds [--project <id>] [--json] [--data-dir <path>] / list held work / 列出暫停的工作\nsession release --project <id> --work <ref> --outcome <settled|abandoned> --reason <text> [--actor <actor>] [--json] [--data-dir <path>] / resolve held work / 解除工作暫停\nsession stop --agent <agentId> --actor <actor> [--project <id>] [--grace <duration>] [--data-dir <path>] [--force-unconfirmed] / stop an agent session / 停止代理工作階段\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "error: unknown session subcommand: --golden-unknown-option; valid subcommands: run, stop (reason=invalid_subcommand)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: unknown session subcommand: (none); valid subcommands: run, stop (reason=invalid_subcommand)\n",
+    "stdout": ""
+  }
+}

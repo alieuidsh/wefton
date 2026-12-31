@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsearch <query> [--source <auto|code|docs>] [--code-kind <all|symbol|text|file>] [--docs-mode <hybrid|keyword|vector>] [--path-glob <glob>] [--library <id>] [--byte-budget <bytes>] [--cursor <token>] [--response-format <concise|detailed>] [--repo <id>] [--index-dir <path>] [--space <id>] [--worktree <path>] [--data-dir <path>] [--json] / search code and documents with labelled sections / 以標示區段搜尋程式碼與文件\nPurpose / 用途: search code and documents with labelled sections / 以標示區段搜尋程式碼與文件\nOptions / 選項:\n  <query> (positional / 位置參數)\n  --source <auto|code|docs>: code or docs / 程式碼或文件\n  --code-kind <all|symbol|text|file>: code match kind / 程式碼比對種類\n  --docs-mode <hybrid|keyword|vector>: docs search mode / 文件搜尋模式\n  --path-glob <glob>: path filter glob / 路徑篩選樣式\n  --library <id>: library id / 知識庫編號\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --cursor <token>: paging cursor / 分頁游標\n  --response-format <concise|detailed>: concise or detailed / 簡潔或詳細\n  --repo <id>: repository id / 倉庫編號\n  --index-dir <path>: index directory / 索引目錄\n  --space <id>: space id / 空間編號\n  --worktree <path>: worktree path / 工作樹路徑\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton search \"lease renewal\" --source code --code-kind symbol\nNext: Inspect one symbol's relations / 下一步：查看單一符號的關係\n  wefton relations handle_lease --kind callers\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "invalid_argument: search requires a query of 1 to 1024 bytes\nnext_step: pass a non-empty `query` and retry\n"
+  }
+}

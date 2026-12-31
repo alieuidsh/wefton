@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nruntime community remove --runtime <id> --actor <actor> [--data-dir <path>] / remove an added program (experimental) / 移除加入的程式（實驗中）\nPurpose / 用途: remove an added program (experimental) / 移除加入的程式（實驗中）\nOptions / 選項:\n  --runtime <id> (required / 必要): runtime id / 執行環境編號\n  --actor <actor> (required / 必要): acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton runtime community remove --runtime unverified.demo-acp --actor human:ann\nNext: List community runtimes / 下一步：列出社群執行環境\n  wefton runtime community list\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Use runtime community add|list|login|remove / 請使用 runtime community add|list|login|remove\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: --runtime is required / 需要 --runtime\n",
+    "stdout": ""
+  }
+}

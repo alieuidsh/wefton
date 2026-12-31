@@ -1,0 +1,23 @@
+[
+  {
+    "id": "task-gold-1",
+    "kind": "question",
+    "next": "wefton message send worker-1 \"<answer>\" --task task-gold-1 --project PROJECT --actor human:test --data-dir 'DATA'",
+    "since": "-",
+    "text": "task task-gold-1 blocked by its worker worker-1. Answer with `wefton message send worker-1 \"<answer>\" --task task-gold-1 --project PROJECT --actor human:test --data-dir 'DATA'` / 任務 task-gold-1 被工作者 worker-1 以blocked阻擋。用 `wefton message send worker-1 \"<answer>\" --task task-gold-1 --project PROJECT --actor human:test --data-dir 'DATA'` 回答。\nfrom worker-1:\n| BLOCKER: golden question one?"
+  },
+  {
+    "id": "task-gold-2",
+    "kind": "question",
+    "next": "wefton message send worker-2 \"<answer>\" --task task-gold-2 --project PROJECT --actor human:test --data-dir 'DATA'",
+    "since": "-",
+    "text": "task task-gold-2 blocked by its worker worker-2. Answer with `wefton message send worker-2 \"<answer>\" --task task-gold-2 --project PROJECT --actor human:test --data-dir 'DATA'` / 任務 task-gold-2 被工作者 worker-2 以blocked阻擋。用 `wefton message send worker-2 \"<answer>\" --task task-gold-2 --project PROJECT --actor human:test --data-dir 'DATA'` 回答。\nfrom worker-2:\n| BLOCKER: golden question two?"
+  },
+  {
+    "id": "spawn-failed:worker-3",
+    "kind": "notice",
+    "next": "wefton inbox --project PROJECT --actor human:test --data-dir 'DATA'",
+    "since": "1970-01-01T00:00:00.001Z",
+    "text": "from worker-3:\n| spawn of worker-3 failed: no runtime\nNext: `wefton inbox --project PROJECT --actor human:test --data-dir 'DATA'` / 下一步：`wefton inbox --project PROJECT --actor human:test --data-dir 'DATA'`"
+  }
+]

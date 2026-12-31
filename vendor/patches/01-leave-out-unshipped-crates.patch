@@ -1,0 +1,26 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 7da098cc29..9500a9b784 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,19 +1,7 @@
+ [workspace]
+ resolver = "2"
+-members = [
+-    "crates/obscura-dom",
+-    "crates/obscura-ssrf",
+-    "crates/obscura-net",
+-    "crates/obscura-browser",
+-    "crates/obscura-cdp",
+-    "crates/obscura-js",
+-    "crates/obscura-mcp",
+-    "crates/obscura-render",
+-    "crates/obscura-cli",
+-    "crates/obscura-webgl",
+-    "crates/obscura",
+-]
+-exclude = ["vendor/taffy", "vendor/cosmic-text", "vendor/wreq-util"]
++members = ["crates/*"]
++exclude = ["vendor/taffy", "vendor/cosmic-text"]
+ 
+ [workspace.package]
+ version = "0.1.0"

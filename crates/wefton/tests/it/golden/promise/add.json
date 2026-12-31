@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\npromise add <text> --due <when> [--task <id>] [--request-id <id>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / record a promise with a due time / 記錄有到期時間的承諾\nPurpose / 用途: record a promise with a due time / 記錄有到期時間的承諾\nOptions / 選項:\n  <text> (positional / 位置參數)\n  --due <when> (required / 必要): ISO date and time with a UTC offset, or +90m, +4h, +2d / 含 UTC 時差的 ISO 日期與時間，或 +90m、+4h、+2d\n  --task <id>: task id / 任務編號\n  --request-id <id>: idempotency key / 請求編號\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton promise add \"Send the hand-over notes\" --due +4h --project demo --actor human:you\nNext: List the project’s promises / 下一步：列出專案的承諾\n  wefton promise list --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: Check the promise arguments. / 請檢查承諾指令的參數。 (reason=promise_arguments_invalid)\n",
+    "stdout": ""
+  }
+}

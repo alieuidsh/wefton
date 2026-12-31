@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsettings show [--project <id>] [--json] [--data-dir <path>] / list each setting, its value and source / 列出每項設定、目前值與來源\nsettings set <key> <value> [--project <id>] [--actor <actor>] [--data-dir <path>] / change one setting / 變更一項設定\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton settings show [--project <id>] [--json] | wefton settings set <key> <value> [--project <id>] [--actor <actor>] / 用法：wefton settings show 或 wefton settings set <鍵> <值>\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton settings show [--project <id>] [--json] | wefton settings set <key> <value> [--project <id>] [--actor <actor>] / 用法：wefton settings show 或 wefton settings set <鍵> <值>\n",
+    "stdout": ""
+  }
+}

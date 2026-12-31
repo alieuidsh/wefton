@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\npromise add <text> --due <when> [--task <id>] [--request-id <id>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / record a promise with a due time / 記錄有到期時間的承諾\npromise list [--after <id>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list the project's promises / 列出專案的承諾\npromise done <id> [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / mark a promise done / 將承諾標記為已完成\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "error: Use promise add, list or done. / 請使用 promise add、list 或 done。 (reason=promise_arguments_invalid)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: Use promise add, list or done. / 請使用 promise add、list 或 done。 (reason=promise_arguments_invalid)\n",
+    "stdout": ""
+  }
+}

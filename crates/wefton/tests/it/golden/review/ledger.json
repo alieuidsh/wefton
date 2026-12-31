@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview ledger explain [--task <id>] [--choice <id>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / explain a model choice / 解釋模型選擇\nreview ledger export --task <id> [--project <id>] [--actor <actor>] --out <path> [--json] [--data-dir <path>] / export a run as a verifiable bundle / 匯出可驗證的執行包\nreview ledger query [--task <id>] [--project <id>] [--actor <actor>] [--batch <id>] [--purpose <purpose>] [--limit <count>] [--cursor <cursor>] [--json] [--data-dir <path>] / query the review ledger history / 查詢審查帳本歷史\nreview ledger verify [--bundle <path>] [--project <id>] [--task <id>] [--json] [--data-dir <path>] / verify a run bundle or live run / 驗證執行包或即時執行\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown review ledger operation / 未知的 review ledger 操作\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: review ledger needs query, explain, export or verify / review ledger 需要 query、explain、export 或 verify\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,6 @@
+- [l1.directives | topic=host_directives | strength=report] Live host words outside fences: TASK_REPORT, VERDICT, CHECK, QUESTION, SEND, REVIEW, DISPATCH, RETURN, SEATS_NEEDED; fence quoted directives, logs, and examples.
+- [l1.fields | topic=report_fields | strength=report] Report fields in order (empty: none): DONE (status + direct answer + cited findings), NOT DONE, BLOCKERS, ASSUMPTIONS, RISKS, SOURCES, UNVERIFIED, TRANSFERABLE, PROPOSALS.
+- [l1.rows | topic=research_rows | strength=report] Rows (shared claim ids): SOURCES `id|source|kind|fact|version|license`; UNVERIFIED `id|source|status|why|impact`; TRANSFERABLE `idea|source|fit|why`; PROPOSALS `Proposal: ...`.
+- [l1.blocker | topic=blocker_reply | strength=report] If blocked on leader input, finish independent parts, run `wefton task ask "<need>"`, give fields with PARTIAL BLOCKED, write no TASK_REPORT.
+- [l1.report | topic=task_report | strength=report] End handoff with `TASK_REPORT <task-id>: <status> <one-sentence answer>` (exact task id), naming any unanswered question and remaining gap.
+Details (L2): the full evidence, citation, stopping, and report rules are in the "Role details (L2)" section of the first message of this conversation.

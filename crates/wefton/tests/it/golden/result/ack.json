@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nresult ack [--project <id>] [--actor <actor>] --result <result> --disposition <disposition> --reason <reason> [--data-dir <path>] / Result acknowledgement is unavailable in the standard release. Read the task instead. / 標準版無法確認結果，請查看任務。\nPurpose / 用途: Result acknowledgement is unavailable in the standard release. Read the task instead. / 標準版無法確認結果，請查看任務。\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --result <result> (required / 必要): result id / 結果編號\n  --disposition <disposition> (required / 必要): reviewed or deferred / 已審查或延後\n  --reason <reason> (required / 必要): reason / 原因\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton task show task-7 --project demo --actor human:you\nNext: View the project scorecard / 下一步：查看專案記分板\n  wefton scorecard --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton result ack --project P --actor A --result ID --disposition reviewed|deferred --reason TEXT\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton result ack --project P --actor A --result ID --disposition reviewed|deferred --reason TEXT\n",
+    "stdout": ""
+  }
+}

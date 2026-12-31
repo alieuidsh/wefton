@@ -1,0 +1,25 @@
+[package]
+name = "wefton-contracts"
+description = "Define portable wire and lifecycle records without executing operations."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+base64.workspace = true
+ring.workspace = true
+rustls-webpki.workspace = true
+rustls-pki-types.workspace = true
+semver.workspace = true
+
+[features]
+test-runtime = []
+
+[lints]
+workspace = true

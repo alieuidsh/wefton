@@ -1,0 +1,85 @@
+{
+  "source_families": [
+    {
+      "runtime": "openai.codex",
+      "kind": "rpc_json",
+      "label": "codex",
+      "agent": "usage-codex",
+      "command": "codex",
+      "args": ["-c", "cli_auth_credentials_store=file", "app-server"],
+      "stdin": [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"wefton-usage\",\"version\":\"1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\"}"
+      ],
+      "until": "\"id\":2",
+      "percent_meaning": "used",
+      "probe_beside_turns": {
+        "allowed": true,
+        "why": "every run reads its sign-in file and none writes it"
+      },
+      "evidence": ["ref/product/config/usage-sources.json:4-20"]
+    },
+    {
+      "runtime": "meta.muse",
+      "kind": "json_percent_windows",
+      "label": "Muse",
+      "agent": "usage-muse",
+      "command": "muse",
+      "args": ["usage", "--json"],
+      "probe_beside_turns": {
+        "allowed": false,
+        "why": "it renews its sign-in in place, and nothing keeps two runs from renewing it at once"
+      },
+      "field_path": ["allowance"],
+      "used_percent_field": "usedPercent",
+      "reset_field": "resetsAtMs",
+      "reason_field": "reason",
+      "windows": { "window": "short", "weekly": "weekly" },
+      "pool": "default",
+      "evidence": ["ref/product/config/usage-sources.json:22-41"]
+    },
+    {
+      "runtime": "xai.grok",
+      "kind": "json_windows",
+      "label": "Grok",
+      "agent": "usage-grok",
+      "command": "grok",
+      "args": ["usage", "--json"],
+      "read_when": "between_turns",
+      "probe_beside_turns": {
+        "allowed": false,
+        "why": "it renews its sign-in, so it is asked between turns"
+      },
+      "pool": "default",
+      "evidence": ["grok 2.0.21 usage --json; docs/user-guide/17-sessions.md"]
+    },
+    {
+      "runtime": "google.agy",
+      "kind": "json_windows",
+      "label": "Antigravity",
+      "agent": "usage-agy",
+      "command": "antigravity",
+      "args": ["usage", "--output-format", "json"],
+      "read_when": "between_turns",
+      "probe_beside_turns": {
+        "allowed": false,
+        "why": "nothing shows that its sign-in may be used by two runs at once"
+      },
+      "evidence": ["antigravity 1.5.30 usage --output-format json; antigravity.google/docs/cli/commands/usage"]
+    },
+    {
+      "runtime": "github.copilot",
+      "kind": "rpc_json",
+      "label": "Copilot",
+      "agent": "usage-copilot",
+      "command": "copilot",
+      "args": ["--server", "--stdio"],
+      "stdin": ["Content-Length: 52\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}Content-Length: 64\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account.getQuota\",\"params\":{}}"],
+      "until": "\"id\":2",
+      "read_when": "between_turns",
+      "version": "4",
+      "evidence": ["copilot 1.0.127 --server --stdio account.getQuota; the protocol of its SDK, not written down for the program"]
+    }
+  ]
+}

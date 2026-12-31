@@ -1,0 +1,21 @@
+[package]
+name = "wefton-plugin-rules"
+description = "Validate runtime manifests and plugin lifecycle transitions."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+sha2.workspace = true
+serde_json.workspace = true
+yaml-rust2.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-process = { path = "../process", features = ["test-door"] }

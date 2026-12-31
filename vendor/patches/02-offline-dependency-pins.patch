@@ -1,0 +1,115 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 7da098cc29..9500a9b784 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -50,7 +38,7 @@ tokio-tungstenite = "0.26"
+ # From impl fails to compile under coherence on some toolchains (issue #295).
+ reqwest = { version = "0.12", features = ["gzip", "brotli", "deflate", "rustls-tls", "socks"], default-features = false }
+ serde = { version = "1", features = ["derive"] }
+-serde_json = "1.0.157"
++serde_json = "1.0.154"
+ url = "2.5.9"
+ tracing = "0.1"
+ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+@@ -60,16 +48,3 @@ thiserror = "2"
+ anyhow = "1"
+ base64 = "0.22"
+ 
+-# Unwinding (the Rust default) is REQUIRED for the anti-panic protocol: ops wrap
+-# their bodies in std::panic::catch_unwind so a panic degrades to an error return
+-# instead of unwinding into V8's FFI frame and aborting the process. panic="abort"
+-# would turn every catchable op panic into a hard crash.
+-[profile.release]
+-panic = "unwind"
+-
+-[profile.release-dist]
+-inherits = "release"
+-opt-level = "s"
+-lto = "fat"
+-codegen-units = 1
+-strip = "symbols"
+diff --git a/crates/obscura-browser/Cargo.toml b/crates/obscura-browser/Cargo.toml
+index 162f7ed78d..e235d68d06 100644
+--- a/crates/obscura-browser/Cargo.toml
++++ b/crates/obscura-browser/Cargo.toml
+@@ -7,9 +7,7 @@ repository.workspace = true
+ 
+ [features]
+ default = []
+-stealth = ["obscura-net/stealth", "obscura-js/stealth"]
+ render = ["obscura-js/render", "dep:image"]
+-native-webgl = ["render", "obscura-js/native-webgl"]
+ 
+ [dependencies]
+ obscura-dom = { workspace = true }
+diff --git a/crates/obscura-cdp/Cargo.toml b/crates/obscura-cdp/Cargo.toml
+index af64673484..c2a5400367 100644
+--- a/crates/obscura-cdp/Cargo.toml
++++ b/crates/obscura-cdp/Cargo.toml
+@@ -11,7 +11,6 @@ name = "integration"
+ 
+ [features]
+ default = []
+-stealth = ["obscura-browser/stealth"]
+ # Enable Page.captureScreenshot via obscura-render. Propagates render to
+ # obscura-browser so Page::screenshot is available.
+ render = ["obscura-browser/render", "dep:image", "dep:jpeg-encoder", "dep:png", "dep:fast_image_resize"]
+diff --git a/crates/obscura-js/Cargo.toml b/crates/obscura-js/Cargo.toml
+index 330b77ff5e..5596e48397 100644
+--- a/crates/obscura-js/Cargo.toml
++++ b/crates/obscura-js/Cargo.toml
+@@ -10,13 +10,11 @@ default = []
+ # Builds obscura-net with its stealth (wreq) HTTP client and lets scripted
+ # fetch()/XHR be routed through it so JS-level requests carry the same Chrome
+ # TLS fingerprint and client hints as stealth navigation.
+-stealth = ["obscura-net/stealth"]
+ # Builds the obscura-render layout layer and exposes real box geometry to JS
+ # (getBoundingClientRect, elementFromPoint, offset*), and with paint enabled,
+ # rasterizes screenshots. Off by default so the scraping build stays lean.
+ render = ["dep:obscura-render", "obscura-render/paint"]
+ # Experimental WebGL1; runtime activation also requires OBSCURA_WEBGL_ENABLE=1.
+-native-webgl = ["render", "dep:obscura-webgl"]
+ 
+ [build-dependencies]
+ deno_core = "0.412"
+@@ -57,5 +55,3 @@ hkdf = "0.12"
+ getrandom = "0.2"
+ obscura-render = { workspace = true, optional = true }
+ 
+-[target.'cfg(target_os = "linux")'.dependencies]
+-obscura-webgl = { path = "../obscura-webgl", optional = true }
+diff --git a/crates/obscura-net/Cargo.toml b/crates/obscura-net/Cargo.toml
+index 85cb1f608f..8eb55d35b2 100644
+--- a/crates/obscura-net/Cargo.toml
++++ b/crates/obscura-net/Cargo.toml
+@@ -7,7 +7,6 @@ repository.workspace = true
+ 
+ [features]
+ default = []
+-stealth = ["wreq", "wreq-util", "futures-util"]
+ 
+ [dependencies]
+ obscura-ssrf = { workspace = true }
+@@ -25,13 +24,11 @@ async-trait = "0.1"
+ encoding_rs = "0.8"
+ tempfile = "3"
+ psl = "2"
+-futures-util = { version = "0.3", optional = true }
+ # wreq and wreq-util are pre-release crates whose API changes between rc builds
+ # (CertStore moved out of `tls`, `cert_store` renamed to `tls_cert_store`, the
+ # Emulation builder reshuffled). A caret requirement let a fresh resolve pull a
+ # newer, incompatible rc and broke `cargo build --features stealth` (issue #234).
+ # Pin exact versions so the build always resolves to the API wreq_client.rs targets.
+-wreq-util = { path = "../../vendor/wreq-util", version = "=3.0.0-rc.12", optional = true, features = ["emulation-compression"] }
+ 
+ [dev-dependencies]
+ socket2 = "0.6"
+@@ -47,8 +44,4 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
+ # but the renaming is only correct on Linux and Android (per wreq's README).
+ # Enabling it on other platforms produces unresolved `build_script_main_*`
+ # symbols at link time (see issue #39).
+-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+-wreq = { version = "=6.0.0-rc.29", optional = true, features = ["prefix-symbols", "socks", "stream", "gzip", "brotli", "deflate", "zstd"] }
+ 
+-[target.'cfg(not(any(target_os = "linux", target_os = "android")))'.dependencies]
+-wreq = { version = "=6.0.0-rc.29", optional = true, features = ["socks", "stream", "gzip", "brotli", "deflate", "zstd"] }

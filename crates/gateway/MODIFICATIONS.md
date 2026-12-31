@@ -1,0 +1,14 @@
+- Cargo.toml: define the workspace library and pin upstream dependency versions.
+- src/lib.rs: replace the CLI and process lifecycle with an embeddable gateway API.
+- src/config.rs: redact secrets and configuration errors, and make telemetry optional.
+- src/error.rs: avoid exposing configuration contents in errors.
+- src/state.rs: hold credentials in the redacting secret type.
+- src/routes.rs and src/routes_tail.rs: use local modules and secret accessors, and split the module to meet the file size limit.
+- src/router.rs: adapt the test fixture to the secret type and remove comments.
+- src/telemetry.rs: remove comments.
+- SLIM-GATEWAY-TRIM: remove the OpenTelemetry/OTLP telemetry export (telemetry.rs, otel_endpoint, opentelemetry*/tonic/prost deps, call sites); drop the unwired status/tail/admin handlers and their dead state; local request logging (RequestLog) is kept.
+- All copied Rust modules: remove comments.
+- UPSTREAM.md: record source provenance.
+- MODIFICATIONS.md: record changes from upstream.
+- Resolve upstream names through the system DNS resolver (remove the UDP pre-resolution, scutil lookup and pinned overrides); rename user-visible oxllm branding to wefton (request ids, models owned_by, x-wefton-model header, log targets); reject non-loopback Host with 403; bound in-flight requests with 503 (max_in_flight_requests, default 64) and request bodies with 413 (2 MiB).
+- The 403/413/503 middleware responses carry message_zh_tw alongside message.

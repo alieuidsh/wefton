@@ -1,0 +1,147 @@
+diff --git a/crates/obscura-render/assets/FONT-PROVENANCE.md b/crates/obscura-render/assets/FONT-PROVENANCE.md
+index 8dc536fa0a..970be4bb69 100644
+--- a/crates/obscura-render/assets/FONT-PROVENANCE.md
++++ b/crates/obscura-render/assets/FONT-PROVENANCE.md
+@@ -8,3 +8,10 @@
+ - Commit: `8998f5dd683424a73e2314a8c1f1e359c19e8742`
+ - SHA-256: `72a635cb3d2f3524c51620cdde406b217204e8a6a06c6a096ff8ed4b5fd6e27b`
+ - License: SIL Open Font License 1.1, included in `LICENSE-NOTO-COLOR-EMOJI.txt`
++
++## Noto Sans TC (added by wefton, not upstream)
++
++- File: `noto-sans-tc.otf`
++- Upstream: the Noto Sans TC regular face (`NotoSansTC-Regular.otf`)
++- SHA-256: `5bab0cb3c1cf89dde07c4a95a4054b195afbcfe784d69d75c340780712237537`
++- License: SIL Open Font License 1.1, included in `noto-sans-tc.OFL.txt`
+diff --git a/crates/obscura-render/assets/noto-sans-tc.OFL.txt b/crates/obscura-render/assets/noto-sans-tc.OFL.txt
+new file mode 100644
+index 0000000000..d952d62c06
+--- /dev/null
++++ b/crates/obscura-render/assets/noto-sans-tc.OFL.txt
+@@ -0,0 +1,92 @@
++This Font Software is licensed under the SIL Open Font License,
++Version 1.1.
++
++This license is copied below, and is also available with a FAQ at:
++http://scripts.sil.org/OFL
++
++-----------------------------------------------------------
++SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
++-----------------------------------------------------------
++
++PREAMBLE
++The goals of the Open Font License (OFL) are to stimulate worldwide
++development of collaborative font projects, to support the font
++creation efforts of academic and linguistic communities, and to
++provide a free and open framework in which fonts may be shared and
++improved in partnership with others.
++
++The OFL allows the licensed fonts to be used, studied, modified and
++redistributed freely as long as they are not sold by themselves. The
++fonts, including any derivative works, can be bundled, embedded,
++redistributed and/or sold with any software provided that any reserved
++names are not used by derivative works. The fonts and derivatives,
++however, cannot be released under any other type of license. The
++requirement for fonts to remain under this license does not apply to
++any document created using the fonts or their derivatives.
++
++DEFINITIONS
++"Font Software" refers to the set of files released by the Copyright
++Holder(s) under this license and clearly marked as such. This may
++include source files, build scripts and documentation.
++
++"Reserved Font Name" refers to any names specified as such after the
++copyright statement(s).
++
++"Original Version" refers to the collection of Font Software
++components as distributed by the Copyright Holder(s).
++
++"Modified Version" refers to any derivative made by adding to,
++deleting, or substituting -- in part or in whole -- any of the
++components of the Original Version, by changing formats or by porting
++the Font Software to a new environment.
++
++"Author" refers to any designer, engineer, programmer, technical
++writer or other person who contributed to the Font Software.
++
++PERMISSION & CONDITIONS
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of the Font Software, to use, study, copy, merge, embed,
++modify, redistribute, and sell modified and unmodified copies of the
++Font Software, subject to the following conditions:
++
++1) Neither the Font Software nor any of its individual components, in
++Original or Modified Versions, may be sold by itself.
++
++2) Original or Modified Versions of the Font Software may be bundled,
++redistributed and/or sold with any software, provided that each copy
++contains the above copyright notice and this license. These can be
++included either as stand-alone text files, human-readable headers or
++in the appropriate machine-readable metadata fields within text or
++binary files as long as those fields can be easily viewed by the user.
++
++3) No Modified Version of the Font Software may use the Reserved Font
++Name(s) unless explicit written permission is granted by the
++corresponding Copyright Holder. This restriction only applies to the
++primary font name as presented to the users.
++
++4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
++Software shall not be used to promote, endorse or advertise any
++Modified Version, except to acknowledge the contribution(s) of the
++Copyright Holder(s) and the Author(s) or with their explicit written
++permission.
++
++5) The Font Software, modified or unmodified, in part or in whole,
++must be distributed entirely under this license, and must not be
++distributed under any other license. The requirement for fonts to
++remain under this license does not apply to any document created using
++the Font Software.
++
++TERMINATION
++This license becomes null and void if any of the above conditions are
++not met.
++
++DISCLAIMER
++THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
++OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
++COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
++INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
++DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
++OTHER DEALINGS IN THE FONT SOFTWARE.
+diff --git a/crates/obscura-render/src/inline.rs b/crates/obscura-render/src/inline.rs
+index 45aa677cec..0a7f0d3846 100644
+--- a/crates/obscura-render/src/inline.rs
++++ b/crates/obscura-render/src/inline.rs
+@@ -53,6 +53,8 @@ static MONO_O: &[u8] = include_bytes!("../assets/liberation-mono-oblique.ttf");
+ static MONO_BO: &[u8] = include_bytes!("../assets/liberation-mono-boldoblique.ttf");
+ static SYSTEM_R: &[u8] = include_bytes!("../assets/dejavu-sans.ttf");
+ static SYSTEM_B: &[u8] = include_bytes!("../assets/dejavu-sans-bold.ttf");
++// wefton: Traditional Chinese (and Japanese kana); no Hangul.
++static HAN: &[u8] = include_bytes!("../assets/noto-sans-tc.otf");
+ static EMOJI_R: &[u8] = include_bytes!("../assets/noto-color-emoji.ttf");
+ #[cfg(test)]
+ static FALLBACK: &[u8] = SYSTEM_R;
+@@ -355,7 +357,7 @@ fn base_font_database(load_emoji: bool) -> &'static FontDatabase {
+         let mut declarations = Vec::new();
+         for bytes in [
+             SANS_R, SANS_B, SANS_O, SANS_BO, SERIF_R, SERIF_B, SERIF_O, SERIF_BO, MONO_R, MONO_B,
+-            MONO_O, MONO_BO, SYSTEM_R, SYSTEM_B,
++            MONO_O, MONO_BO, SYSTEM_R, SYSTEM_B, HAN,
+         ] {
+             for id in database
+                 .load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)))
+diff --git a/crates/obscura-render/src/paint.rs b/crates/obscura-render/src/paint.rs
+index f95bf3aa33..873c3d41bd 100644
+--- a/crates/obscura-render/src/paint.rs
++++ b/crates/obscura-render/src/paint.rs
+@@ -11436,6 +11436,7 @@ fn svg_font_database() -> std::sync::Arc<usvg::fontdb::Database> {
+             // unchanged (Liberation stays the sans/serif/mono default), it
+             // only extends what the fallback search can find.
+             SYSTEM_FONT_BYTES,
++            include_bytes!("../assets/noto-sans-tc.otf"),
+         ] {
+             database.load_font_data(bytes.to_vec());
+         }

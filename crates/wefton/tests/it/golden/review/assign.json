@@ -1,0 +1,30 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview assign [<task-id>] [--task <id>] [--project <id>] [--actor <actor>] [--reviewer <id>] [--note <note>] [--focus-file <path>] [--audit-of <audit-of>] [--part <part>] [--area <area>] [--override-diversity] [--json] [--data-dir <path>]\nPurpose / 用途: Assign reviewers, record verdicts, bisect batches, and audit the review ledger. / 指派審查者、記錄裁決、二分定位批次，並稽核審查帳本。\nOptions / 選項:\n  [<task-id>] (positional / 位置參數)\n  --task <id>: task id / 任務編號\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --reviewer <id>: reviewer id / 審查者編號\n  --note <note>: assignment note / 指派附註\n  --focus-file <path>: file under review / 受審檔案\n  --audit-of <audit-of>: audited record ref / 稽核對象參照\n  --part <part>: part spec / 部分規格\n  --area <area>: review area / 審查範圍\n  --override-diversity: bypass diversity rule / 略過多元性規則\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review assign task-7 --project demo --actor human:you --reviewer reviewer1 --note \"Focus on lease paths.\"\nNext: Wait for the reviewer's answer, then read its verdict / 下一步：等待審查者的回覆，然後閱讀其裁決\n  wefton wait --project demo --actor human:you --timeout 540\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "golden",
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": ""
+  }
+}

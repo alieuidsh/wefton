@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlibrary add --root <path> [--scope <scope>] [--id <id>] [--project <id>] [--include <pattern>] [--exclude <pattern>] [--data-dir <path>] [--json]\nPurpose / 用途: Index project docs and search them back. / 為專案文件建索引並搜尋。\nOptions / 選項:\n  --root <path> (required / 必要): docs root path / 文件根目錄\n  --scope <scope>: limit scope / 限定範圍\n  --id <id>: id / 編號\n  --project <id>: project id / 專案編號\n  --include <pattern>: include pattern / 納入樣式\n  --exclude <pattern>: exclude pattern / 排除樣式\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton library add --root docs --project demo\nNext: Build the index / 下一步：建立索引\n  wefton library index docs --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"option needs a value / 選項需要值\",\"reason\":\"option_value_required\"},\"message\":\"option needs a value / 選項需要值\",\"messageZh\":\"選項需要值\",\"ok\":false,\"reason\":\"option_value_required\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"--root is required / 需要 --root\",\"reason\":\"root_required\"},\"message\":\"--root is required / 需要 --root\",\"messageZh\":\"需要 --root\",\"ok\":false,\"reason\":\"root_required\"}\n"
+  },
+  "volatile": "udb"
+}

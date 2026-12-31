@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlibrary find [<query> ...] [--query <text>] [--library <id>] [--project <id>] [--limit <count>] [--scope <scope>] [--mode <mode>] [--k <count>] [--byte-budget <bytes>] [--structured] [--data-dir <path>] [--json]\nPurpose / 用途: Index project docs and search them back. / 為專案文件建索引並搜尋。\nOptions / 選項:\n  [<query> ...] (positional / 位置參數)\n  --query <text>: search text / 搜尋文字\n  --library <id>: library id / 知識庫編號\n  --project <id>: project id / 專案編號\n  --limit <count>: max results / 結果上限\n  --scope <scope>: limit scope / 限定範圍\n  --mode <mode>: which mode / 哪種模式\n  --k <count>: top-k hits / 前幾筆命中\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --structured: structured output / 結構化輸出\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton library find \"deploy checklist\" --project demo --limit 5\nNext: Check the library state / 下一步：查看知識庫狀態\n  wefton library status --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"option needs a value / 選項需要值\",\"reason\":\"option_value_required\"},\"message\":\"option needs a value / 選項需要值\",\"messageZh\":\"選項需要值\",\"ok\":false,\"reason\":\"option_value_required\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"a non-empty query is required / 需要非空的查詢\",\"reason\":\"query_required\"},\"message\":\"a non-empty query is required / 需要非空的查詢\",\"messageZh\":\"需要非空的查詢\",\"ok\":false,\"reason\":\"query_required\"}\n"
+  },
+  "volatile": "udb"
+}

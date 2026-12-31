@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nleader transfer [--project <id>] [--actor <actor>] --to <id> [--data-dir <path>] [--force]\nPurpose / 用途: Coordinate the per-project leadership lock. / 協調各專案的領導鎖。\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --to <id> (required / 必要): target or range end / 目標或範圍終點\n  --data-dir <path>: data directory / 資料目錄\n  --force: force / 強制執行\nExample / 例如:\n  wefton leader transfer --project demo --actor human:you --to leader-2 --force\nNext: Check the lock state / 下一步：查看鎖定狀態\n  wefton leader status --project demo --actor human:you\nMore / 更多:\n  Choose an active leader or a worker without a worktree in this project. With only one leader and no eligible successor, an operator can use leader release --force and then leader acquire. / 請選擇本專案仍在職的組長或沒有工作樹的工作者。若只有一位組長且無合適的接任者，操作員可先用 leader release --force 釋放，再用 leader acquire 取得領導權。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing input: project (--project); run `wefton project open` in your project folder first\n",
+    "stdout": ""
+  }
+}

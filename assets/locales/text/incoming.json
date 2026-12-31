@@ -1,0 +1,20 @@
+{
+ "en": {
+  "-#git_workspace_refused": "git workspace refused",
+  "-#has_no_commit_yet_run": "has no commit yet; run `git add -A && git commit -m first`, then run the command again",
+  "-#head_is_not_on_a": "HEAD is not on a branch; run `git switch <branch>`, then run the command again",
+  "-#login": "login: {error}",
+  "-#no_more_model_turns_in": "no more model turns in this run",
+  "turn_budget_exhausted#the_project_s_turn_budget": "the project's turn budget for {vendor} is used up",
+  "turn_quota_held#the_quota_of_is_paused": "the quota of {vendor} is paused: {p1}"
+ },
+ "zh-TW": {
+  "-#git_workspace_refused": "拒絕使用這個 git 工作區",
+  "-#has_no_commit_yet_run": "還沒有任何 commit；請執行 `git add -A && git commit -m first`，再重新執行指令",
+  "-#head_is_not_on_a": "HEAD 不在任何分支上；請執行 `git switch <branch>`，再重新執行指令",
+  "-#login": "登入：{error}",
+  "-#no_more_model_turns_in": "本次不再送出模型回合",
+  "turn_budget_exhausted#the_project_s_turn_budget": "專案給 {vendor} 的回合預算已用完",
+  "turn_quota_held#the_quota_of_is_paused": "{vendor} 的配額已暫停：{p1}"
+ }
+}

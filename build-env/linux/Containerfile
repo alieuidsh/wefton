@@ -1,0 +1,11 @@
+# Linux builder for wefton: official Rust 1.99.1 image plus rustfmt, clippy and git.
+# Base: docker.io/library/rust:1.99.1-slim-bookworm
+#   digest sha256:392f221964669402bf4ae133d2a46c3ae270f64734133f4b2703d40019235c1a (pulled 2026-11-09).
+# Build: podman build -t wefton-builder:rust-1.99.1 -f build-env/linux/Containerfile build-env/linux
+FROM docker.io/library/rust:1.99.1-slim-bookworm@sha256:392f221964669402bf4ae133d2a46c3ae270f64734133f4b2703d40019235c1a
+ENV CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 CARGO_INCREMENTAL=0
+RUN rustup component add rustfmt clippy \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends git util-linux \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src

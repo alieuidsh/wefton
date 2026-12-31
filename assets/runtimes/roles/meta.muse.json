@@ -1,0 +1,1 @@
+{"platforms":{"linux":{"roles":["dispatcher","engineer","integrator","reviewer","worker"],"write_modes":["read","write"]},"windows":{"roles":["reviewer"],"write_modes":["write"]}},"runtime_id":"meta.muse"}

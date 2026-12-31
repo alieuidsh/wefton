@@ -1,0 +1,28 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask precheck [<task-id>] [--project <id>] [--actor <actor>] [--tip <sha>] [--version <n>] [--key <key>] [--json] [--data-dir <path>] / run the assigned task’s checks as its agent / 由負責代理執行任務檢查\nPurpose / 用途: run the assigned task’s checks as its agent / 由負責代理執行任務檢查\nOptions / 選項:\n  [<task-id>] (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --tip <sha>: tip oid / 頂端編號\n  --version <n>: version number / 版本編號\n  --key <key>: precheck key / 預檢鍵值\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton task precheck task-7 --project demo --actor agent:agent_worker\nNext: Show the task / 下一步：檢視工作\n  wefton task show task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option; task precheck accepts: --project --actor --tip --version --key --json --data-dir (see task precheck --help)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "golden",
+      "--actor",
+      "agent:golden"
+    ],
+    "exit": 1,
+    "stderr": "error: task not found\n",
+    "stdout": ""
+  }
+}

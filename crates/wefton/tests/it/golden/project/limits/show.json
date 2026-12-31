@@ -1,0 +1,27 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject limits show [--project <id>] [--data-dir <path>] / show project limits / 顯示專案限制\nPurpose / 用途: show project limits / 顯示專案限制\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton project limits show --project demo\nNext: Raise the memory floor / 下一步：調高記憶體下限\n  wefton project limits set runner.memory_floor_mb=1024 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "additional_env_fixes": {},
+  "argv_template": [
+    "-c",
+    "cli_auth_credentials_store=file",
+    "app-server"
+  ],
+  "cwd_alias": "/work",
+  "env_fixes": {
+    "CODEX_HOME": "/var/lib/wefton-state"
+  },
+  "executable_ref": "install:codex",
+  "extra_enumeration_refs": [],
+  "extra_read_refs": [],
+  "extra_write_refs": [],
+  "profile_revision_ref": "native-catalog:openai.codex:app-server",
+  "sign_in": {
+    "destination": "/auth",
+    "link_target": "/auth/auth.json",
+    "refresh_access": "read-only",
+    "state_link": "/var/lib/wefton-state/auth.json"
+  },
+  "state_destination": "/var/lib/wefton-state",
+  "state_home_env": "CODEX_HOME",
+  "state_ref": "policy:stateIdentity",
+  "transport_settings_ref": "native-catalog:openai.codex:app-server:settings"
+}

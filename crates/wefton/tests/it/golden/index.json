@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nindex build [--repo <id>] [--repo-root <path>] [--rev <commit>] [--space <id>] [--force-full] [--exclude <glob>] [--data-dir <path>] [--json] / build or incrementally update a code index generation / 建置或增量更新程式碼索引世代\nindex status [--repo <id>] [--index-dir <path>] [--data-dir <path>] [--json] / show code index status and skip counters / 顯示程式碼索引狀態與略過計數\nindex verify [--repo <id>] [--data-dir <path>] [--json] / verify immutable code index integrity / 驗證不可變程式碼索引完整性\nindex prune [--repo <id>] [--grace-ms <ms>] [--data-dir <path>] [--json] / prune expired code index generations outside grace / 清理逾期的程式碼索引世代\nindex experiment --task-set <path> --out-json <path> --out-table <path> [--usage-records <path>] [--offline-smoke] [--data-dir <path>] [--json] / run paired A/B code index savings experiment and emit JSON + table / 執行程式碼索引配對節省實驗並輸出 JSON 與表格\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown index subcommand `--golden-unknown-option`; valid: build, status, verify, prune, experiment / 未知的 index 子命令 `--golden-unknown-option`；可用：build, status, verify, prune, experiment\",\"messageZh\":\"未知的 index 子命令 `--golden-unknown-option`；可用：build, status, verify, prune, experiment\",\"ok\":false,\"reason\":\"index_unknown_subcommand\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown index subcommand ``; valid: build, status, verify, prune, experiment / 未知的 index 子命令 ``；可用：build, status, verify, prune, experiment\",\"messageZh\":\"未知的 index 子命令 ``；可用：build, status, verify, prune, experiment\",\"ok\":false,\"reason\":\"index_unknown_subcommand\"}\n"
+  }
+}

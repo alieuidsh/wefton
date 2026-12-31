@@ -1,0 +1,155 @@
+diff --git a/crates/obscura-js/src/runtime.rs b/crates/obscura-js/src/runtime.rs
+index 050ec063fb..65fa69eef0 100644
+--- a/crates/obscura-js/src/runtime.rs
++++ b/crates/obscura-js/src/runtime.rs
+@@ -16174,7 +16174,7 @@ mod tests {
+     fn script_registered_url_font_reaches_render_resource_collection() {
+         let loads = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+         let loader_loads = std::sync::Arc::clone(&loads);
+-        let font = include_bytes!("../../obscura-render/assets/liberation-serif.ttf").to_vec();
++        let font = include_bytes!("../../obscura-render/assets/LiberationSerif-Regular.ttf").to_vec();
+         let mut rt = parser_image_runtime(
+             r#"<html><body style="margin:0">
+                 <span id="sample" style="display:inline-block;width:max-content;
+diff --git a/crates/obscura-render/assets/FONT-PROVENANCE.md b/crates/obscura-render/assets/FONT-PROVENANCE.md
+index 970be4bb69..897b27b538 100644
+--- a/crates/obscura-render/assets/FONT-PROVENANCE.md
++++ b/crates/obscura-render/assets/FONT-PROVENANCE.md
+@@ -15,3 +15,43 @@
+ - Upstream: the Noto Sans TC regular face (`NotoSansTC-Regular.otf`)
+ - SHA-256: `5bab0cb3c1cf89dde07c4a95a4054b195afbcfe784d69d75c340780712237537`
+ - License: SIL Open Font License 1.1, included in `noto-sans-tc.OFL.txt`
++
++## Liberation faces (replaced by wefton, not upstream)
++
++Upstream shipped Liberation 1.07.4 (GPL-2.0 with a font exception), which
++this program does not link. The twelve faces below are Liberation 2.1.5
++(SIL Open Font License 1.1), byte-identical to the `fonts-liberation`
++`1:2.1.5-3build1` package files, kept under their upstream file names.
++The Italic faces serve the oblique style slots. Family names are unchanged
++(`Liberation Sans`, `Liberation Serif`, `Liberation Mono`).
++
++- Files: `LiberationSans-Regular.ttf`, `LiberationSans-Bold.ttf`,
++  `LiberationSans-Italic.ttf`, `LiberationSans-BoldItalic.ttf`,
++  `LiberationSerif-Regular.ttf`, `LiberationSerif-Bold.ttf`,
++  `LiberationSerif-Italic.ttf`, `LiberationSerif-BoldItalic.ttf`,
++  `LiberationMono-Regular.ttf`, `LiberationMono-Bold.ttf`,
++  `LiberationMono-Italic.ttf`, `LiberationMono-BoldItalic.ttf`
++- Upstream: `liberationfonts`, release 2.1.5
++- SHA-256: `075e71be4c58beda172ecb574a799308f04c3d054c6a5b7434954d3b0f1b28d8`
++  (Sans Regular), `b72c65e551d653b54217ffad0d1454ce0657e4e8d4a28bcc79e0acd2598f4bf3`
++  (Sans Bold), `4ccb79043bd3a6d131b5a53901abb21261b1417f6052b38a9fa9716a4e5a3d81`
++  (Sans Italic), `64263238517af60213cdb469165fc7e9acd0c09c35f4155f924a379f97125a57`
++  (Sans BoldItalic), `350f4ffd773cae53560c63dca3d89a5070595614fde12f772bf43feb63d81064`
++  (Serif Regular), `bb033fae52dcbf67a55494a08829aaa788324624d72a195af7f93da3061c928f`
++  (Serif Bold), `c1882fbb05e78537b9c39dad3c07c4f231c987a3747b20c8745737aed50cd488`
++  (Serif Italic), `10ec0fa22bc6f12a239d600c051752884d155997aafd19ebc24c4f4a8d2b98d0`
++  (Serif BoldItalic), `d18235f1e874771f4eaec3ddd6ddb4db849d334bdc6930c5c2185d9344834e62`
++  (Mono Regular), `50464e64aaadea741fb9516748aee296d570439406be11d63df22294e77ba867`
++  (Mono Bold), `35c3116d4366eb0e58494d8e432d4ee0c60c5735c7f775ffc096008bd2907c74`
++  (Mono Italic), `291872531f0e8013df602c412fc570241860e41b1fa1b7972537c27a19024d4d`
++  (Mono BoldItalic)
++- License: SIL Open Font License 1.1 with Reserved Font Name Liberation,
++  full text in `engine/licenses/LICENSE-LIBERATION`
++- Package proof: `engine/licenses/liberation-2.1.5-SHA256SUMS.txt` (covers
++  the twelve faces above plus the copyright file) and
++  `engine/licenses/liberation-2.1.5-copyright.txt` (the Debian copyright
++  file of `fonts-liberation 1:2.1.5-3build1`). Check with
++  `grep '\.ttf$' engine/licenses/liberation-2.1.5-SHA256SUMS.txt |
++  (cd <this folder> && sha256sum -c -)` (12 OK) and
++  `sha256sum engine/licenses/liberation-2.1.5-copyright.txt`
++  (`f32df582a2aab128c07b2f7e36e7b928dc5f6bd82657b905c04f91459f9e5cf9`).
+diff --git a/crates/obscura-render/src/dom.rs b/crates/obscura-render/src/dom.rs
+index 9421e2dba4..59de538918 100644
+--- a/crates/obscura-render/src/dom.rs
++++ b/crates/obscura-render/src/dom.rs
+@@ -22451,7 +22451,7 @@ mod tests {
+             &HashMap::new(),
+             &[crate::inline::WebFont {
+                 data: std::sync::Arc::new(
+-                    include_bytes!("../assets/liberation-serif.ttf").to_vec(),
++                    include_bytes!("../assets/LiberationSerif-Regular.ttf").to_vec(),
+                 ),
+                 family: Some("Fixture".to_string()),
+                 weight: Some((400, 400)),
+@@ -22504,7 +22504,7 @@ mod tests {
+             &HashMap::new(),
+             &[crate::inline::WebFont {
+                 data: std::sync::Arc::new(
+-                    include_bytes!("../assets/liberation-serif.ttf").to_vec(),
++                    include_bytes!("../assets/LiberationSerif-Regular.ttf").to_vec(),
+                 ),
+                 family: Some("Fixture".to_string()),
+                 weight: Some((400, 400)),
+diff --git a/crates/obscura-render/src/inline.rs b/crates/obscura-render/src/inline.rs
+index 0a7f0d3846..63a25e24e6 100644
+--- a/crates/obscura-render/src/inline.rs
++++ b/crates/obscura-render/src/inline.rs
+@@ -39,18 +39,18 @@ use crate::{Dimension, Display, LayoutStyle, Rect, TextTransform};
+ // Sans, `serif` as Liberation Serif, and `monospace` as Liberation Mono.
+ // Matching those keeps text metrics (advance widths, wrapping, line positions)
+ // aligned with Chromium instead of drifting between unrelated host faces.
+-static SANS_R: &[u8] = include_bytes!("../assets/liberation-sans.ttf");
+-static SANS_B: &[u8] = include_bytes!("../assets/liberation-sans-bold.ttf");
+-static SANS_O: &[u8] = include_bytes!("../assets/liberation-sans-oblique.ttf");
+-static SANS_BO: &[u8] = include_bytes!("../assets/liberation-sans-boldoblique.ttf");
+-static SERIF_R: &[u8] = include_bytes!("../assets/liberation-serif.ttf");
+-static SERIF_B: &[u8] = include_bytes!("../assets/liberation-serif-bold.ttf");
+-static SERIF_O: &[u8] = include_bytes!("../assets/liberation-serif-oblique.ttf");
+-static SERIF_BO: &[u8] = include_bytes!("../assets/liberation-serif-boldoblique.ttf");
+-static MONO_R: &[u8] = include_bytes!("../assets/liberation-mono.ttf");
+-static MONO_B: &[u8] = include_bytes!("../assets/liberation-mono-bold.ttf");
+-static MONO_O: &[u8] = include_bytes!("../assets/liberation-mono-oblique.ttf");
+-static MONO_BO: &[u8] = include_bytes!("../assets/liberation-mono-boldoblique.ttf");
++static SANS_R: &[u8] = include_bytes!("../assets/LiberationSans-Regular.ttf");
++static SANS_B: &[u8] = include_bytes!("../assets/LiberationSans-Bold.ttf");
++static SANS_O: &[u8] = include_bytes!("../assets/LiberationSans-Italic.ttf");
++static SANS_BO: &[u8] = include_bytes!("../assets/LiberationSans-BoldItalic.ttf");
++static SERIF_R: &[u8] = include_bytes!("../assets/LiberationSerif-Regular.ttf");
++static SERIF_B: &[u8] = include_bytes!("../assets/LiberationSerif-Bold.ttf");
++static SERIF_O: &[u8] = include_bytes!("../assets/LiberationSerif-Italic.ttf");
++static SERIF_BO: &[u8] = include_bytes!("../assets/LiberationSerif-BoldItalic.ttf");
++static MONO_R: &[u8] = include_bytes!("../assets/LiberationMono-Regular.ttf");
++static MONO_B: &[u8] = include_bytes!("../assets/LiberationMono-Bold.ttf");
++static MONO_O: &[u8] = include_bytes!("../assets/LiberationMono-Italic.ttf");
++static MONO_BO: &[u8] = include_bytes!("../assets/LiberationMono-BoldItalic.ttf");
+ static SYSTEM_R: &[u8] = include_bytes!("../assets/dejavu-sans.ttf");
+ static SYSTEM_B: &[u8] = include_bytes!("../assets/dejavu-sans-bold.ttf");
+ // wefton: Traditional Chinese (and Japanese kana); no Hangul.
+diff --git a/crates/obscura-render/src/paint.rs b/crates/obscura-render/src/paint.rs
+index 873c3d41bd..0ebfe1732e 100644
+--- a/crates/obscura-render/src/paint.rs
++++ b/crates/obscura-render/src/paint.rs
+@@ -15,13 +15,13 @@ use tiny_skia::{
+     Pixmap, Point, RadialGradient, Rect, SpreadMode, Transform,
+ };
+ 
+-static FONT_BYTES: &[u8] = include_bytes!("../assets/liberation-sans.ttf");
++static FONT_BYTES: &[u8] = include_bytes!("../assets/LiberationSans-Regular.ttf");
+ static SYSTEM_FONT_BYTES: &[u8] = include_bytes!("../assets/dejavu-sans.ttf");
+-static SERIF_FONT_BYTES: &[u8] = include_bytes!("../assets/liberation-serif.ttf");
+-static MONO_FONT_BYTES: &[u8] = include_bytes!("../assets/liberation-mono.ttf");
+-static FONT_BOLD_BYTES: &[u8] = include_bytes!("../assets/liberation-sans-bold.ttf");
+-static FONT_OBLIQUE_BYTES: &[u8] = include_bytes!("../assets/liberation-sans-oblique.ttf");
+-static FONT_BOLD_OBLIQUE_BYTES: &[u8] = include_bytes!("../assets/liberation-sans-boldoblique.ttf");
++static SERIF_FONT_BYTES: &[u8] = include_bytes!("../assets/LiberationSerif-Regular.ttf");
++static MONO_FONT_BYTES: &[u8] = include_bytes!("../assets/LiberationMono-Regular.ttf");
++static FONT_BOLD_BYTES: &[u8] = include_bytes!("../assets/LiberationSans-Bold.ttf");
++static FONT_OBLIQUE_BYTES: &[u8] = include_bytes!("../assets/LiberationSans-Italic.ttf");
++static FONT_BOLD_OBLIQUE_BYTES: &[u8] = include_bytes!("../assets/LiberationSans-BoldItalic.ttf");
+ 
+ use crate::dom::{
+     RetainedStyleMaps, layout_dom_with_query_seed,
+diff --git a/crates/obscura-render/tests/word_spacing_shaping.rs b/crates/obscura-render/tests/word_spacing_shaping.rs
+index 9b40f7088a..0f262773de 100644
+--- a/crates/obscura-render/tests/word_spacing_shaping.rs
++++ b/crates/obscura-render/tests/word_spacing_shaping.rs
+@@ -4,7 +4,7 @@ use cosmic_text::{Attrs, AttrsList, AttrsOwned, Family, FontSystem, ShapeLine, S
+ 
+ fn font_system() -> FontSystem {
+     let mut db = cosmic_text::fontdb::Database::new();
+-    db.load_font_data(include_bytes!("../assets/liberation-mono.ttf").to_vec());
++    db.load_font_data(include_bytes!("../assets/LiberationMono-Regular.ttf").to_vec());
+     FontSystem::new_with_locale_and_db("en-US".into(), db)
+ }
+ 

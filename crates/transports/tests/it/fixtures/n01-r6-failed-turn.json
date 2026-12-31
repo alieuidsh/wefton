@@ -1,0 +1,30 @@
+[
+  {
+    "method": "turn/started",
+    "params": {
+      "threadId": "runtime-thread",
+      "turn": {
+        "id": "runtime-turn",
+        "items": [],
+        "status": "inProgress",
+        "error": null
+      }
+    }
+  },
+  {
+    "method": "turn/completed",
+    "params": {
+      "threadId": "runtime-thread",
+      "turn": {
+        "id": "runtime-turn",
+        "items": [],
+        "status": "failed",
+        "error": {
+          "message": "{\"type\":\"error\",\"status\":400,\"error\":{\"type\":\"invalid_request_error\",\"message\":\"The 'gpt 5.6 terra' model is not supported when using Codex with a ChatGPT account.\",\"code\":\"model_not_found\"}}",
+          "codexErrorInfo": "other",
+          "additionalDetails": null
+        }
+      }
+    }
+  }
+]

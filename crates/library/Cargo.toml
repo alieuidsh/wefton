@@ -1,0 +1,60 @@
+[package]
+name = "wefton-library"
+description = "Library registry."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+pdf = ["dep:pdf_oxide"]
+# Test-only switches: the native-library path overrides below exist in
+# test builds only, so a release build never loads a library from the
+# environment.
+test-runtime = []
+
+[dependencies]
+pdf_oxide = { version = "=0.3.78", optional = true }
+office_oxide = { version = "=0.1.17", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+flate2.workspace = true
+tar.workspace = true
+zip.workspace = true
+ort.workspace = true
+ndarray.workspace = true
+tokenizers.workspace = true
+tantivy.workspace = true
+pdfium-render.workspace = true
+openvino.workspace = true
+prost.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+unicode-normalization.workspace = true
+ignore.workspace = true
+globset.workspace = true
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json.workspace = true
+yaml-rust2.workspace = true
+wefton-foundation = { path = "../foundation" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-storage = { path = "../storage" }
+wefton-code-index = { path = "../code-index" }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+wefton-process = { path = "../process", features = ["test-door"] }
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+wefton-host-state = { path = "../host-state" }

@@ -1,0 +1,1 @@
+{"platforms":{"linux":{"roles":["reviewer","worker"],"write_modes":["read","write"]},"windows":{"roles":["reviewer"],"write_modes":["write"]}},"runtime_id":"test.stub"}

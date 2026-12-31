@@ -1,0 +1,375 @@
+{
+  "initialize": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "clientInfo": {
+          "name": "wefton",
+          "version": "0.1.0"
+        }
+      }
+    },
+    "responses": [
+      {
+        "id": 1,
+        "result": {
+          "userAgent": "wefton/0.170.0 (Debian 12.0.0; x86_64) unknown (wefton; 0.1.0)",
+          "codexHome": "/var/lib/wefton-state",
+          "platformFamily": "unix",
+          "platformOs": "linux"
+        }
+      }
+    ]
+  },
+  "initialized": {
+    "request": {
+      "jsonrpc": "2.0",
+      "method": "initialized"
+    },
+    "responses": []
+  },
+  "thread/start": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "thread/start",
+      "params": {
+        "cwd": "/work",
+        "model": "gpt-5.6-terra",
+        "sandbox": "workspace-write",
+        "approvalPolicy": "never",
+        "ephemeral": false,
+        "config": {
+          "model_reasoning_effort": "medium"
+        }
+      }
+    },
+    "responses": [
+      {
+        "id": 2,
+        "result": {
+          "thread": {
+            "id": "runtime-thread",
+            "environments": [
+              {
+                "environmentId": "local",
+                "cwd": "/work",
+                "runtimeWorkspaceRoots": [
+                  "/work"
+                ]
+              }
+            ],
+            "extra": null,
+            "sessionId": "runtime-thread",
+            "forkedFromId": null,
+            "attachedToThreadId": null,
+            "parentThreadId": null,
+            "preview": "",
+            "ephemeral": false,
+            "section": null,
+            "sectionEnteredAt": null,
+            "projectId": null,
+            "historyMode": "paginated",
+            "modelProvider": "fixture",
+            "model": "gpt-5.6-terra",
+            "reasoningEffort": "medium",
+            "createdAt": 1795182440,
+            "updatedAt": 1795182440,
+            "recencyAt": 1795182440,
+            "status": {
+              "type": "idle"
+            },
+            "path": "/var/lib/wefton-state/sessions/2026/11/20/rollout-2026-11-20T13-47-20-runtime-thread.jsonl",
+            "cwd": "/work",
+            "cliVersion": "0.170.0",
+            "originator": "wefton",
+            "source": "vscode",
+            "canAcceptDirectInput": true,
+            "threadSource": null,
+            "agentNickname": null,
+            "agentRole": null,
+            "gitInfo": null,
+            "name": null,
+            "daybreakEnabled": null,
+            "turns": []
+          },
+          "model": "gpt-5.6-terra",
+          "modelProvider": "fixture",
+          "serviceTier": null,
+          "disabledPluginIds": [],
+          "cwd": "/work",
+          "runtimeWorkspaceRoots": [
+            "/work"
+          ],
+          "instructionSources": [],
+          "approvalPolicy": "never",
+          "approvalsReviewer": "user",
+          "sandbox": {
+            "type": "workspaceWrite",
+            "writableRoots": [],
+            "networkAccess": false,
+            "excludeTmpdirEnvVar": false,
+            "excludeSlashTmp": false
+          },
+          "activePermissionProfile": null,
+          "reasoningEffort": "medium",
+          "multiAgentMode": "explicitRequestOnly"
+        }
+      }
+    ]
+  },
+  "turn/start-missing-input": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "turn/start",
+      "params": {
+        "threadId": "runtime-thread"
+      }
+    },
+    "responses": [
+      {
+        "error": {
+          "code": -32600,
+          "message": "Invalid request: missing field `input`"
+        },
+        "id": 3
+      }
+    ]
+  },
+  "turn/start": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "method": "turn/start",
+      "params": {
+        "threadId": "runtime-thread",
+        "input": [
+          {
+            "type": "text",
+            "text": "prompt"
+          }
+        ]
+      }
+    },
+    "responses": [
+      {
+        "id": 4,
+        "result": {
+          "turn": {
+            "id": "runtime-turn",
+            "rootTurnId": "runtime-turn",
+            "items": [],
+            "itemsView": "notLoaded",
+            "status": "inProgress",
+            "error": null,
+            "startedAt": null,
+            "completedAt": null,
+            "durationMs": null
+          }
+        }
+      },
+      {
+        "method": "turn/started",
+        "params": {
+          "threadId": "runtime-thread",
+          "turn": {
+            "id": "runtime-turn",
+            "rootTurnId": "runtime-turn",
+            "items": [],
+            "itemsView": "notLoaded",
+            "status": "inProgress",
+            "error": null,
+            "startedAt": 1795182440,
+            "completedAt": null,
+            "durationMs": null
+          }
+        },
+        "emittedAtMs": 1795182440773
+      },
+      {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "threadId": "runtime-thread",
+          "turnId": "runtime-turn",
+          "itemId": "agent-item",
+          "delta": "hello"
+        },
+        "emittedAtMs": 1795182440911
+      },
+      {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "runtime-thread",
+          "turn": {
+            "id": "runtime-turn",
+            "rootTurnId": "runtime-turn",
+            "items": [
+              {
+                "type": "agentMessage",
+                "moderation": null,
+                "id": "agent-item",
+                "text": "hello",
+                "phase": null,
+                "memoryCitation": null,
+                "delivery": null,
+                "questions": null,
+                "startedAtMs": 1795182440911,
+                "completedAtMs": 1795182440912
+              }
+            ],
+            "itemsView": "summary",
+            "status": "completed",
+            "error": null,
+            "startedAt": 1795182440,
+            "completedAt": 1795182440,
+            "durationMs": 296
+          }
+        },
+        "emittedAtMs": 1795182440990
+      }
+    ]
+  },
+  "thread/resume": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "method": "thread/resume",
+      "params": {
+        "cwd": "/work",
+        "model": "gpt-5.6-terra",
+        "sandbox": "workspace-write",
+        "approvalPolicy": "never",
+        "config": {
+          "model_reasoning_effort": "medium"
+        },
+        "threadId": "runtime-thread"
+      }
+    },
+    "responses": [
+      {
+        "id": 5,
+        "result": {
+          "thread": {
+            "id": "runtime-thread",
+            "environments": [
+              {
+                "environmentId": "local",
+                "cwd": "/work",
+                "runtimeWorkspaceRoots": [
+                  "/work"
+                ]
+              }
+            ],
+            "extra": null,
+            "sessionId": "runtime-thread",
+            "forkedFromId": null,
+            "attachedToThreadId": null,
+            "parentThreadId": null,
+            "preview": "prompt",
+            "ephemeral": false,
+            "section": null,
+            "sectionEnteredAt": null,
+            "projectId": null,
+            "historyMode": "paginated",
+            "modelProvider": "fixture",
+            "model": "gpt-5.6-terra",
+            "reasoningEffort": "medium",
+            "createdAt": 1795182440,
+            "updatedAt": 1795182440,
+            "recencyAt": 1795182440,
+            "status": {
+              "type": "idle"
+            },
+            "path": "/var/lib/wefton-state/sessions/2026/11/20/rollout-2026-11-20T13-47-20-runtime-thread.jsonl",
+            "cwd": "/work",
+            "cliVersion": "0.170.0",
+            "originator": "wefton",
+            "source": "vscode",
+            "canAcceptDirectInput": true,
+            "threadSource": null,
+            "agentNickname": null,
+            "agentRole": null,
+            "gitInfo": null,
+            "name": null,
+            "daybreakEnabled": null,
+            "turns": [
+              {
+                "id": "runtime-turn",
+                "rootTurnId": "runtime-turn",
+                "items": [
+                  {
+                    "type": "userMessage",
+                    "id": "01a1f936-3183-7033-bafb-fab14211d8ad",
+                    "clientId": null,
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "prompt",
+                        "text_elements": []
+                      }
+                    ],
+                    "startedAtMs": 1795182440844,
+                    "completedAtMs": 1795182440844
+                  },
+                  {
+                    "type": "agentMessage",
+                    "moderation": null,
+                    "id": "agent-item",
+                    "text": "hello",
+                    "phase": null,
+                    "memoryCitation": null,
+                    "delivery": null,
+                    "questions": null,
+                    "startedAtMs": 1795182440911,
+                    "completedAtMs": 1795182440912
+                  }
+                ],
+                "itemsView": "full",
+                "status": "completed",
+                "error": null,
+                "startedAt": 1795182440,
+                "completedAt": 1795182440,
+                "durationMs": 296
+              }
+            ]
+          },
+          "model": "gpt-5.6-terra",
+          "modelProvider": "fixture",
+          "serviceTier": null,
+          "disabledPluginIds": [],
+          "cwd": "/work",
+          "runtimeWorkspaceRoots": [
+            "/work"
+          ],
+          "instructionSources": [],
+          "approvalPolicy": "never",
+          "approvalsReviewer": "user",
+          "sandbox": {
+            "type": "workspaceWrite",
+            "writableRoots": [],
+            "networkAccess": false,
+            "excludeTmpdirEnvVar": false,
+            "excludeSlashTmp": false
+          },
+          "activePermissionProfile": null,
+          "reasoningEffort": "medium",
+          "collaborationMode": {
+            "mode": "default",
+            "settings": {
+              "model": "gpt-5.6-terra",
+              "reasoning_effort": "medium",
+              "developer_instructions": null
+            }
+          },
+          "multiAgentMode": "explicitRequestOnly",
+          "initialTurnsPage": null,
+          "turnsBackwardsCursor": "{\"requestedThreadId\":\"runtime-thread\",\"rolloutOrdinal\":1,\"includeAnchor\":true,\"scope\":{\"kind\":\"turns\"}}",
+          "itemsBackwardsCursor": "{\"requestedThreadId\":\"runtime-thread\",\"rolloutOrdinal\":13,\"includeAnchor\":true,\"scope\":{\"kind\":\"itemsByCreatedAtOrdinal\"}}"
+        }
+      }
+    ]
+  }
+}

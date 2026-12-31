@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmcp-server decide <id> --principal <principal> [--approve] [--deny] [--rationale <text>] [--lang <language>] [--data-dir <path>] [--json] / approve or deny a proposed tool server (experimental) / 核准或拒絕提議的工具伺服器（實驗中）\nPurpose / 用途: approve or deny a proposed tool server (experimental) / 核准或拒絕提議的工具伺服器（實驗中）\nOptions / 選項:\n  <id> (positional / 位置參數)\n  --principal <principal> (required / 必要): deciding principal / 裁決身分\n  --approve: approve it / 批准\n  --deny: deny it / 拒絕\n  --rationale <text>: decision rationale / 裁決理由\n  --lang <language>: output language / 輸出語言\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton mcp-server decide <id> --principal human:owner --approve --rationale \"needed\"\nNext: Replay the decision / 下一步：重播裁決\n  wefton mcp-server replay --project demo --actor human:owner\nMore / 更多:\n  A person can approve their own proposal. An agent cannot decide its own proposal. / 人可以核准自己提出的提案。代理不能裁決自己的提案。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option --golden-unknown-option; accepted flags: --data-dir, --principal, --rationale, --lang, --approve, --deny / 未知選項 --golden-unknown-option；可接受的旗標：--data-dir, --principal, --rationale, --lang, --approve, --deny\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing argument: mcp-server decide <id>\n",
+    "stdout": ""
+  }
+}

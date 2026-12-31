@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nhome list [--project <id>] [--data-dir <path>] [--json] / list the project's opened paths and what is proposed / 列出專案已開放的路徑與提議開放的路徑\nPurpose / 用途: list the project's opened paths and what is proposed / 列出專案已開放的路徑與提議開放的路徑\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton home list --project demo\nNext: Open another path / 下一步：再開放一路徑\n  wefton home open --project demo --actor human:you ~/shared\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: use: wefton home <open|close|list> [<path>] [--proposed [--only <path,path>]] [--task <id>] --project <id> [--actor <actor>] [--data-dir <path>] [--json] / 用法：wefton home <open|close|list> [<路徑>] [--proposed [--only <路徑,路徑>]] [--task <id>] --project <id>\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: pass --project <id> / 請提供 --project <id>\n",
+    "stdout": ""
+  }
+}

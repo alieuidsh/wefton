@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmod check <folder> [--json] [--data-dir <path>] / check a mod folder without installing it / 檢查 mod 資料夾，但不安裝\nPurpose / 用途: check a mod folder without installing it / 檢查 mod 資料夾，但不安裝\nOptions / 選項:\n  <folder> (positional / 位置參數)\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton mod check ./mymod\nNext: Choose it for the project / 下一步：選為專案使用的 mod\n  wefton mod use ./mymod --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: mod check <folder> [--json] / 用法：mod check <資料夾>\n",
+    "stdout": ""
+  }
+}

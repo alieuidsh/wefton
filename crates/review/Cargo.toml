@@ -1,0 +1,40 @@
+[package]
+name = "wefton-review"
+description = "Coordinate independent verification, review packets and fix rounds."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+unicode-normalization.workspace = true
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-execution-ports = { path = "../execution-ports" }
+wefton-feature-ports = { path = "../feature-ports" }
+wefton-agents = { path = "../agents" }
+wefton-messages = { path = "../messages" }
+wefton-mods = { path = "../mods" }
+wefton-review-rules = { path = "../review-rules" }
+wefton-policy-rules = { path = "../policy-rules" }
+wefton-isolation-rules = { path = "../isolation-rules" }
+wefton-usage = { path = "../usage" }
+wefton-code-index = { path = "../code-index" }
+
+[features]
+test-runtime = []
+stall-zero-c = []
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-host-state = { path = "../host-state" }
+wefton-process = { path = "../process", features = ["test-door"] }
+wefton-storage = { path = "../storage" }

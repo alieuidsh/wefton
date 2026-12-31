@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nfind symbol <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--kind <kind>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find symbol definitions in the code index / 查詢程式碼索引中的符號定義\nfind refs <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--kind <kind>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find symbol references in the code index / 查詢符號參考位置\nfind callers <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find callers of a symbol / 查詢符號呼叫者\nfind callees <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find callees of a symbol / 查詢符號被呼叫者\nfind impact <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find transitive callers impacted by a symbol / 查詢符號影響範圍\nfind text <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--regex] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / search repository text via trigram prefilter / 使用三元組前篩搜尋文字\nfind files [<query>] [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--regex] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / list indexed repository files matching a filter / 列出符合條件的索引檔案\nfind related <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / rank related code hits by identifier and symbol fusion / 綜合識別碼與符號查詢相關程式碼\nfind outline [<query>] [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / list symbol outline for a file / 列出檔案符號大綱\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown find subcommand `--golden-unknown-option`; valid: symbol, refs, callers, callees, impact, text, files, related, outline / 未知的 find 子命令 `--golden-unknown-option`；可用：symbol, refs, callers, callees, impact, text, files, related, outline\",\"messageZh\":\"未知的 find 子命令 `--golden-unknown-option`；可用：symbol, refs, callers, callees, impact, text, files, related, outline\",\"ok\":false,\"reason\":\"find_unknown_subcommand\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown find subcommand ``; valid: symbol, refs, callers, callees, impact, text, files, related, outline / 未知的 find 子命令 ``；可用：symbol, refs, callers, callees, impact, text, files, related, outline\",\"messageZh\":\"未知的 find 子命令 ``；可用：symbol, refs, callers, callees, impact, text, files, related, outline\",\"ok\":false,\"reason\":\"find_unknown_subcommand\"}\n"
+  }
+}

@@ -1,0 +1,724 @@
+diff --git a/crates/obscura-js/js/bootstrap.js b/crates/obscura-js/js/bootstrap.js
+index cb3895b976..3d7333e17c 100644
+--- a/crates/obscura-js/js/bootstrap.js
++++ b/crates/obscura-js/js/bootstrap.js
+@@ -441,8 +441,8 @@ function __startDynClassicFetch(task) {
+     error => ({ error }),
+   );
+ }
+-function _executeClassicScript(source) {
+-  __obscuraCore.ops.op_execute_classic_script(_executeClassicScript, source);
++function _executeClassicScript(source, scriptUrl) {
++  __obscuraCore.ops.op_execute_classic_script(_executeClassicScript, source, scriptUrl || '');
+ }
+ async function __runDynScriptTask(task) {
+   try {
+@@ -466,7 +466,7 @@ async function __runDynScriptTask(task) {
+           const execute = () => {
+             const previousNid = globalThis.__currentScriptNid;
+             globalThis.__currentScriptNid = task.nid;
+-            try { _executeClassicScript(body); }
++            try { _executeClassicScript(body, task.url); }
+             catch(e) { console.error('Dynamic script error (' + task.url + '):', e.message); }
+             finally { globalThis.__currentScriptNid = previousNid || 0; }
+             resolve();
+@@ -2486,7 +2486,7 @@ function __prepareInsertedScript(script) {
+     __processParserBlockingScriptQueue();
+   } else {
+     globalThis.__currentScriptNid = script._nid;
+-    try { _executeClassicScript(code); }
++    try { _executeClassicScript(code, globalThis.location?.href || ''); }
+     catch(e) { console.error('Dynamic inline script error:', e.message); }
+     finally { globalThis.__currentScriptNid = prevNid || 0; }
+   }
+@@ -5565,6 +5565,11 @@ class Element extends Node {
+         }
+       } else {
+         el._iframeLoadedUrl = fullUrl;
++        // A refused frame stays an empty readable document
++        // (never the file), and the refusal sentence is kept on the
++        // element for probes: a web frame in a local page says what to
++        // do instead (`wefton browser open <address>`).
++        el._iframeBlockedError = (response && response.error) ? String(response.error) : '';
+         el._iframeDoc = new _IframeDocument('<!DOCTYPE html><html><head></head><body></body></html>', fullUrl, el);
+         el._iframeWin = new _IframeWindow(el._iframeDoc, fullUrl);
+       }
+@@ -17259,6 +17264,7 @@ function _resetIframeElement(element) {
+   element._iframeLoadingUrl = null;
+   element._iframeRequest = null;
+   element._iframeLoadedUrl = 'about:blank';
++  element._iframeBlockedError = '';
+   element._iframeDoc = new _IframeDocument(
+     '<!DOCTYPE html><html><head></head><body></body></html>', 'about:blank', element);
+   element._iframeWin = new _IframeWindow(element._iframeDoc, 'about:blank');
+@@ -19810,6 +19816,18 @@ if (typeof EventSource === 'undefined') {
+       this.withCredentials = !!(init && init.withCredentials);
+       this.onopen = null; this.onmessage = null; this.onerror = null;
+       _makeListenerBox(this);
++      // Nobody reads a file: address into a script - a
++      // file: EventSource never opens, for every document.
++      if (typeof url === 'string' && /^file:/i.test(url.trimStart())) {
++        Promise.resolve().then(() => {
++          if (this.readyState !== 0) return;
++          this.readyState = 2; // CLOSED
++          const ev = new Event('error');
++          if (typeof this.onerror === 'function') { try { this.onerror(ev); } catch (e) {} }
++          try { this.dispatchEvent(ev); } catch (e) {}
++        });
++        return;
++      }
+       Promise.resolve().then(() => {
+         if (this.readyState !== 0) return;
+         this.readyState = 1; // OPEN
+diff --git a/crates/obscura-js/src/frame.rs b/crates/obscura-js/src/frame.rs
+index 2ab78f5c7b..45c6b3e298 100644
+--- a/crates/obscura-js/src/frame.rs
++++ b/crates/obscura-js/src/frame.rs
+@@ -290,7 +290,7 @@ impl FrameRealm {
+     /// Runs `source` in the frame's realm. Ops called from it find the frame's
+     /// document by looking up the realm they were called from.
+     fn run(&self, parent: &mut ObscuraJsRuntime, source: &str) -> Result<String, String> {
+-        parent.eval_in_realm(&self.context, source, true)
++        parent.eval_in_realm(&self.context, source, true, &self.url)
+     }
+ 
+     /// Runs a script inside the frame, reporting a script error as `Err`.
+@@ -299,7 +299,9 @@ impl FrameRealm {
+         parent: &mut ObscuraJsRuntime,
+         source: &str,
+     ) -> Result<(), String> {
+-        parent.eval_in_realm(&self.context, source, false).map(|_| ())
++        parent
++            .eval_in_realm(&self.context, source, false, &self.url)
++            .map(|_| ())
+     }
+ 
+     /// Evaluates an expression inside the frame and decodes it as JSON.
+diff --git a/crates/obscura-js/src/module_loader.rs b/crates/obscura-js/src/module_loader.rs
+index 07a6fab43b..53950c7d06 100644
+--- a/crates/obscura-js/src/module_loader.rs
++++ b/crates/obscura-js/src/module_loader.rs
+@@ -255,9 +255,16 @@ impl ModuleLoader for ObscuraModuleLoader {
+                 .map_err(|error| io_err(error.to_string()));
+         }
+ 
++        // `import()` from a classic script without a script
++        // URL (eval, CDP evaluate, a legacy caller) arrives with an empty
++        // or `undefined` referrer: resolve against the document, never fail
++        // on the referrer itself. Classic scripts with a URL carry it as
++        // their script origin, so a child frame imports relative to
++        // itself; anything else unparseable falls back the same way.
+         let base = if referrer.is_empty()
+             || referrer.starts_with('<')
+             || referrer == "about:blank"
++            || referrer == "undefined"
+         {
+             &self.base_url
+         } else {
+@@ -265,7 +272,11 @@ impl ModuleLoader for ObscuraModuleLoader {
+         };
+ 
+         let base = ModuleSpecifier::parse(base)
+-            .map_err(|e| io_err(format!("Invalid module referrer {}: {}", base, e)))?;
++            .or_else(|_| ModuleSpecifier::parse(&self.base_url))
++            .unwrap_or_else(|_| {
++                ModuleSpecifier::parse("http://localhost/")
++                    .expect("the dummy base parses")
++            });
+         self.import_map
+             .try_borrow_mut()
+             .map_err(|_| io_err("Import map is already borrowed".to_string()))?
+@@ -281,17 +292,24 @@ impl ModuleLoader for ObscuraModuleLoader {
+     ) -> ModuleLoadResponse {
+         let url = module_specifier.to_string();
+         // A page never reads a file through its module loader (wefton patch
+-        // 07): a `file:` module needs a `file:` document in the work folder
+-        // and a target below the work folder, through the one document
+-        // policy. A `data:` document is checked against the document that
+-        // made it; anything unparseable never loads. The refusal names no
+-        // path: the page reads this error.
++        // 07): a `file:` module needs a `file:`
++        // document in the work folder and a target below the work folder,
++        // through the one document policy — and JavaScript only: JSON,
++        // text, bytes or any other module type of a `file:` target is
++        // refused for every document, even a local page, because it hands
++        // the bytes to the script. A `data:` document is checked against
++        // the document that made it; anything unparseable never loads. The
++        // refusal names no path: the page reads this error.
+         let document = self
+             .policy_document_url
+             .borrow()
+             .clone()
+             .unwrap_or_else(|| self.base_url.clone());
+-        if !obscura_net::file_policy::document_may_load(&document, &url) {
++        let file_target = module_specifier.scheme() == "file";
++        let non_javascript = options.requested_module_type != deno_core::RequestedModuleType::None;
++        if (file_target && non_javascript)
++            || !obscura_net::file_policy::document_may_load(&document, &url)
++        {
+             return ModuleLoadResponse::Async(Pin::from(Box::new(async move {
+                 Err::<ModuleSource, _>(io_err(
+                     obscura_net::file_policy::FILE_LOAD_REFUSED.to_string(),
+@@ -552,11 +570,12 @@ async fn fetch_module(
+ mod tests {
+     use super::*;
+ 
+-    // Wefton patch 07: a web document never loads a file: module (the
+-    // refusal leaves no trace in the loader); a file: document in the work
+-    // folder loads below the work folder. The futures are never polled, so
+-    // no fetch runs; the page-visible refusal text is covered by the engine
+-    // integration tests.
++    // Wefton patch 07: a web document never
++    // loads a file: module (the refusal leaves no trace in the loader);
++    // a file: document in the work folder loads JavaScript below the work
++    // folder, but no JSON/text/bytes module of a file: target. The
++    // futures are never polled, so no fetch runs; the page-visible
++    // refusal text is covered by the engine integration tests.
+     #[test]
+     fn module_load_checks_file_targets_against_the_document() {
+         let options = || ModuleLoadOptions {
+@@ -564,6 +583,11 @@ mod tests {
+             is_synchronous: false,
+             requested_module_type: deno_core::RequestedModuleType::None,
+         };
++        let typed = |kind| ModuleLoadOptions {
++            is_dynamic_import: true,
++            is_synchronous: false,
++            requested_module_type: kind,
++        };
+         let root = obscura_net::file_policy::work_folder();
+         let inside = ModuleSpecifier::parse(
+             url::Url::from_file_path(root.join("lib.mjs"))
+@@ -602,6 +626,32 @@ mod tests {
+             1,
+             "outside the work folder stays refused"
+         );
++        for kind in [
++            deno_core::RequestedModuleType::Json,
++            deno_core::RequestedModuleType::Text,
++            deno_core::RequestedModuleType::Bytes,
++        ] {
++            let _ = file.load(&inside, None, typed(kind.clone()));
++        }
++        assert_eq!(
++            file.loaded_specifiers.borrow().len(),
++            1,
++            "a file: target loads as JavaScript only"
++        );
++    }
++
++    // `import()` without a script URL resolves against the
++    // document instead of failing on the referrer itself.
++    #[test]
++    fn module_resolve_treats_undefined_referrer_as_the_document() {
++        use deno_core::ResolutionKind;
++        let loader = ObscuraModuleLoader::new("http://example.test/dir/page");
++        for referrer in ["", "undefined", "about:blank"] {
++            let resolved = loader
++                .resolve("./sibling.mjs", referrer, ResolutionKind::DynamicImport)
++                .expect("the document is the fallback base");
++            assert_eq!(resolved.as_str(), "http://example.test/dir/sibling.mjs");
++        }
+     }
+ 
+     #[test]
+diff --git a/crates/obscura-js/src/ops.rs b/crates/obscura-js/src/ops.rs
+index 84786dd518..f1da038a8e 100644
+--- a/crates/obscura-js/src/ops.rs
++++ b/crates/obscura-js/src/ops.rs
+@@ -2566,13 +2566,20 @@ fn op_execute_classic_script<'s, 'i>(
+     scope: &mut v8::PinScope<'s, 'i>,
+     realm: v8::Local<'s, v8::Object>,
+     source: v8::Local<'s, v8::String>,
++    #[string] script_url: String,
+ ) -> Result<(), deno_error::JsErrorBox> {
+     // Bound ops live in main; use the private caller's creation realm for frames.
+     let context = realm.get_creation_context(scope)
+         .ok_or_else(|| deno_error::JsErrorBox::type_error("Invalid script realm"))?;
+     let scope = &mut v8::ContextScope::new(scope, context);
+-    // shortcut: preserve document-based imports until per-script bases are tracked.
+-    let name = v8::String::empty(scope);
++    // The script's own URL is the referrer `import()` inside it resolves
++    // against: a classic script of a child frame imports
++    // relative to that frame, not to the top page. Empty stays empty.
++    let name = if script_url.is_empty() {
++        v8::String::empty(scope)
++    } else {
++        v8::String::new(scope, &script_url).unwrap_or_else(|| v8::String::empty(scope))
++    };
+     let origin = v8::ScriptOrigin::new(scope, name.into(), 0, 0, false, 0, None,
+         false, false, false, None);
+     if let Some(script) = v8::Script::compile(scope, source, Some(&origin)) {
+@@ -4795,12 +4802,16 @@ fn intercept_fulfill_response(
+     })
+ }
+ 
+-/// Serve a `file:` URL for `fetch()`/XHR/frames (wefton patch 06). The
+-/// gate already checked the document policy; the read below is confined
+-/// (resolved, no link out), and every failure is sanitized: no paths, no
+-/// content. `redirected` marks a redirect hop served as a file.
++/// Serve a `file:` URL for display loads only — classic scripts,
++/// style sheets and frame documents of a `file:` document in the work
++/// folder (wefton patch 06 served `fetch()`/XHR too, which
++/// let a web frame inside a local page read the work folder). The gate
++/// already checked the document policy; the read below is confined
++/// (opened once, no link out), and every failure is sanitized: no
++/// paths, no content. `redirected` marks a redirect hop served as a
++/// file. Never called for `fetch()`/XHR: those refuse `file:` outright.
+ #[allow(clippy::too_many_arguments)]
+-async fn serve_file_fetch_response(
++async fn serve_file_subresource_response(
+     state: &Rc<RefCell<OpState>>,
+     http_client: &Option<Arc<ObscuraHttpClient>>,
+     network_guard: &mut FetchNetworkGuard,
+@@ -5027,7 +5038,13 @@ async fn fetch_url_inner(
+     // cannot check, so it never reaches the transport.
+     let gate_error = match url::Url::parse(&url) {
+         Ok(parsed_url) => {
+-            validate_fetch_url_for_document(&parsed_url, allow_private_network, &document_url).err()
++            validate_fetch_url_for_document(
++                &parsed_url,
++                allow_private_network,
++                &document_url,
++                resource_type,
++            )
++            .err()
+         }
+         Err(err) => Some(format!("Unparsable URL blocked: {}", err)),
+     };
+@@ -5175,9 +5192,12 @@ async fn fetch_url_inner(
+                 .to_string());
+             }
+         };
+-        if let Err(reason) =
+-            validate_fetch_url_for_document(&parsed, allow_private_network, &document_url)
+-        {
++        if let Err(reason) = validate_fetch_url_for_document(
++            &parsed,
++            allow_private_network,
++            &document_url,
++            resource_type,
++        ) {
+             return Ok(serde_json::json!({
+                 "status": 0,
+                 "body": "",
+@@ -5194,11 +5214,24 @@ async fn fetch_url_inner(
+     let method = override_method.unwrap_or(method);
+     let body = override_body.unwrap_or(body);
+ 
+-    // A file: URL the gate let through (a file: document in the work
+-    // folder): serve it confined, whatever the method. Anything else
+-    // continues to the HTTP transport below, which never sees file:.
++    // A file: URL the gate let through (a display load of a file:
++    // document in the work folder): serve it confined, whatever the
++    // method. Anything else continues to the HTTP transport below,
++    // which never sees file:. A fetch()/XHR file: URL never reaches
++    // here — the gate refused it — and fails closed if it ever does.
+     if url::Url::parse(&url).is_ok_and(|parsed| parsed.scheme() == "file") {
+-        return serve_file_fetch_response(
++        if !internal_load {
++            return Ok(serde_json::json!({
++                "status": 0,
++                "body": "",
++                "url": url,
++                "headers": {},
++                "blocked": true,
++                "error": obscura_net::file_policy::FILE_LOAD_REFUSED,
++            })
++            .to_string());
++        }
++        return serve_file_subresource_response(
+             &state,
+             &http_client,
+             &mut network_guard,
+@@ -5410,9 +5443,22 @@ async fn fetch_url_inner(
+     let cookie_initiator = url::Url::parse(&page_origin).ok();
+     let response = loop {
+         if url::Url::parse(&current_url).is_ok_and(|parsed| parsed.scheme() == "file") {
+-            // A redirect the re-validation above let through (a file:
+-            // document to a work-folder file): serve it as a file.
+-            return serve_file_fetch_response(
++            // A redirect the re-validation below let through (a display
++            // load of a file: document to a work-folder file): serve it
++            // as a file. A fetch()/XHR redirect to file: never reaches
++            // here and fails closed if it ever does.
++            if !internal_load {
++                return Ok(serde_json::json!({
++                    "status": 0,
++                    "body": "",
++                    "url": current_url,
++                    "headers": {},
++                    "blocked": true,
++                    "error": obscura_net::file_policy::FILE_LOAD_REFUSED,
++                })
++                .to_string());
++            }
++            return serve_file_subresource_response(
+                 &state,
+                 &http_client,
+                 &mut network_guard,
+@@ -5549,9 +5595,12 @@ async fn fetch_url_inner(
+         };
+ 
+         // Re-validate every redirect target against the SSRF policy.
+-        if let Err(reason) =
+-            validate_fetch_url_for_document(&next_url, allow_private_network, &document_url)
+-        {
++        if let Err(reason) = validate_fetch_url_for_document(
++            &next_url,
++            allow_private_network,
++            &document_url,
++            resource_type,
++        ) {
+             return Ok(serde_json::json!({
+                 "status": 0,
+                 "body": "",
+@@ -5984,6 +6033,7 @@ mod tests {
+         parse_cors_header_list, preflight_allows_header, preflight_allows_method,
+         sanitize_redirect_headers, validate_fetch_url, validate_fetch_url_for_document,
+     };
++    use obscura_net::ResourceType;
+     use crate::runtime::ObscuraJsRuntime;
+     use obscura_dom::parse_html;
+ 
+@@ -6949,9 +6999,11 @@ mod tests {
+         );
+     }
+ 
+-    // Wefton patch 06: fetch()/XHR serve file: only to a file: document in
+-    // the work folder, and only below the work folder. Anything else is
+-    // refused without naming a path.
++    // Fetch()/XHR refuse file: for every document, even a
++    // local page; display loads (scripts, style sheets, frame documents)
++    // serve file: only to a file: document in the work folder, and only
++    // below the work folder. Anything else is refused without naming a
++    // path. A local page has no web frame.
+     #[test]
+     fn fetch_url_validation_checks_file_targets_against_the_document() {
+         let root = obscura_net::file_policy::work_folder();
+@@ -6959,8 +7011,16 @@ mod tests {
+         let document = url::Url::from_file_path(root.join("page.html"))
+             .unwrap()
+             .to_string();
+-        assert!(validate_fetch_url_for_document(&target, true, &document).is_ok());
+-        let error = validate_fetch_url_for_document(&target, true, "http://example.test/page")
++        assert!(validate_fetch_url_for_document(&target, true, &document, ResourceType::Script).is_ok());
++        assert!(validate_fetch_url_for_document(&target, true, &document, ResourceType::Stylesheet).is_ok());
++        assert!(validate_fetch_url_for_document(&target, true, &document, ResourceType::Document).is_ok());
++        let error = validate_fetch_url_for_document(&target, true, &document, ResourceType::Fetch)
++            .expect_err("even a local page never fetches a file into a script");
++        assert!(!error.contains("data.json"), "{error}");
++        let error = validate_fetch_url_for_document(&target, true, &document, ResourceType::Xhr)
++            .expect_err("even a local page never reads a file through XHR");
++        assert!(!error.contains("data.json"), "{error}");
++        let error = validate_fetch_url_for_document(&target, true, "http://example.test/page", ResourceType::Fetch)
+             .expect_err("an http document never fetches a file");
+         assert!(!error.contains("data.json"), "{error}");
+         let mut outside = url::Url::from_file_path(root.join("placeholder")).unwrap();
+@@ -6971,7 +7031,18 @@ mod tests {
+             .pop()
+             .push(&format!("file-policy-outside-{}", std::process::id()))
+             .push("data.json");
+-        assert!(validate_fetch_url_for_document(&outside, true, &document).is_err());
++        assert!(validate_fetch_url_for_document(&outside, true, &document, ResourceType::Script).is_err());
++        let web = url::Url::parse("http://127.0.0.1:8765/frame.html").unwrap();
++        let error = validate_fetch_url_for_document(&web, true, &document, ResourceType::Document)
++            .expect_err("a local page has no web frame");
++        assert!(
++            error.contains("wefton browser open"),
++            "the refusal says what to do: {error}"
++        );
++        assert!(
++            validate_fetch_url_for_document(&web, true, &document, ResourceType::Script).is_ok(),
++            "a local page still loads web scripts for display"
++        );
+     }
+ 
+     #[tokio::test(flavor = "current_thread")]
+@@ -7496,24 +7567,43 @@ mod tests {
+     }
+ }
+ 
+-/// `validate_fetch_url` with the document a `file:` target is checked
+-/// against (wefton patch 06): http(s) keeps the SSRF policy below, while
+-/// `file:` answers to the one document policy — a `file:` document in the
+-/// work folder may fetch below the work folder, anything else is refused
+-/// without naming a path. The file: branch of `fetch_url_inner` serves
+-/// what passes; the HTTP transport never sees a file: URL.
++/// `validate_fetch_url` with the document the target is checked
++/// against (wefton patch 06): nobody reads a
++/// `file:` address into a script — `fetch()`/XHR refuse `file:` for
++/// every document, even a local page — while display loads (classic
++/// scripts, style sheets, frame documents) answer to the one document
++/// policy. A local page has no web frame: a `Document` load of `http(s)`
++/// from a `file:` document in the work folder is refused with the one
++/// sentence that says what to do. Anything else keeps the SSRF policy
++/// below. The file: branch of `fetch_url_inner` serves what passes;
++/// the HTTP transport never sees a file: URL.
+ fn validate_fetch_url_for_document(
+     url: &url::Url,
+     allow_private_network: bool,
+     document_url: &str,
++    resource_type: ResourceType,
+ ) -> Result<(), String> {
++    use obscura_net::file_policy;
+     if url.scheme() == "file" {
+-        return if obscura_net::file_policy::document_may_load(document_url, url.as_str()) {
++        let display_load = matches!(
++            resource_type,
++            ResourceType::Script | ResourceType::Stylesheet | ResourceType::Document
++        );
++        if !display_load {
++            return Err(file_policy::FILE_LOAD_REFUSED.to_string());
++        }
++        return if file_policy::document_may_load(document_url, url.as_str()) {
+             Ok(())
+         } else {
+-            Err(obscura_net::file_policy::FILE_LOAD_REFUSED.to_string())
++            Err(file_policy::FILE_LOAD_REFUSED.to_string())
+         };
+     }
++    if matches!(resource_type, ResourceType::Document)
++        && matches!(url.scheme(), "http" | "https")
++        && file_policy::document_is_local_file(document_url)
++    {
++        return Err(file_policy::web_frame_in_file_refused(url.as_str()));
++    }
+     validate_fetch_url(url, allow_private_network)
+ }
+ 
+@@ -7523,7 +7613,8 @@ fn validate_fetch_url(url: &url::Url, allow_private_network: bool) -> Result<(),
+     // Target.createTarget (which gate it behind --allow-file-access). The
+     // transports cannot fetch file:// anyway, so a page never reaches the
+     // filesystem through fetch()/XHR. (The document-aware wrapper above
+-    // lets a file: document fetch below the work folder instead.)
++    // lets a file: document load display subresources below the work
++    // folder instead; fetch()/XHR refuse file: outright.)
+     if scheme != "http" && scheme != "https" {
+         return Err(format!(
+             "Forbidden URL scheme '{}' - only http and https are allowed",
+diff --git a/crates/obscura-js/src/runtime.rs b/crates/obscura-js/src/runtime.rs
+index 0bd79c1bb7..8510284a16 100644
+--- a/crates/obscura-js/src/runtime.rs
++++ b/crates/obscura-js/src/runtime.rs
+@@ -719,7 +719,7 @@ impl ObscuraJsRuntime {
+         }
+         for (context, notices) in deliveries {
+             let script = format!("globalThis.__obscura_poll_indexeddb({});", serde_json::json!(notices));
+-            if let Err(error) = self.eval_in_realm(&context, &script, true) {
++            if let Err(error) = self.eval_in_realm(&context, &script, true, "") {
+                 tracing::warn!("IndexedDB notification failed: {error}");
+             }
+         }
+@@ -1076,6 +1076,7 @@ impl ObscuraJsRuntime {
+         realm: &deno_core::v8::Global<deno_core::v8::Context>,
+         source: &str,
+         stringify_result: bool,
++        name: &str,
+     ) -> Result<String, String> {
+         use deno_core::v8;
+ 
+@@ -1087,7 +1088,28 @@ impl ObscuraJsRuntime {
+         v8::tc_scope!(let tc_scope, scope);
+ 
+         let code = v8::String::new(tc_scope, source).ok_or("source too large")?;
+-        let script = match v8::Script::compile(tc_scope, code, None) {
++        // The script's own URL is the referrer `import()` inside it
++        // resolves against; empty stays anonymous.
++        let origin = if name.is_empty() {
++            None
++        } else {
++            v8::String::new(tc_scope, name).map(|resource| {
++                v8::ScriptOrigin::new(
++                    tc_scope,
++                    resource.into(),
++                    0,
++                    0,
++                    false,
++                    0,
++                    None,
++                    false,
++                    false,
++                    false,
++                    None,
++                )
++            })
++        };
++        let script = match v8::Script::compile(tc_scope, code, origin.as_ref()) {
+             Some(script) => script,
+             None => return Err(exception_text(tc_scope)),
+         };
+@@ -1837,7 +1859,7 @@ impl ObscuraJsRuntime {
+         let script = "globalThis.__obscura_update_media_preferences();";
+         let _ = self.execute_runtime_script("<media-preferences>", script.into());
+         for (context, _) in realms {
+-            let _ = self.eval_in_realm(&context, script, true);
++            let _ = self.eval_in_realm(&context, script, true, "");
+         }
+     }
+ 
+@@ -4627,7 +4649,7 @@ impl ObscuraJsRuntime {
+             realms.context(frame).ok_or("Mouse event target frame is unavailable")?
+         };
+         self.begin_javascript_task();
+-        self.eval_in_realm(&context, script, false).map(|_| ())
++        self.eval_in_realm(&context, script, false, "").map(|_| ())
+     }
+ 
+     #[doc(hidden)]
+diff --git a/crates/obscura-net/src/file_policy.rs b/crates/obscura-net/src/file_policy.rs
+index 37e0371cf6..6aa6e3d1a4 100644
+--- a/crates/obscura-net/src/file_policy.rs
++++ b/crates/obscura-net/src/file_policy.rs
+@@ -13,8 +13,10 @@
+ //! not a page loading something: it is allowed for targets below the work
+ //! folder through [`client_may_open`], whatever the current page is.
+ //!
+-//! [`read_confined_file`] is the second wall: the target is resolved
+-//! (links followed) and read only below the work folder, whoever asks.
++//! [`read_confined_file`] is the second wall: the target is opened once,
++//! by descriptor, below the work folder (`O_NOFOLLOW`, no
++//! links out, the open descriptor is verified and read — the path is
++//! never used twice), whoever asks.
+ //!
+ //! Every error from this module is sanitized: no paths, no content. The
+ //! texts reach pages (import and fetch rejections), and a path is already
+@@ -31,6 +33,29 @@ pub const FILE_LOAD_REFUSED: &str = "file load refused";
+ pub const FILE_READ_FAILED: &str = "file read failed";
+ pub const FILE_TOO_LARGE: &str = "file read failed: too large";
+ 
++/// A web frame inside a local page is refused with this one sentence
++/// The page already names the address, so repeating it
++/// leaks nothing.
++pub fn web_frame_in_file_refused(url: &str) -> String {
++    format!("open the address itself with `wefton browser open {url}`")
++}
++
++/// Whether `document_url` is a local page: a `file:` document in the
++/// work folder. Only such documents load work-folder files
++/// for display, and none of them ever contains a web frame.
++pub fn document_is_local_file(document_url: &str) -> bool {
++    let Ok(document) = url::Url::parse(document_url.trim()) else {
++        return false;
++    };
++    if !document.scheme().eq_ignore_ascii_case("file") || !is_local_file_url(&document) {
++        return false;
++    }
++    let Ok(path) = document.to_file_path() else {
++        return false;
++    };
++    path_within(&work_folder(), &path)
++}
++
+ /// The folder whose files the browser may open.
+ pub fn work_folder() -> PathBuf {
+     if let Some(dir) = std::env::var_os(WORK_FOLDER_ENV).filter(|value| !value.is_empty()) {
+@@ -125,9 +150,57 @@ pub fn client_may_open(resource_url: &str) -> bool {
+     path_within(&work_folder(), &path)
+ }
+ 
+-/// Second wall: resolve `url` (links followed) and read it only below the
+-/// work folder. The size is checked and the bytes are read through the
+-/// same open handle; every failure is sanitized.
++/// `O_NOFOLLOW` from `<fcntl.h>`, without a libc dependency: the one
++/// flag that makes the single open refuse a trailing link.
++/// Linux-only; other targets open without it and verify below instead.
++#[cfg(target_os = "linux")]
++const O_NOFOLLOW: i32 = 0o400000;
++
++/// Open `path` once, below `root`, and return the open descriptor after
++/// verifying — through the descriptor itself, never the path again —
++/// that the opened file really lies below the work folder.
++/// A path outside is [`FILE_LOAD_REFUSED`]; a trailing link refused by
++/// the open, a parent link caught by the descriptor check, or any I/O
++/// failure is [`FILE_READ_FAILED`]. Sanitized: no paths.
++fn open_confined(path: &Path, root: &Path) -> Result<std::fs::File, &'static str> {
++    if !path_within(root, path) {
++        return Err(FILE_LOAD_REFUSED);
++    }
++    #[cfg(target_os = "linux")]
++    let file = {
++        use std::os::unix::fs::OpenOptionsExt as _;
++        std::fs::OpenOptions::new()
++            .read(true)
++            .custom_flags(O_NOFOLLOW)
++            .open(path)
++            .map_err(|_| FILE_READ_FAILED)?
++    };
++    #[cfg(not(target_os = "linux"))]
++    let file = std::fs::File::open(path).map_err(|_| FILE_READ_FAILED)?;
++    #[cfg(target_os = "linux")]
++    {
++        use std::os::unix::io::AsRawFd as _;
++        let real = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
++            .map_err(|_| FILE_READ_FAILED)?;
++        let real_root = root.canonicalize().map_err(|_| FILE_READ_FAILED)?;
++        if !real.starts_with(&real_root) {
++            return Err(FILE_LOAD_REFUSED);
++        }
++    }
++    #[cfg(not(target_os = "linux"))]
++    {
++        let real_root = root.canonicalize().map_err(|_| FILE_READ_FAILED)?;
++        let real = path.canonicalize().map_err(|_| FILE_READ_FAILED)?;
++        if !real.starts_with(&real_root) {
++            return Err(FILE_LOAD_REFUSED);
++        }
++    }
++    Ok(file)
++}
++
++/// Second wall: open `url` once below the work folder (no links out)
++/// and read it through that same descriptor. The size is checked on the
++/// descriptor before and after the read; every failure is sanitized.
+ pub async fn read_confined_file(
+     url: &url::Url,
+     max_response_bytes: usize,
+@@ -135,13 +208,10 @@ pub async fn read_confined_file(
+     use crate::ObscuraNetError;
+     let failed = || ObscuraNetError::Network(FILE_READ_FAILED.to_string());
+     let path = url.to_file_path().map_err(|_| failed())?;
+-    let root = work_folder().canonicalize().map_err(|_| failed())?;
+-    let resolved = path.canonicalize().map_err(|_| failed())?;
+-    if !resolved.starts_with(&root) {
+-        return Err(ObscuraNetError::Network(FILE_LOAD_REFUSED.to_string()));
+-    }
+-    let file = tokio::fs::File::open(&resolved).await.map_err(|_| failed())?;
+-    let metadata = file.metadata().await.map_err(|_| failed())?;
++    let root = work_folder();
++    let file =
++        open_confined(&path, &root).map_err(|text| ObscuraNetError::Network(text.to_string()))?;
++    let metadata = file.metadata().map_err(|_| failed())?;
+     if !metadata.is_file() || metadata.len() > max_response_bytes as u64 {
+         return Err(ObscuraNetError::Network(
+             if metadata.is_file() {
+@@ -153,7 +223,7 @@ pub async fn read_confined_file(
+         ));
+     }
+     use tokio::io::AsyncReadExt as _;
+-    let mut file = file;
++    let mut file = tokio::fs::File::from_std(file);
+     let mut body = Vec::new();
+     file.read_to_end(&mut body).await.map_err(|_| failed())?;
+     if body.len() > max_response_bytes {
+@@ -162,16 +232,12 @@ pub async fn read_confined_file(
+     Ok(body)
+ }
+ 
+-/// Second wall for raw paths (CDP file input): the same resolve-and-read,
+-/// synchronously. Sanitized: `false` carries no path and no reason.
++/// Second wall for raw paths (CDP file input): the same open-once-and-
++/// read, synchronously. Sanitized: `None` carries no path and no reason.
+ pub fn confined_file_bytes(path: &Path) -> Option<Vec<u8>> {
+     use std::io::Read as _;
+-    let root = work_folder().canonicalize().ok()?;
+-    let resolved = path.canonicalize().ok()?;
+-    if !resolved.starts_with(&root) {
+-        return None;
+-    }
+-    let mut file = std::fs::File::open(&resolved).ok()?;
++    let root = work_folder();
++    let mut file = open_confined(path, &root).ok()?;
+     let metadata = file.metadata().ok()?;
+     if !metadata.is_file() || metadata.len() > 64 * 1024 * 1024 {
+         return None;

@@ -1,0 +1,51 @@
+[
+  {
+    "method": "turn/started",
+    "params": {
+      "threadId": "runtime-thread",
+      "turn": {
+        "id": "runtime-turn",
+        "items": [],
+        "status": "inProgress",
+        "error": null
+      }
+    }
+  },
+  {
+    "method": "error",
+    "params": {
+      "threadId": "runtime-thread",
+      "turnId": "runtime-turn",
+      "willRetry": true,
+      "error": {
+        "message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+        "codexErrorInfo": {
+          "httpConnectionFailed": {
+            "httpStatusCode": 401
+          }
+        },
+        "additionalDetails": null
+      }
+    }
+  },
+  {
+    "method": "turn/completed",
+    "params": {
+      "threadId": "runtime-thread",
+      "turn": {
+        "id": "runtime-turn",
+        "items": [],
+        "status": "failed",
+        "error": {
+          "message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+          "codexErrorInfo": {
+            "httpConnectionFailed": {
+              "httpStatusCode": 401
+            }
+          },
+          "additionalDetails": null
+        }
+      }
+    }
+  }
+]

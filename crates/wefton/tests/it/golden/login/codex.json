@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlogin codex [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Codex (Windows: approve the sign-in) / 登入 Codex（Windows：核准登入）\nPurpose / 用途: Sign in to Codex (Windows: approve the sign-in) / 登入 Codex（Windows：核准登入）\nOptions / 選項:\n  --timeout <seconds>: timeout seconds / 逾時秒數\n  --confirmed: already confirmed / 已確認\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton login codex\nNext: Show who is signed in / 下一步：查看登入狀態\n  wefton login status\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: codex is not installed yet: run `wefton setup fetch --runtime openai.codex` first / 尚未安裝 codex；請先執行 `wefton setup fetch --runtime openai.codex` (reason=login_not_admitted)\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndispatch plan [--tier <T0|T1|T2|T3>] [--project <id>] [--actor <actor>] [--goal <text>] [--task <task-id>] [--file <path>] [--est-lines <n>] [--part <spec>] [--inflight-file <path>] [--no-cross-vendor] [--json] [--data-dir <path>]\ndispatch launch [--project <id>] [--actor <actor>] [--plan <plan-id>] [--role <worker|reviewer>] [--name <name>] [--effort <effort>] [--json] [--data-dir <path>]\ndispatch show [--plan <plan-id>] [--json] [--data-dir <path>]\ndispatch record [--project <id>] [--actor <actor>] [--goal-id <id>] [--task-id <id>] [--attempt-id <id>] [--kind <worker|review>] [--plan-id <plan-id>] [--runtime <runtime>] [--model <model>] [--effort <effort>] [--tier <tier>] [--wall-seconds <n>] [--verdict <verdict>] [--quota-pct <pct>] [--cost-usd <usd>] [--json] [--data-dir <path>]\ndispatch telemetry [--project <id>] [--actor <actor>] [--idle-minutes <minutes>] [--throughput-minimum <n>] [--throughput-window-minutes <minutes>] [--json] [--data-dir <path>]\ndispatch check [--project <id>] [--actor <actor>] [--tier <tier>] [--elapsed-minutes <minutes>] [--json] [--data-dir <path>]\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton dispatch [plan | launch | show | record | telemetry | check] [options] / 用法：wefton dispatch [plan | launch | show | record | telemetry | check] [選項]\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton dispatch [plan | launch | show | record | telemetry | check] [options] / 用法：wefton dispatch [plan | launch | show | record | telemetry | check] [選項]\n",
+    "stdout": ""
+  }
+}

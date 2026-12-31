@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nskill add <folder> --project <id> [--for <role>] [--actor <actor>] [--data-dir <path>] [--json] / approve a skill's folder (SKILL.md and its files) as it is now, for the project's agents or one role / 以目前內容核准技能資料夾（SKILL.md 與其檔案），供專案的代理或單一角色使用\nPurpose / 用途: approve a skill's folder (SKILL.md and its files) as it is now, for the project's agents or one role / 以目前內容核准技能資料夾（SKILL.md 與其檔案），供專案的代理或單一角色使用\nOptions / 選項:\n  <folder> (positional / 位置參數)\n  --project <id> (required / 必要): project id / 專案編號\n  --for <role>: role, duration or event filter / 角色、時長或事件篩選\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton skill add ./skills/pdf-tables --project demo --actor human:you\nNext: See what agents may get / 下一步：查看代理可取得的技能\n  wefton skill list --project demo\nMore / 更多:\n  The folder holds SKILL.md with a name (the folder's name) and a description. What is approved is its content now: after a change agents do not get it until you add it again. / 資料夾內有 SKILL.md，含 name（與資料夾同名）與 description。核准的是目前內容：變更後，重新加入前代理不會取得。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option --golden-unknown-option; accepted flags: --project, --for, --actor, --data-dir, --json / 未知的選項 --golden-unknown-option；可接受的旗標：--project, --for, --actor, --data-dir, --json\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: name one folder / 請指定一個資料夾\n",
+    "stdout": ""
+  }
+}

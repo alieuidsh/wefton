@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nagent list [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list project seats and why a seat cannot start / 列出專案席位及無法啟動的原因\nPurpose / 用途: list project seats and why a seat cannot start / 列出專案席位及無法啟動的原因\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton agent list --project demo --json\nNext: Resume a paused seat / 下一步：恢復暫停的席位\n  wefton agent resume --project demo --actor human:you worker-1\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing input: project (--project); run `wefton project open` in your project folder first\n",
+    "stdout": ""
+  }
+}

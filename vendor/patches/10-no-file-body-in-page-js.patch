@@ -1,0 +1,1820 @@
+diff --git a/crates/obscura-browser/src/page.rs b/crates/obscura-browser/src/page.rs
+index 305e25436d..1006448db1 100644
+--- a/crates/obscura-browser/src/page.rs
++++ b/crates/obscura-browser/src/page.rs
+@@ -127,22 +127,37 @@ fn url_is_file_scheme(raw: &str) -> bool {
+         .unwrap_or_else(|_| raw.trim_start().to_ascii_lowercase().starts_with("file:"))
+ }
+ 
+-/// Sub-resource fetch policy. http(s) is always fine; data: is allowed
+-/// because the bytes are inline in the URI (no network fetch, no SSRF);
+-/// file: answers to the one document policy (wefton patch 06): only a
+-/// file: document in the work folder loads a file: target below the work
+-/// folder. Everything else (javascript:, chrome:, blob:, etc) is blocked.
+-/// Real Chrome allows data: subresources by default; Instagram and most
+-/// Meta properties depend on this for their inline bootstrap scripts.
+-fn subresource_allowed(page_url: Option<&Url>, resource: &str) -> bool {
++/// Sub-resource fetch policy for the TOP document's own loads. http(s)
++/// is always fine; data: is allowed because the bytes are inline in the
++/// URI (no network fetch, no SSRF); file: answers to the one rule
++/// The loading document
++/// is the top document itself, no redirect, and whoever names the
++/// address — the page's own text (the top document itself) or the
++/// style sheet that `@import`s it — is itself local. Everything else
++/// (javascript:, chrome:, blob:, etc) is blocked. Real Chrome allows
++/// data: subresources by default; Instagram and most Meta properties
++/// depend on this for their inline bootstrap scripts.
++fn subresource_allowed(
++    top_url: Option<&Url>,
++    importer_url: &str,
++    resource: &str,
++    kind: obscura_net::file_policy::FileLoadKind,
++) -> bool {
+     let Ok(target) = Url::parse(resource) else {
+         return false;
+     };
+     let scheme = target.scheme().to_ascii_lowercase();
+     match scheme.as_str() {
+         "http" | "https" | "data" => true,
+-        "file" => page_url.is_some_and(|document| {
+-            obscura_net::file_policy::document_may_load(document.as_str(), resource)
++        "file" => top_url.is_some_and(|top| {
++            obscura_net::file_policy::top_page_static_file_load_allowed(
++                top.as_str(),
++                top.as_str(),
++                importer_url,
++                resource,
++                false,
++                kind,
++            )
+         }),
+         _ => false,
+     }
+@@ -471,7 +486,18 @@ fn materialize_stylesheet_graph(
+             }
+         }
+     }
+-    output.push_str(&rebase_css_urls(&sheet.rules, &sheet.response_url));
++    // A sheet that is not a local file loses its
++    // `url(file:...)` references before its rules join the page — a
++    // `url()` for a font or an image names one, and whoever names it
++    // must be the local page or a local file. Each sheet is judged by
++    // its own response URL, so an `http(s)` sheet a local sheet
++    // `@import`s loses them too. A local sheet passes through
++    // byte-identical.
++    let rules = obscura_net::file_policy::stylesheet_without_remote_file_urls(
++        &sheet.rules,
++        sheet.response_url.as_str(),
++    );
++    output.push_str(&rebase_css_urls(&rules, &sheet.response_url));
+     active.remove(actual_key);
+     Some(output)
+ }
+@@ -1287,6 +1313,27 @@ impl Page {
+                 Some(js) => realm.external_script_urls(js),
+                 None => Vec::new(),
+             };
++            // A frame loads no `file:` address at all — the
++            // one rule with the frame as the loading document refuses
++            // every one, so drop them before fetching. A dropped script
++            // looks exactly like a failed fetch to the frame: it never
++            // runs. Anything that is not a file load passes through.
++            // (the importer is the frame's own text — refused
++            // twice over, by the loading document and the importer.)
++            let top = self.url_string();
++            let urls: Vec<String> = urls
++                .into_iter()
++                .filter(|url| {
++                    obscura_net::file_policy::top_page_static_file_load_allowed(
++                        &top,
++                        &frame.url,
++                        &frame.url,
++                        url,
++                        false,
++                        obscura_net::file_policy::FileLoadKind::Script,
++                    )
++                })
++                .collect();
+ 
+             if let Some(js) = self.js.as_mut() {
+                 if let Err(error) = realm.set_viewport(
+@@ -1955,8 +2002,16 @@ impl Page {
+                 let target = rewrite.as_deref().map(Url::parse).transpose()
+                     .map_err(|error| ObscuraNetError::Network(error.to_string()))?
+                     .unwrap_or_else(|| url.clone());
+-                let policy_url = self.effective_policy_url();
+-                if !subresource_allowed(policy_url.as_ref(), target.as_str()) {
++                let top_url = self.url.clone();
++                // A rewritten top-level script address is
++                // still named by the page's own text.
++                let importer = top_url.as_ref().map(|top| top.as_str()).unwrap_or("");
++                if !subresource_allowed(
++                    top_url.as_ref(),
++                    importer,
++                    target.as_str(),
++                    obscura_net::file_policy::FileLoadKind::Script,
++                ) {
+                     return Err(ObscuraNetError::Network("Blocked script URL scheme".into()));
+                 }
+                 let method = method.unwrap_or_else(|| "GET".into());
+@@ -2189,7 +2244,7 @@ impl Page {
+         let Some(document_url) = self.url.clone() else {
+             return Vec::new();
+         };
+-        let policy_url = self.effective_policy_url();
++        let top_url = self.url.clone();
+         let document_base = self
+             .resolve_base_url()
+             .unwrap_or_else(|| document_url.clone());
+@@ -2201,7 +2256,15 @@ impl Page {
+                 continue;
+             };
+             let (key, resolved) = canonical_stylesheet_url(resolved);
+-            if !subresource_allowed(policy_url.as_ref(), resolved.as_str()) {
++            // A `<link rel=stylesheet href>` is named by
++            // the page's own text — the importer is the page itself.
++            let importer = top_url.as_ref().map(|top| top.as_str()).unwrap_or("");
++            if !subresource_allowed(
++                top_url.as_ref(),
++                importer,
++                resolved.as_str(),
++                obscura_net::file_policy::FileLoadKind::Stylesheet,
++            ) {
+                 tracing::warn!(
+                     "blocking cross-scheme <link rel=stylesheet href>: page={} href={}",
+                     self.url_string(),
+@@ -2225,8 +2288,15 @@ impl Page {
+                 continue;
+             };
+             let (key, resolved) = canonical_stylesheet_url(resolved);
+-            if !subresource_allowed(policy_url.as_ref(), resolved.as_str())
+-                || self.should_block_url(resolved.as_str())
++            // An inline `<style>` `@import` is named by
++            // the page's own text — the importer is the page itself.
++            let importer = top_url.as_ref().map(|top| top.as_str()).unwrap_or("");
++            if !subresource_allowed(
++                top_url.as_ref(),
++                importer,
++                resolved.as_str(),
++                obscura_net::file_policy::FileLoadKind::Stylesheet,
++            ) || self.should_block_url(resolved.as_str())
+             {
+                 tracing::info!("Blocked inline stylesheet import: {}", resolved);
+                 continue;
+@@ -2354,8 +2424,17 @@ impl Page {
+                         );
+                         continue;
+                     }
+-                    if !subresource_allowed(policy_url.as_ref(), import_url.as_str())
+-                        || self.should_block_url(import_url.as_str())
++                    // A fetched style sheet's `@import`
++                    // is named by that sheet — the importer is its own
++                    // response URL, so an `http(s)` sheet never pulls a
++                    // local file in (passing `None` here: the page's
++                    // own text is blamed for a CDN sheet's address).
++                    if !subresource_allowed(
++                        top_url.as_ref(),
++                        response_url.as_str(),
++                        import_url.as_str(),
++                        obscura_net::file_policy::FileLoadKind::Stylesheet,
++                    ) || self.should_block_url(import_url.as_str())
+                     {
+                         tracing::info!("Blocked stylesheet import: {}", import_url);
+                         continue;
+@@ -2686,8 +2765,16 @@ impl Page {
+                         .unwrap_or_else(|| src_url.clone())
+                 };
+ 
+-                let policy_url = self.effective_policy_url();
+-                if !subresource_allowed(policy_url.as_ref(), &full_url) {
++                let top_url = self.url.clone();
++                // A parser `<script src>` is named by the
++                // page's own text — the importer is the page itself.
++                let importer = top_url.as_ref().map(|top| top.as_str()).unwrap_or("");
++                if !subresource_allowed(
++                    top_url.as_ref(),
++                    importer,
++                    &full_url,
++                    obscura_net::file_policy::FileLoadKind::Script,
++                ) {
+                     // Block file://, data:, javascript:, and other
+                     // off-origin schemes from being injected as a
+                     // <script src>. Without this an http page can
+@@ -4439,7 +4526,7 @@ impl Page {
+         let Some(document_url) = self.url.clone() else {
+             return (Vec::new(), Vec::new());
+         };
+-        let policy_url = self.effective_policy_url();
++        let top_url = self.url.clone();
+         let base_url = self
+             .resolve_base_url()
+             .unwrap_or_else(|| document_url.clone());
+@@ -4501,7 +4588,20 @@ impl Page {
+         // Preserve the historical warmup bound. Anything beyond this batch
+         // is reported again by a later cache-only layout.
+         for (url, profile, is_font) in candidates.into_iter().take(MAX_STYLESHEET_RESOURCES) {
+-            if subresource_allowed(policy_url.as_ref(), &url) && !self.should_block_url(&url) {
++            let kind = if is_font {
++                obscura_net::file_policy::FileLoadKind::Font
++            } else {
++                obscura_net::file_policy::FileLoadKind::Image
++            };
++            // A warmup image or font is named in an
++            // attribute or inline style — the importer is the page
++            // itself. (`url()` inside a fetched sheet never reaches
++            // here with a `file:` address: a sheet that is not a local
++            // file loses those before it is installed.)
++            let importer = top_url.as_ref().map(|top| top.as_str()).unwrap_or("");
++            if subresource_allowed(top_url.as_ref(), importer, &url, kind)
++                && !self.should_block_url(&url)
++            {
+                 loadable.push((url, profile, is_font));
+             } else {
+                 rejected.push((url, profile, is_font));
+diff --git a/crates/obscura-js/js/bootstrap.js b/crates/obscura-js/js/bootstrap.js
+index ea6e9746ec..5e587af94a 100644
+--- a/crates/obscura-js/js/bootstrap.js
++++ b/crates/obscura-js/js/bootstrap.js
+@@ -412,6 +412,11 @@ function _decodeDataScriptUrl(url, encoding) {
+ globalThis.__markParserScripts = function(nids) {
+   for (const nid of nids || []) __obscuraCore.ops.op_script_mark_started(+nid, _realmFrameId);
+ };
++// One sentence for a script or style that is inserted while
++// a local page runs and names a `file:` address. It is refused outright:
++// nothing of the file's text goes anywhere. (The same sentence is the
++// module loader's refusal for a dynamic `file:` import.)
++const _dynFileBlockedSentence = 'a local file cannot be loaded by a script of a local page; put the tag into the page or open the page through a local web server';
+ async function __fetchDynClassicScript(task) {
+   let body;
+   if (task.url.startsWith('data:')) {
+@@ -716,7 +721,17 @@ async function _loadLinkedStylesheet(c) {
+   }
+   const fullUrl = _resolveResourceUrl(href);
+   let pageOrigin = "";
+-  try { pageOrigin = new URL(_domParse("document_url") || "about:blank").origin; } catch(e) {}
++  let documentUrl = "";
++  try { documentUrl = _domParse("document_url") || "about:blank"; pageOrigin = new URL(documentUrl).origin; } catch(e) {}
++  // A style sheet inserted while a local page runs never
++  // loads a `file:` address, not even the page's own sheets. Refused
++  // with its `error` event and one sentence for the caller; nothing of
++  // the file's text goes anywhere. Web pages keep the path below.
++  if (/^file:/i.test(documentUrl.trimStart()) && /^file:/i.test(fullUrl.trimStart())) {
++    c._dynStyleBlockedError = _dynFileBlockedSentence;
++    try { _fireResourceEvent(c, 'error'); } catch(e) {}
++    return;
++  }
+   try {
+     const loaded = await _fetchLinkedCss(fullUrl, pageOrigin);
+     __obscuraCore.ops.op_external_stylesheet_set(
+@@ -2416,6 +2431,16 @@ function __prepareInsertedScript(script) {
+       console.error('Dynamic script URL resolve failed (' + src + '):', e.message);
+       fullUrl = src;
+     }
++    // A script inserted while a local page runs never loads
++    // a `file:` address, not even the page's own files. Refused with
++    // its `error` event and one sentence for the caller; nothing of the
++    // file's text goes anywhere. (The fetch gate would refuse it anyway;
++    // this names the reason.) Web pages keep the path below untouched.
++    if (/^file:/i.test(docUrl.trimStart()) && /^file:/i.test(fullUrl.trimStart())) {
++      script._dynScriptBlockedError = _dynFileBlockedSentence;
++      try { _fireResourceEvent(script, 'error'); } catch(e) {}
++      return;
++    }
+     const pageOrigin = (function() { try { return new URL(baseUrl).origin; } catch(e) { return ""; } })();
+     const task = {
+       url: fullUrl,
+diff --git a/crates/obscura-js/src/module_loader.rs b/crates/obscura-js/src/module_loader.rs
+index 53950c7d06..5021186615 100644
+--- a/crates/obscura-js/src/module_loader.rs
++++ b/crates/obscura-js/src/module_loader.rs
+@@ -292,28 +292,72 @@ impl ModuleLoader for ObscuraModuleLoader {
+     ) -> ModuleLoadResponse {
+         let url = module_specifier.to_string();
+         // A page never reads a file through its module loader (wefton patch
+-        // 07): a `file:` module needs a `file:`
+-        // document in the work folder and a target below the work folder,
+-        // through the one document policy — and JavaScript only: JSON,
+-        // text, bytes or any other module type of a `file:` target is
+-        // refused for every document, even a local page, because it hands
+-        // the bytes to the script. A `data:` document is checked against
+-        // the document that made it; anything unparseable never loads. The
+-        // refusal names no path: the page reads this error.
++        // 07): a `file:` module loads only through
++        // the one rule — the top document a local page in the
++        // work folder, the address named by the page's own text or by a
++        // `file:` module's text, no redirect, and `.js`/`.mjs`/`.cjs` —
++        // and JavaScript only: JSON, text, bytes or any other module type
++        // of a `file:` target is refused for every document, even a local
++        // page, because it hands the bytes to the script. A dynamic
++        // `import()` of a local file counts as inserted while the page
++        // runs and is refused with the one sentence; only
++        // static imports load below. Type refusals name the file the page
++        // itself chose plus the fixed reason; the policy refusal names no
++        // path: the page reads this error.
+         let document = self
+             .policy_document_url
+             .borrow()
+             .clone()
+             .unwrap_or_else(|| self.base_url.clone());
++        // Who names this address: no referrer (or the synthetic root ".")
++        // is the page's own text — a `<script type=module src>` or an
++        // inline module's root edge, so the importer is the page
++        // itself; anything else is the importing module's text. The
++        // loader is page-scoped (frames run no modules), so the
++        // loading document is the top document itself. Always filled
++        // A caller that does not know it is refused.
++        let importer = maybe_referrer
++            .map(|referrer| referrer.specifier.to_string())
++            .filter(|specifier| !specifier.is_empty() && specifier != ".")
++            .unwrap_or_else(|| self.base_url.clone());
+         let file_target = module_specifier.scheme() == "file";
+-        let non_javascript = options.requested_module_type != deno_core::RequestedModuleType::None;
+-        if (file_target && non_javascript)
+-            || !obscura_net::file_policy::document_may_load(&document, &url)
+-        {
++        let non_javascript =
++            options.requested_module_type != deno_core::RequestedModuleType::None;
++        // The one rule judges the named address below — the
++        // top document a local page, the importer the page itself or a
++        // local module (an importer from http(s), data: or blob: is
++        // refused: a CDN module's text is not the page's own text), no
++        // redirect, and `.js`/`.mjs`/`.cjs`. Anything else keeps loading
++        // as before; non-`file:` targets pass through.
++        let refusal = if file_target && non_javascript {
++            Some(obscura_net::file_policy::refused_as(
++                &url,
++                "a module",
++                "only JavaScript modules load from files",
++            ))
++        } else if file_target && options.is_dynamic_import {
++            // A dynamic `import()` of a local file counts as
++            // inserted while the page runs, like an inserted `<script
++            // src>` — refused with the one sentence, even the page's own
++            // files. Static imports in the page's own module text keep
++            // loading below. (deno marks every edge under a dynamic root
++            // dynamic, so a dynamic graph pulls in no local file either.)
++            Some(obscura_net::file_policy::DYN_FILE_LOAD_REFUSED.to_string())
++        } else if !obscura_net::file_policy::top_page_static_file_load_allowed(
++            &self.base_url,
++            &self.base_url,
++            &importer,
++            &url,
++            false,
++            obscura_net::file_policy::FileLoadKind::Module,
++        ) {
++            Some(obscura_net::file_policy::FILE_LOAD_REFUSED.to_string())
++        } else {
++            None
++        };
++        if let Some(refusal) = refusal {
+             return ModuleLoadResponse::Async(Pin::from(Box::new(async move {
+-                Err::<ModuleSource, _>(io_err(
+-                    obscura_net::file_policy::FILE_LOAD_REFUSED.to_string(),
+-                ))
++                Err::<ModuleSource, _>(io_err(refusal))
+             })));
+         }
+         // Module-graph CORS and same-origin credentials are relative to the
+@@ -420,7 +464,8 @@ async fn fetch_module(
+     let requested = ModuleSpecifier::parse(&url)
+         .map_err(|e| io_err(format!("Invalid module URL {}: {}", url, e)))?;
+     // The page reads module failures: for a file: target they never carry
+-    // the path (wefton patch 07).
++    // the path (wefton patch 07) — except a type refusal,
++    // which names only the file the page itself chose plus fixed text.
+     let hide_url = requested.scheme() == "file";
+     let load_error = |message: String| {
+         io_err(if hide_url {
+@@ -429,6 +474,16 @@ async fn fetch_module(
+             message
+         })
+     };
++    // A fetch failure that is already a type-refusal sentence passes
++    // through unwrapped, even for a file: target.
++    let fetch_error = |error: obscura_net::ObscuraNetError| {
++        if let obscura_net::ObscuraNetError::Network(inner) = &error {
++            if obscura_net::file_policy::is_type_refusal(inner) {
++                return io_err(inner.clone());
++            }
++        }
++        load_error(format!("Failed to fetch module {url}: {error}"))
++    };
+     static NEXT_MODULE_REQUEST_ID: std::sync::atomic::AtomicU64 =
+         std::sync::atomic::AtomicU64::new(1);
+     let request_id = format!("module-{}", NEXT_MODULE_REQUEST_ID.fetch_add(
+@@ -491,7 +546,7 @@ async fn fetch_module(
+                     .await
+             }
+         }
+-        .map_err(|e| load_error(format!("Failed to fetch module {}: {}", url, e)))?;
++        .map_err(fetch_error)?;
+         #[cfg(not(feature = "stealth"))]
+         let response = {
+             let _ = &stealth;
+@@ -502,7 +557,7 @@ async fn fetch_module(
+                     callbacks.as_deref(),
+                 )
+                 .await
+-                .map_err(|e| load_error(format!("Failed to fetch module {}: {}", url, e)))?
++                .map_err(fetch_error)?
+         };
+         response
+     };
+@@ -571,20 +626,28 @@ mod tests {
+     use super::*;
+ 
+     // Wefton patch 07: a web document never
+-    // loads a file: module (the refusal leaves no trace in the loader);
+-    // a file: document in the work folder loads JavaScript below the work
+-    // folder, but no JSON/text/bytes module of a file: target. The
++    // loads a file: module (the refusal leaves no trace in the loader).
++    // A file: document in the work folder loads JavaScript below the
++    // work folder only through static imports in its own module text
++    // (a dynamic `import()` of a file: target counts as
++    // inserted while the page runs and is refused with the one
++    // sentence), and no JSON/text/bytes module of a file: target. The
+     // futures are never polled, so no fetch runs; the page-visible
+     // refusal text is covered by the engine integration tests.
+     #[test]
+     fn module_load_checks_file_targets_against_the_document() {
+-        let options = || ModuleLoadOptions {
++        let dynamic = || ModuleLoadOptions {
+             is_dynamic_import: true,
+             is_synchronous: false,
+             requested_module_type: deno_core::RequestedModuleType::None,
+         };
++        let statik = || ModuleLoadOptions {
++            is_dynamic_import: false,
++            is_synchronous: false,
++            requested_module_type: deno_core::RequestedModuleType::None,
++        };
+         let typed = |kind| ModuleLoadOptions {
+-            is_dynamic_import: true,
++            is_dynamic_import: false,
+             is_synchronous: false,
+             requested_module_type: kind,
+         };
+@@ -596,7 +659,7 @@ mod tests {
+         )
+         .unwrap();
+         let web = ObscuraModuleLoader::new("http://example.test/page");
+-        let _ = web.load(&inside, None, options());
++        let _ = web.load(&inside, None, dynamic());
+         assert!(
+             web.loaded_specifiers.borrow().is_empty(),
+             "a refused file: load leaves no trace"
+@@ -605,11 +668,16 @@ mod tests {
+             .unwrap()
+             .to_string();
+         let file = ObscuraModuleLoader::new(&document);
+-        let _ = file.load(&inside, None, options());
++        let _ = file.load(&inside, None, dynamic());
++        assert!(
++            file.loaded_specifiers.borrow().is_empty(),
++            "a dynamic import() of a local file is refused, even the page's own"
++        );
++        let _ = file.load(&inside, None, statik());
+         assert_eq!(
+             file.loaded_specifiers.borrow().as_slice(),
+             [inside.to_string()],
+-            "a work-folder document loads its work folder"
++            "a work-folder document static-imports its work folder"
+         );
+         let mut outside = url::Url::from_file_path(root.join("placeholder")).unwrap();
+         outside
+@@ -620,7 +688,7 @@ mod tests {
+             .push("file-policy-outside")
+             .push("lib.mjs");
+         let outside = ModuleSpecifier::parse(outside.as_str()).unwrap();
+-        let _ = file.load(&outside, None, options());
++        let _ = file.load(&outside, None, statik());
+         assert_eq!(
+             file.loaded_specifiers.borrow().len(),
+             1,
+@@ -638,6 +706,55 @@ mod tests {
+             1,
+             "a file: target loads as JavaScript only"
+         );
++        // A module ends in `.js`, `.mjs` or `.cjs`, even
++        // below the work folder; anything else leaves no trace either.
++        for name in ["data.env", "note.txt", "style.css", "lib"] {
++            let mistyped = ModuleSpecifier::parse(
++                url::Url::from_file_path(root.join(name)).unwrap().as_str(),
++            )
++            .unwrap();
++            let _ = file.load(&mistyped, None, statik());
++        }
++        assert_eq!(
++            file.loaded_specifiers.borrow().len(),
++            1,
++            "a mistyped file never loads as a module"
++        );
++        // A static import names a `file:` module only from
++        // the page's own text or from a module whose own address is
++        // `file:` — an importer from http(s), data: or blob: is refused.
++        let referrer = |specifier: &str| ModuleLoadReferrer {
++            specifier: ModuleSpecifier::parse(specifier).unwrap(),
++            line_number: 1,
++            column_number: 1,
++        };
++        let chain = ModuleSpecifier::parse(
++            url::Url::from_file_path(root.join("chain.mjs"))
++                .unwrap()
++                .as_str(),
++        )
++        .unwrap();
++        let from_file = referrer(inside.as_str());
++        let _ = file.load(&chain, Some(&from_file), statik());
++        assert_eq!(
++            file.loaded_specifiers.borrow().len(),
++            2,
++            "a file: module statically imports a file: module"
++        );
++        for importer in [
++            "http://example.test/mod.mjs",
++            "https://example.test/mod.mjs",
++            "data:text/javascript,exportconstx=1",
++            "blob:http://example.test/uuid",
++        ] {
++            let from_web = referrer(importer);
++            let _ = file.load(&chain, Some(&from_web), statik());
++        }
++        assert_eq!(
++            file.loaded_specifiers.borrow().len(),
++            2,
++            "an importer from http(s), data: or blob: loads no file"
++        );
+     }
+ 
+     // `import()` without a script URL resolves against the
+diff --git a/crates/obscura-js/src/ops.rs b/crates/obscura-js/src/ops.rs
+index c4ee3f10ff..7a32886453 100644
+--- a/crates/obscura-js/src/ops.rs
++++ b/crates/obscura-js/src/ops.rs
+@@ -2692,6 +2692,13 @@ fn op_external_stylesheet_set(
+         .dom
+         .as_ref()
+         .is_some_and(|dom| node_is_connected(dom, owner));
++    // A sheet that is not a local file loses its
++    // `url(file:...)` references before it is installed — a `url()`
++    // for a font or an image names one, and whoever names it must be
++    // the local page or a local file. (The static path strips each
++    // sheet at materialization; this covers sheets installed while
++    // the page runs. A local sheet passes through byte-identical.)
++    let css = obscura_net::file_policy::stylesheet_without_remote_file_urls(&css, &response_url);
+     let changed = state
+         .dom
+         .as_ref()
+@@ -4802,117 +4809,6 @@ fn intercept_fulfill_response(
+     })
+ }
+ 
+-/// Serve a `file:` URL for display loads only — classic scripts and
+-/// style sheets of a `file:` document in the work folder (
+-/// wefton patch 06 served `fetch()`/XHR too, which let a web frame
+-/// inside a local page read the work folder; the loader refuses
+-/// `file:` frame documents of a local page at the gate, so they never
+-/// reach here). The gate already checked the document policy; the read
+-/// below is confined (opened once, no link out), and every failure is
+-/// sanitized: no paths, no content. `redirected` marks a redirect hop
+-/// served as a file. Never called for `fetch()`/XHR: those refuse
+-/// `file:` outright.
+-#[allow(clippy::too_many_arguments)]
+-async fn serve_file_subresource_response(
+-    state: &Rc<RefCell<OpState>>,
+-    http_client: &Option<Arc<ObscuraHttpClient>>,
+-    network_guard: &mut FetchNetworkGuard,
+-    request_id: String,
+-    url: String,
+-    method: String,
+-    resource_type: ResourceType,
+-    resource_type_name: &str,
+-    callbacks: Option<Arc<CallbackRegistry>>,
+-    internal_load: bool,
+-    cancel: Option<Rc<CancelHandle>>,
+-    redirected: bool,
+-    redirected_from: Vec<url::Url>,
+-    was_intercepted: bool,
+-) -> Result<String, deno_error::JsErrorBox> {
+-    use obscura_net::file_policy;
+-    let blocked = |error: String| {
+-        serde_json::json!({
+-            "status": 0,
+-            "body": "",
+-            "url": url,
+-            "headers": {},
+-            "blocked": true,
+-            "error": error,
+-        })
+-        .to_string()
+-    };
+-    if !http_client
+-        .as_ref()
+-        .is_some_and(|client| client.allow_file_access())
+-    {
+-        return Ok(blocked(
+-            "file access is disabled for this browser context".to_string(),
+-        ));
+-    }
+-    let parsed =
+-        url::Url::parse(&url).map_err(|_| deno_error::JsErrorBox::generic("Unparsable URL blocked"))?;
+-    let bytes = match file_policy::read_confined_file(&parsed, fetch_max_body_bytes()).await {
+-        Ok(bytes) => bytes,
+-        Err(error) => return Ok(blocked(error.to_string())),
+-    };
+-    let content_type = parsed
+-        .to_file_path()
+-        .ok()
+-        .and_then(|path| file_policy::file_content_type(&path))
+-        .unwrap_or("application/octet-stream");
+-    let mut response_headers = HashMap::new();
+-    response_headers.insert("content-type".to_string(), content_type.to_string());
+-    if let Some(ref cbs) = callbacks {
+-        if cbs.has_response_callbacks().await {
+-            let response =
+-                fetch_response(&url, 200, response_headers.clone(), bytes.clone(), redirected_from);
+-            let info = RequestInfo {
+-                url: response.url.clone(),
+-                method: method.clone(),
+-                headers: response_headers.clone(),
+-                resource_type,
+-            };
+-            cbs.fire_response(&info, &response).await;
+-        }
+-    }
+-    record_js_network_completion(
+-        state,
+-        JsNetworkEvent {
+-            request_id: request_id.clone(),
+-            intercepted: was_intercepted,
+-            error_text: None,
+-            url: url.clone(),
+-            method,
+-            status: 200,
+-            resource_type: resource_type_name.to_string(),
+-            response_headers: response_headers.clone(),
+-            body_size: bytes.len(),
+-            timestamp: std::time::SystemTime::now()
+-                .duration_since(std::time::UNIX_EPOCH)
+-                .unwrap_or_default()
+-                .as_secs_f64(),
+-        },
+-        |event| {
+-            CachedNetworkResponseBody::raw(
+-                &bytes,
+-                event.response_headers.get("content-type").map(String::as_str),
+-            )
+-        },
+-    );
+-    network_guard.event = None;
+-    let metadata = serde_json::json!({
+-        "status": 200,
+-        "requestId": request_id,
+-        "url": url,
+-        "redirected": redirected,
+-        "opaque": false,
+-        "cors": false,
+-        "headers": response_headers,
+-    });
+-    let body = Box::pin(async move { Ok::<Vec<u8>, deno_error::JsErrorBox>(bytes) });
+-    fetch_body_result(state, metadata, body, internal_load, cancel).await
+-}
+-
+ #[op2]
+ #[string]
+ async fn op_fetch_url(
+@@ -5216,40 +5112,19 @@ async fn fetch_url_inner(
+     let method = override_method.unwrap_or(method);
+     let body = override_body.unwrap_or(body);
+ 
+-    // A file: URL the gate let through (a display load of a file:
+-    // document in the work folder): serve it confined, whatever the
+-    // method. Anything else continues to the HTTP transport below,
+-    // which never sees file:. A fetch()/XHR file: URL never reaches
+-    // here — the gate refused it — and fails closed if it ever does.
++    // A file: URL never reaches the transport: the gate refused it,
++    // and it fails closed here if it ever does (no body
++    // of a loaded file ever enters the page's JavaScript).
+     if url::Url::parse(&url).is_ok_and(|parsed| parsed.scheme() == "file") {
+-        if !internal_load {
+-            return Ok(serde_json::json!({
+-                "status": 0,
+-                "body": "",
+-                "url": url,
+-                "headers": {},
+-                "blocked": true,
+-                "error": obscura_net::file_policy::FILE_LOAD_REFUSED,
+-            })
+-            .to_string());
+-        }
+-        return serve_file_subresource_response(
+-            &state,
+-            &http_client,
+-            &mut network_guard,
+-            request_id.clone(),
+-            url.clone(),
+-            method.clone(),
+-            resource_type,
+-            resource_type_name,
+-            callbacks.clone(),
+-            internal_load,
+-            cancel.clone(),
+-            false,
+-            Vec::new(),
+-            was_intercepted,
+-        )
+-        .await;
++        return Ok(serde_json::json!({
++            "status": 0,
++            "body": "",
++            "url": url,
++            "headers": {},
++            "blocked": true,
++            "error": obscura_net::file_policy::FILE_LOAD_REFUSED,
++        })
++        .to_string());
+     }
+ 
+     let client = match &http_client {
+@@ -5445,38 +5320,17 @@ async fn fetch_url_inner(
+     let cookie_initiator = url::Url::parse(&page_origin).ok();
+     let response = loop {
+         if url::Url::parse(&current_url).is_ok_and(|parsed| parsed.scheme() == "file") {
+-            // A redirect the re-validation below let through (a display
+-            // load of a file: document to a work-folder file): serve it
+-            // as a file. A fetch()/XHR redirect to file: never reaches
+-            // here and fails closed if it ever does.
+-            if !internal_load {
+-                return Ok(serde_json::json!({
+-                    "status": 0,
+-                    "body": "",
+-                    "url": current_url,
+-                    "headers": {},
+-                    "blocked": true,
+-                    "error": obscura_net::file_policy::FILE_LOAD_REFUSED,
+-                })
+-                .to_string());
+-            }
+-            return serve_file_subresource_response(
+-                &state,
+-                &http_client,
+-                &mut network_guard,
+-                request_id.clone(),
+-                current_url.clone(),
+-                current_method.as_str().to_string(),
+-                resource_type,
+-                resource_type_name,
+-                callbacks.clone(),
+-                internal_load,
+-                cancel.clone(),
+-                true,
+-                redirected_from.clone(),
+-                was_intercepted,
+-            )
+-            .await;
++            // A redirect to file: never serves: the re-validation below
++            // refused it, and it fails closed here if it ever arrives.
++            return Ok(serde_json::json!({
++                "status": 0,
++                "body": "",
++                "url": current_url,
++                "headers": {},
++                "blocked": true,
++                "error": obscura_net::file_policy::FILE_LOAD_REFUSED,
++            })
++            .to_string());
+         }
+         let mut req = client
+             .request(current_method.clone(), &current_url)
+@@ -7001,13 +6855,13 @@ mod tests {
+         );
+     }
+ 
+-    // Fetch()/XHR refuse file: for every document, even a
+-    // local page; display loads (scripts, style sheets) serve file: only
+-    // to a file: document in the work folder, and only below the work
+-    // folder. Anything else is refused without naming a path. OBSCURA
+-    // r9: a local page has no frame with an address at all, neither
+-    // http(s) nor file: — a file: frame would hand the file to the
+-    // parent through contentDocument.
++    // `op_fetch_url` refuses `file:` always,
++    // whatever destination is named, no exception — its answer lands in
++    // the page's own JavaScript realm, where replaceable built-ins read
++    // it. (display loads of files were served to local pages;
++    // that was the finding.) Static loads of local files run
++    // through the page's own loader in Rust. A local page
++    // has no frame with an address at all, neither http(s) nor file:.
+     #[test]
+     fn fetch_url_validation_checks_file_targets_against_the_document() {
+         let root = obscura_net::file_policy::work_folder();
+@@ -7015,8 +6869,16 @@ mod tests {
+         let document = url::Url::from_file_path(root.join("page.html"))
+             .unwrap()
+             .to_string();
+-        assert!(validate_fetch_url_for_document(&target, true, &document, ResourceType::Script).is_ok());
+-        assert!(validate_fetch_url_for_document(&target, true, &document, ResourceType::Stylesheet).is_ok());
++        for resource in [
++            ResourceType::Script,
++            ResourceType::Stylesheet,
++            ResourceType::Fetch,
++            ResourceType::Xhr,
++        ] {
++            let error = validate_fetch_url_for_document(&target, true, &document, resource)
++                .expect_err("file: is refused for every destination");
++            assert!(!error.contains("data.json"), "{error}");
++        }
+         let error = validate_fetch_url_for_document(&target, true, &document, ResourceType::Document)
+             .expect_err("a local page has no file frame either");
+         assert!(
+@@ -7577,21 +7439,20 @@ mod tests {
+ }
+ 
+ /// `validate_fetch_url` with the document the target is checked
+-/// against (wefton patch 06, closed by r9):
+-/// nobody reads a `file:` address into a script — `fetch()`/XHR
+-/// refuse `file:` for every document, even a local page — while
+-/// display loads (classic scripts, style sheets, frame documents
+-/// from non-local documents) answer to the one document policy. A
+-/// page whose top document is local has no frame
+-/// with an address at all: a `Document` load of `http(s)` or `file:`
+-/// from a `file:` document in the work folder is refused with the one
+-/// sentence that says what to do (a `file:` frame would hand the file
+-/// to the parent through `contentDocument`, even to a web script the
+-/// local page includes). What the page makes itself (srcdoc,
+-/// about:blank, blob:, data:) never reaches this gate with an
+-/// address. Anything else keeps the SSRF policy below. The file:
+-/// branch of `fetch_url_inner` serves what passes; the HTTP transport
+-/// never sees a file: URL.
++/// against (wefton patch 06,
++/// one rule): nobody reads a `file:` address into a
++/// script — `op_fetch_url` refuses `file:` for every destination,
++/// even a display load of a local page, because its answer lands in
++/// the page's own JavaScript realm. A page whose top document is
++/// local has no frame with an address at all: a `Document` load of
++/// `http(s)` or `file:` from a `file:` document in the work folder
++/// is refused with the one sentence that says what to do (a `file:`
++/// frame would hand the file to the parent through `contentDocument`,
++/// even to a web script the local page includes). What the page
++/// makes itself (srcdoc, about:blank, blob:, data:) never reaches
++/// this gate with an address. Anything else keeps the SSRF policy
++/// below. The file: branches of `fetch_url_inner` fail closed; the
++/// HTTP transport never sees a file: URL.
+ fn validate_fetch_url_for_document(
+     url: &url::Url,
+     allow_private_network: bool,
+@@ -7605,19 +7466,31 @@ fn validate_fetch_url_for_document(
+     {
+         return Err(file_policy::web_frame_in_file_refused(url.as_str()));
+     }
+-    if url.scheme() == "file" {
+-        let display_load = matches!(
+-            resource_type,
+-            ResourceType::Script | ResourceType::Stylesheet | ResourceType::Document
+-        );
+-        if !display_load {
+-            return Err(file_policy::FILE_LOAD_REFUSED.to_string());
+-        }
+-        return if file_policy::document_may_load(document_url, url.as_str()) {
+-            Ok(())
+-        } else {
+-            Err(file_policy::FILE_LOAD_REFUSED.to_string())
+-        };
++    //
++    // `op_fetch_url` never serves a `file:` address, whatever destination
++    // is named, no exception. Its answer always lands in the page's own
++    // JavaScript realm, where replaceable built-ins (JSON.parse, String
++    // methods, any other) read it — the one rule's `Fetch`/`Worker`/`Frame`
++    // answer. Static loads of local files run through the page's own
++    // loader in Rust instead; anything a script inserts with a `file:`
++    // address is refused before it fetches.
++    // (the importer is the fetching document itself — refused by
++    // the kind in any case, since the answer lands in page JavaScript.)
++    if url.scheme() == "file"
++        && !file_policy::top_page_static_file_load_allowed(
++            document_url,
++            document_url,
++            document_url,
++            url.as_str(),
++            false,
++            if matches!(resource_type, ResourceType::Document) {
++                file_policy::FileLoadKind::Frame
++            } else {
++                file_policy::FileLoadKind::Fetch
++            },
++        )
++    {
++        return Err(file_policy::FILE_LOAD_REFUSED.to_string());
+     }
+     validate_fetch_url(url, allow_private_network)
+ }
+@@ -7628,8 +7501,7 @@ fn validate_fetch_url(url: &url::Url, allow_private_network: bool) -> Result<(),
+     // Target.createTarget (which gate it behind --allow-file-access). The
+     // transports cannot fetch file:// anyway, so a page never reaches the
+     // filesystem through fetch()/XHR. (The document-aware wrapper above
+-    // lets a file: document load display subresources below the work
+-    // folder instead; fetch()/XHR refuse file: outright.)
++    // refuses file: for every destination.)
+     if scheme != "http" && scheme != "https" {
+         return Err(format!(
+             "Forbidden URL scheme '{}' - only http and https are allowed",
+@@ -10677,8 +10549,26 @@ async fn op_load_image_metadata(state: Rc<RefCell<OpState>>, nid: u32, frame_id:
+         if known {
+             return cached_image_metadata_for_node(&gs, node_id);
+         }
++        // An image named in an attribute answers to the
++        // one rule — the page's own text (or a script's insertion)
++        // names it, so the document itself is the importer, and a
++        // frame loads no `file:` address at all. The net reader keeps
++        // its own check as the second wall.
++        if !obscura_net::file_policy::top_page_static_file_load_allowed(
++            &gs.url,
++            &gs.url,
++            &gs.url,
++            &selected_url,
++            false,
++            obscura_net::file_policy::FileLoadKind::Image,
++        ) {
++            return serde_json::json!({ "state": "error", "ok": false, "currentSrc": "" })
++                .to_string();
++        }
++        // An unparseable document URL is no document at all — never
++        // the selected URL itself as the initiator (fail-open
++        // fallback removed).
+         let initiator = url::Url::parse(&gs.url)
+-            .or_else(|_| url::Url::parse(&selected_url))
+             .unwrap_or_else(|_| url::Url::parse("about:blank").unwrap());
+         let mut request = ResourceRequest::subresource(ResourceType::Image, &initiator);
+         match profile {
+diff --git a/crates/obscura-js/src/runtime.rs b/crates/obscura-js/src/runtime.rs
+index 8510284a16..a8dd7661fc 100644
+--- a/crates/obscura-js/src/runtime.rs
++++ b/crates/obscura-js/src/runtime.rs
+@@ -174,14 +174,29 @@ const HEAP_LIMIT_RECOVERY_HEADROOM_BYTES: usize = 64 * 1024 * 1024;
+ const MAX_PENDING_RENDER_RESOURCES: usize = 128;
+ 
+ #[cfg(feature = "render")]
+-fn page_render_resource_url_allowed(document_url: &str, resource_url: &str) -> bool {
++fn page_render_resource_url_allowed(
++    top_document_url: &str,
++    resource_url: &str,
++    kind: obscura_net::file_policy::FileLoadKind,
++) -> bool {
+     url::Url::parse(resource_url)
+         .map(|resource| match resource.scheme() {
+             "http" | "https" => true,
+-            // Style sheets, images, fonts and media answer to the one
+-            // document policy (wefton patch 06): only a file: document in
+-            // the work folder loads a file: target below the work folder.
+-            "file" => obscura_net::file_policy::document_may_load(document_url, resource_url),
++            // Images and fonts answer to the one rule:
++            // the loading document is the top
++            // document itself, no redirect, and the address is named
++            // in an attribute or inline style — the importer is the
++            // page itself. (`url()` inside a fetched sheet never
++            // reaches here with a `file:` address: a sheet that is not
++            // a local file loses those before it is installed.)
++            "file" => obscura_net::file_policy::top_page_static_file_load_allowed(
++                top_document_url,
++                top_document_url,
++                top_document_url,
++                resource_url,
++                false,
++                kind,
++            ),
+             _ => false,
+         })
+         .unwrap_or(false)
+@@ -2507,8 +2522,12 @@ impl ObscuraJsRuntime {
+                 .blocked_urls
+                 .iter()
+                 .any(|pattern| crate::ops::glob_match(pattern, &url));
+-            let allowed =
+-                page_render_resource_url_allowed(state.effective_document_url(), &url);
++            let kind = if is_font {
++                obscura_net::file_policy::FileLoadKind::Font
++            } else {
++                obscura_net::file_policy::FileLoadKind::Image
++            };
++            let allowed = page_render_resource_url_allowed(&state.url, &url, kind);
+             if blocked || !allowed {
+                 match profile {
+                     Some(profile) => state.render_resources.seed_image_missing(url, profile),
+@@ -6779,10 +6798,16 @@ mod tests {
+         let document = url::Url::from_file_path(root.join("obscura-page.html"))
+             .unwrap()
+             .to_string();
+-        assert!(page_render_resource_url_allowed(&document, &file));
++        use obscura_net::file_policy::FileLoadKind;
++        assert!(page_render_resource_url_allowed(
++            &document,
++            &file,
++            FileLoadKind::Image
++        ));
+         assert!(!page_render_resource_url_allowed(
+             "https://example.test/page",
+-            &file
++            &file,
++            FileLoadKind::Image
+         ));
+         let mut outside =
+             url::Url::from_file_path(root.join("placeholder")).unwrap();
+@@ -6795,11 +6820,24 @@ mod tests {
+             .push("resource.svg");
+         assert!(!page_render_resource_url_allowed(
+             &document,
+-            outside.as_str()
++            outside.as_str(),
++            FileLoadKind::Image
+         ));
+         assert!(page_render_resource_url_allowed(
+             "https://example.test/page",
+-            "https://assets.test/image.svg"
++            "https://assets.test/image.svg",
++            FileLoadKind::Image
++        ));
++        // A frame loads no file: address at all — the one
++        // rule with the frame as the loading document refuses.
++        // (the importer is the frame's own text — refused twice.)
++        assert!(!obscura_net::file_policy::top_page_static_file_load_allowed(
++            &document,
++            "about:srcdoc",
++            "about:srcdoc",
++            &file,
++            false,
++            FileLoadKind::Image
+         ));
+     }
+ 
+diff --git a/crates/obscura-net/src/client.rs b/crates/obscura-net/src/client.rs
+index 7505fdd335..b8524d6ec7 100644
+--- a/crates/obscura-net/src/client.rs
++++ b/crates/obscura-net/src/client.rs
+@@ -783,13 +783,18 @@ pub(crate) fn validate_url(url: &Url, allow_private_network: bool) -> Result<(),
+ /// itself so a new caller cannot read `file://` by forgetting the gate,
+ /// then the document policy (wefton patch 06): a page-driven load needs a
+ /// `file:` document in the work folder, a client-driven one (no initiator)
+-/// a target below the work folder. The read itself is confined (resolved,
+-/// no link out), and every failure is sanitized: no paths, no content.
++/// a target below the work folder. A local file loads only as what it is
++/// Scripts end in `.js`/`.mjs`/`.cjs`, style sheets in
++/// `.css`, images and fonts match their first bytes; the refusal names
++/// the file the caller chose plus the fixed reason. The read itself is
++/// confined (resolved, no link out), and every other failure is
++/// sanitized: no paths, no content.
+ pub(crate) async fn fetch_file_url(
+     url: &Url,
+     max_response_bytes: usize,
+     allow_file_access: bool,
+     initiator: Option<&Url>,
++    resource_type: ResourceType,
+ ) -> Result<Response, ObscuraNetError> {
+     use crate::file_policy;
+     if !allow_file_access {
+@@ -806,7 +811,59 @@ pub(crate) async fn fetch_file_url(
+             file_policy::FILE_LOAD_REFUSED.to_string(),
+         ));
+     }
++    if matches!(
++        resource_type,
++        ResourceType::Script | ResourceType::Stylesheet
++    ) {
++        let path = url.to_file_path().map_err(|_| {
++            ObscuraNetError::Network(file_policy::FILE_READ_FAILED.to_string())
++        })?;
++        let ok = match resource_type {
++            ResourceType::Script => file_policy::script_path_ok(&path),
++            _ => file_policy::stylesheet_path_ok(&path),
++        };
++        if !ok {
++            let (kind, reason) = match resource_type {
++                ResourceType::Script => (
++                    "a script",
++                    "only .js, .mjs or .cjs files load as scripts",
++                ),
++                _ => (
++                    "a style sheet",
++                    "only .css files load as style sheets",
++                ),
++            };
++            return Err(ObscuraNetError::Network(file_policy::refused_as(
++                url.as_str(),
++                kind,
++                reason,
++            )));
++        }
++    }
+     let body = file_policy::read_confined_file(url, max_response_bytes).await?;
++    if matches!(
++        resource_type,
++        ResourceType::Image | ResourceType::Font
++    ) {
++        let ok = match resource_type {
++            ResourceType::Image => file_policy::bytes_look_like_image(&body),
++            _ => file_policy::bytes_look_like_font(&body),
++        };
++        if !ok {
++            let (kind, reason) = match resource_type {
++                ResourceType::Image => (
++                    "an image",
++                    "the file does not start like a known image",
++                ),
++                _ => ("a font", "the file does not start like a known font"),
++            };
++            return Err(ObscuraNetError::Network(file_policy::refused_as(
++                url.as_str(),
++                kind,
++                reason,
++            )));
++        }
++    }
+ 
+     let mut headers = HashMap::new();
+     if let Ok(path) = url.to_file_path() {
+@@ -1628,6 +1685,7 @@ impl ObscuraHttpClient {
+                 request.max_response_bytes,
+                 self.allow_file_access(),
+                 request.initiator.as_ref(),
++                request.resource_type,
+             )
+             .await;
+         }
+@@ -1664,18 +1722,14 @@ impl ObscuraHttpClient {
+         for _redirect_count in 0..=max_redirects {
+             validate_request_mode(&request, &current_url)?;
+             if current_url.scheme() == "file" {
+-                // A redirect the hop check above let through (a file:
+-                // document to a work-folder file): serve it as a file,
+-                // keeping the redirect chain for the final URL.
+-                let mut response = fetch_file_url(
+-                    &current_url,
+-                    request.max_response_bytes,
+-                    self.allow_file_access(),
+-                    request.initiator.as_ref(),
+-                )
+-                .await?;
+-                response.redirected_from = redirects;
+-                return Ok(response);
++                // A redirect into `file:` is refused always,
++                // for every kind, every transport and every document — a
++                // file never answers with a redirect, so nothing honest
++                // needs it. Unreachable (the hop check below refuses
++                // first), and failed closed if it ever arrives.
++                return Err(ObscuraNetError::Network(
++                    crate::file_policy::FILE_LOAD_REFUSED.to_string(),
++                ));
+             }
+             let request_info = RequestInfo {
+                 url: current_url.clone(),
+@@ -1881,23 +1935,14 @@ impl ObscuraHttpClient {
+                     validate_url(&next_url, self.allow_private_network)?;
+                     validate_request_mode(&request, &next_url)?;
+                     if next_url.scheme() == "file" {
+-                        // A redirect into file: answers to the same document
+-                        // policy as a direct load (wefton patch 06): an http
+-                        // page never follows one out of the web.
+-                        let allowed = match request.initiator.as_ref() {
+-                            Some(document) => crate::file_policy::document_may_load(
+-                                document.as_str(),
+-                                next_url.as_str(),
+-                            ),
+-                            None => {
+-                                crate::file_policy::client_may_open(next_url.as_str())
+-                            }
+-                        };
+-                        if !allowed {
+-                            return Err(ObscuraNetError::Network(
+-                                crate::file_policy::FILE_LOAD_REFUSED.to_string(),
+-                            ));
+-                        }
++                        // A redirect into `file:` is refused
++                        // always, for every kind, every transport and every
++                        // document — whoever the initiator is, and even
++                        // client-driven (a file never answers with a
++                        // redirect, so nothing honest needs it).
++                        return Err(ObscuraNetError::Network(
++                            crate::file_policy::FILE_LOAD_REFUSED.to_string(),
++                        ));
+                     }
+                     referrer = referer.as_deref().map(Url::parse).transpose()
+                         .map_err(|error| ObscuraNetError::Network(format!("Invalid redirect referrer: {error}")))?;
+@@ -3753,7 +3798,7 @@ mod cert_env_tests {
+ 
+ #[cfg(test)]
+ mod file_access_tests {
+-    use super::{fetch_file_url, ObscuraHttpClient};
++    use super::{ResourceType, fetch_file_url, ObscuraHttpClient};
+     use crate::cookies::CookieJar;
+     use std::sync::Arc;
+     use url::Url;
+@@ -3787,7 +3832,7 @@ mod file_access_tests {
+     #[tokio::test]
+     async fn loader_refuses_file_urls_without_the_opt_in() {
+         let (_dir, url) = fixture();
+-        let error = fetch_file_url(&url, 1024, false, None)
++        let error = fetch_file_url(&url, 1024, false, None, ResourceType::Document)
+             .await
+             .expect_err("file:// must be refused without allow_file_access")
+             .to_string();
+@@ -3798,7 +3843,7 @@ mod file_access_tests {
+     #[tokio::test]
+     async fn loader_reads_work_folder_files_with_the_opt_in() {
+         let (dir, url) = work_fixture("secret.html");
+-        let response = fetch_file_url(&url, 1024, true, None)
++        let response = fetch_file_url(&url, 1024, true, None, ResourceType::Document)
+             .await
+             .expect("opted in, work folder");
+         assert_eq!(response.body, b"local-secret");
+@@ -3812,7 +3857,7 @@ mod file_access_tests {
+             .pop()
+             .push(&format!("file-policy-outside-{}", std::process::id()))
+             .push("secret.html");
+-        let error = fetch_file_url(&outside_url, 1024, true, None)
++        let error = fetch_file_url(&outside_url, 1024, true, None, ResourceType::Document)
+             .await
+             .expect_err("outside the work folder")
+             .to_string();
+@@ -3824,19 +3869,89 @@ mod file_access_tests {
+     async fn loader_checks_page_driven_loads_against_the_document() {
+         let (dir, url) = work_fixture("page.html");
+         let http = Url::parse("http://example.test/page").unwrap();
+-        let error = fetch_file_url(&url, 1024, true, Some(&http))
++        let error = fetch_file_url(&url, 1024, true, Some(&http), ResourceType::Document)
+             .await
+             .expect_err("an http document never reads a file")
+             .to_string();
+         assert!(!error.contains("secret"), "{error}");
+         let document = Url::from_file_path(dir.join("page.html")).unwrap();
+-        let response = fetch_file_url(&url, 1024, true, Some(&document))
++        let response = fetch_file_url(&url, 1024, true, Some(&document), ResourceType::Document)
+             .await
+             .expect("a work-folder document reads its work folder");
+         assert_eq!(response.body, b"local-secret");
+         let _ = std::fs::remove_dir_all(&dir);
+     }
+ 
++    /// A local file loads only as what it is: scripts
++    /// need `.js`/`.mjs`/`.cjs`, style sheets `.css`, images and fonts
++    /// their first bytes. The refusal names the file plus the reason.
++    #[tokio::test]
++    async fn loader_loads_a_local_file_only_as_what_it_is() {
++        let (dir, _) = work_fixture("page.html");
++        let document = Url::from_file_path(dir.join("page.html")).unwrap();
++        // The future owns its URL and document (the old
++        // closure returned a future borrowing the local `url`: E0515,
++        // so this test target never compiled).
++        let load = |name: &str, body: &[u8], kind: ResourceType| {
++            let path = dir.join(name);
++            std::fs::write(&path, body).unwrap();
++            let url = Url::from_file_path(&path).unwrap();
++            let document = document.clone();
++            async move { fetch_file_url(&url, 1024 * 1024, true, Some(&document), kind).await }
++        };
++        for name in ["a.js", "b.mjs", "c.cjs"] {
++            load(name, b"window.__x=1;", ResourceType::Script)
++                .await
++                .unwrap_or_else(|error| panic!("{name} loads as a script: {error}"));
++        }
++        let error = load("s.env", b"KEY=\"value\"\n", ResourceType::Script)
++            .await
++            .expect_err("a .env file never runs as a script")
++            .to_string();
++        assert!(
++            error.contains("s.env") && error.contains("only .js, .mjs or .cjs"),
++            "{error}"
++        );
++        assert!(!error.contains("value"), "{error}");
++        load("a.css", b"body{color:red}", ResourceType::Stylesheet)
++            .await
++            .expect("a .css file loads as a style sheet");
++        let error = load("s.txt", b"body{color:red}", ResourceType::Stylesheet)
++            .await
++            .expect_err("a .txt file never loads as a style sheet")
++            .to_string();
++        assert!(
++            error.contains("s.txt") && error.contains("only .css"),
++            "{error}"
++        );
++        let png = [
++            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00,
++        ];
++        load("p.dat", &png, ResourceType::Image)
++            .await
++            .expect("magic bytes decide, not the extension");
++        let error = load("p.png", b"not an image", ResourceType::Image)
++            .await
++            .expect_err("text never loads as an image")
++            .to_string();
++        assert!(
++            error.contains("p.png") && error.contains("known image"),
++            "{error}"
++        );
++        load("f.dat", b"wOFFbody", ResourceType::Font)
++            .await
++            .expect("magic bytes decide, not the extension");
++        let error = load("f.woff", b"not a font", ResourceType::Font)
++            .await
++            .expect_err("text never loads as a font")
++            .to_string();
++        assert!(
++            error.contains("f.woff") && error.contains("known font"),
++            "{error}"
++        );
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
+     #[tokio::test]
+     async fn client_fetch_follows_its_file_access_setting() {
+         let (dir, url) = work_fixture("secret.html");
+diff --git a/crates/obscura-net/src/file_policy.rs b/crates/obscura-net/src/file_policy.rs
+index 252146d3bc..b32eb4af22 100644
+--- a/crates/obscura-net/src/file_policy.rs
++++ b/crates/obscura-net/src/file_policy.rs
+@@ -2,16 +2,29 @@
+ //! page can load a local file (wefton patch 06: a web page never reads a
+ //! file).
+ //!
+-//! A `file:` load needs a document that is itself `file:` AND lies in the
+-//! work folder, and a target below the work folder. A `data:` document has
+-//! the rights of the document that made it: the caller passes that
+-//! document's URL, and without a known maker there are no rights. A `blob:`
+-//! document cannot arise — navigation, fetch and the module loader all
+-//! refuse the scheme — so one at this gate is refused.
++//! THE rule is
++//! [`top_page_static_file_load_allowed`], which every loader of page
++//! content asks — scripts, modules, style sheets, images, fonts,
++//! frames, workers, fetch. A `file:` address loads only when ALL of
++//! this holds: the TOP document is a local page in the work folder
++//! and the loading document is that top document itself (a frame
++//! loads no `file:` address at all); whoever names the address — the
++//! page's own text, a module, a style sheet through `@import`, a style
++//! sheet through `url()` for a font or an image, a font or image named
++//! in an attribute — is itself the local page or a local file; it was
++//! reached without a redirect; and the kind and the ending fit, as in
++//! the earlier shape.
+ //!
+ //! Navigation the CLIENT drives (CDP `Page.navigate`, `browser open`) is
+ //! not a page loading something: it is allowed for targets below the work
+-//! folder through [`client_may_open`], whatever the current page is.
++//! folder through [`client_may_open`], whatever the current page is. A
++//! page-driven navigation to a `file:` target keeps the older document
++//! check ([`document_may_load`]): only a `file:` document in the work
++//! folder steps to a target below it. A `data:` document has the rights
++//! of the document that made it at that navigation gate only: the caller
++//! passes that document's URL, and without a known maker there are no
++//! rights. A `blob:` document cannot arise — navigation, fetch and the
++//! module loader all refuse the scheme — so one at any gate is refused.
+ //!
+ //! [`read_confined_file`] is the second wall: the target is opened once,
+ //! by descriptor, below the work folder (`O_NOFOLLOW`, no
+@@ -33,6 +46,14 @@ pub const FILE_LOAD_REFUSED: &str = "file load refused";
+ pub const FILE_READ_FAILED: &str = "file read failed";
+ pub const FILE_TOO_LARGE: &str = "file read failed: too large";
+ 
++/// One sentence for anything a script inserts while a local page runs
++/// that names a `file:` address: a tag, or a dynamic
++/// `import()`. The page already names the address, so the fixed text
++/// leaks nothing. (The same sentence is the page's `error`-element
++/// note for an inserted `<script src>` or `<link href>`; nothing of
++/// the file's text goes anywhere by any of these ways.)
++pub const DYN_FILE_LOAD_REFUSED: &str = "a local file cannot be loaded by a script of a local page; put the tag into the page or open the page through a local web server";
++
+ /// A frame with an address inside a local page is refused with this
+ /// one sentence:
+ /// the page already names the address, so repeating it leaks nothing.
+@@ -103,10 +124,117 @@ fn is_local_file_url(url: &url::Url) -> bool {
+         .is_none_or(|host| host.is_empty() || host.eq_ignore_ascii_case("localhost"))
+ }
+ 
+-/// THE function: may the document at `document_url` load `resource_url`?
+-/// Anything but a `file:` target is not this gate's business and passes;
+-/// a `file:` target needs a `file:` document in the work folder and a
+-/// target below the work folder. Unparseable URLs never load.
++/// The kind of a page-driven `file:` load the one rule judges
++/// `Fetch` and `Worker` answers land in the page's own
++/// JavaScript realm, and a `Frame` document hands its body to the parent
++/// through `contentDocument`, so those three never load a `file:`
++/// address; the other four follow the four conditions below.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum FileLoadKind {
++    Script,
++    Module,
++    Stylesheet,
++    Image,
++    Font,
++    Frame,
++    Worker,
++    Fetch,
++}
++
++/// THE rule: may the
++/// loading document fetch `resource_url` as `kind`? A `file:` address
++/// loads only when ALL of this holds:
++///
++/// 1. the TOP document is a local page in the work folder, and the
++///    loading document is that top document itself: a frame of it —
++///    srcdoc, about:blank, blob: or data: — loads no `file:` address
++///    at all;
++/// 2. whoever names the address is itself the local page or a local
++///    file: the page's own text (the importer is the top document
++///    itself), a module, a style sheet through `@import`, a style
++///    sheet through `url()` for a font or an image, or a font or image
++///    named in an attribute. The importer is one argument, always
++///    filled; a caller that does not know it passes `""` and is
++///    refused. An importer from http(s), data: or blob: is refused; a
++///    dynamic import never reaches this gate — the module loader
++///    refuses it first;
++/// 3. it was reached WITHOUT a redirect (`via_redirect` is false — a
++///    redirect into `file:` is refused always, for every kind, every
++///    transport and every document);
++/// 4. the kind and the ending fit, as before: a script or module
++///    ends in `.js`, `.mjs` or `.cjs`, a style sheet in `.css`
++///    (images and fonts pass here; their first bytes are judged after
++///    the read, as before).
++///
++/// Anything but a `file:` target is not this gate's business and passes.
++/// `Frame`, `Worker` and `Fetch` loads never pass. Unparseable URLs never
++/// load. Every loader of page content asks this one function; the net
++/// reader and the navigation gates keep their older checks below as the
++/// second wall.
++pub fn top_page_static_file_load_allowed(
++    top_document_url: &str,
++    loading_document_url: &str,
++    importer_url: &str,
++    resource_url: &str,
++    via_redirect: bool,
++    kind: FileLoadKind,
++) -> bool {
++    let Ok(target) = url::Url::parse(resource_url.trim()) else {
++        return false;
++    };
++    if !target.scheme().eq_ignore_ascii_case("file") {
++        return true;
++    }
++    if via_redirect {
++        return false;
++    }
++    if matches!(
++        kind,
++        FileLoadKind::Frame | FileLoadKind::Worker | FileLoadKind::Fetch
++    ) {
++        return false;
++    }
++    if !document_is_local_file(top_document_url) {
++        return false;
++    }
++    let (Ok(top), Ok(loading)) = (
++        url::Url::parse(top_document_url.trim()),
++        url::Url::parse(loading_document_url.trim()),
++    ) else {
++        return false;
++    };
++    if top != loading {
++        return false;
++    }
++    // The importer counts for every kind, not only for
++    // modules — whoever names the address must itself be the local
++    // page or a local file, else refused. Unknown (`""`) is refused.
++    if !document_is_local_file(importer_url) {
++        return false;
++    }
++    if !is_local_file_url(&target) {
++        return false;
++    }
++    let Ok(target_path) = target.to_file_path() else {
++        return false;
++    };
++    if !path_within(&work_folder(), &target_path) {
++        return false;
++    }
++    match kind {
++        FileLoadKind::Script | FileLoadKind::Module => script_path_ok(&target_path),
++        FileLoadKind::Stylesheet => stylesheet_path_ok(&target_path),
++        FileLoadKind::Image | FileLoadKind::Font => true,
++        FileLoadKind::Frame | FileLoadKind::Worker | FileLoadKind::Fetch => false,
++    }
++}
++
++/// The older document check, kept for page-driven NAVIGATION only
++/// (every content loader asks
++/// [`top_page_static_file_load_allowed`] instead). Anything but a `file:`
++/// target is not this gate's business and passes; a `file:` target needs
++/// a `file:` document in the work folder and a target below the work
++/// folder. Unparseable URLs never load.
+ pub fn document_may_load(document_url: &str, resource_url: &str) -> bool {
+     let Ok(target) = url::Url::parse(resource_url.trim()) else {
+         return false;
+@@ -253,7 +381,7 @@ pub fn file_content_type(path: &Path) -> Option<&'static str> {
+     Some(match extension.to_ascii_lowercase().as_str() {
+         "html" | "htm" => "text/html",
+         "css" => "text/css",
+-        "js" | "mjs" => "application/javascript",
++        "js" | "mjs" | "cjs" => "application/javascript",
+         "json" => "application/json",
+         "png" => "image/png",
+         "jpg" | "jpeg" => "image/jpeg",
+@@ -264,3 +392,305 @@ pub fn file_content_type(path: &Path) -> Option<&'static str> {
+         _ => "application/octet-stream",
+     })
+ }
++
++/// A local file loads only as what it is: from a page
++/// whose top document is local, a script or module ends in `.js`, `.mjs`
++/// or `.cjs` and a style sheet in `.css`. Anything else run as a script
++/// would turn its own text into readable code (a `KEY="value"` file sets
++/// a variable the page then reads), so it is refused with the sentence
++/// below, which names the file the page itself chose plus the reason.
++pub fn script_path_ok(path: &Path) -> bool {
++    path.extension()
++        .and_then(|name| name.to_str())
++        .is_some_and(|extension| {
++            matches!(
++                extension.to_ascii_lowercase().as_str(),
++                "js" | "mjs" | "cjs"
++            )
++        })
++}
++
++/// Whether `path` may load as a style sheet: `.css` only.
++pub fn stylesheet_path_ok(path: &Path) -> bool {
++    path.extension()
++        .and_then(|name| name.to_str())
++        .is_some_and(|extension| extension.eq_ignore_ascii_case("css"))
++}
++
++/// One refusal sentence for a mistyped local file. The page named the
++/// file, so repeating the URL leaks nothing; the reason is fixed text.
++/// `kind` is one of "a script", "a module", "a style sheet", "an image",
++/// "a font".
++pub fn refused_as(url: &str, kind: &str, reason: &str) -> String {
++    format!("refused to load {url} as {kind}: {reason}")
++}
++
++/// Whether `value` names a `file:` address, including spellings the URL
++/// parser rejects (a bare `file:` prefix) so they cannot slip past.
++fn css_value_is_file_scheme(value: &str) -> bool {
++    url::Url::parse(value)
++        .map(|url| url.scheme().eq_ignore_ascii_case("file"))
++        .unwrap_or_else(|_| {
++            value
++                .trim_start()
++                .to_ascii_lowercase()
++                .starts_with("file:")
++        })
++}
++
++/// Drop `url(file:...)` references from a style sheet that is not
++/// itself a local file: whoever names the address must
++/// be the local page or a local file, for every kind — and a `url()`
++/// for a font or an image names one. The sheet keeps its rules, but
++/// every `file:` address in a `url()` becomes one fixed inert address
++/// (`about:blank`, which no loader fetches), so the warmup, the render
++/// loads and the computed style below cannot tell sheets apart. A
++/// sheet from a work-folder file passes through byte-identical
++/// (honest use); inline `<style>` and attributes never pass through
++/// here at all (the page's own text names those). Comments and quoted
++/// strings are left alone; an unterminated `url(` is kept verbatim.
++pub fn stylesheet_without_remote_file_urls(css: &str, sheet_url: &str) -> String {
++    if document_is_local_file(sheet_url) {
++        return css.to_string();
++    }
++    let mut out = String::with_capacity(css.len());
++    let mut index = 0usize;
++    while index < css.len() {
++        let rest = &css[index..];
++        if rest.starts_with("/*") {
++            if let Some(end) = rest[2..].find("*/") {
++                let length = end + 4;
++                out.push_str(&rest[..length]);
++                index += length;
++            } else {
++                out.push_str(rest);
++                break;
++            }
++            continue;
++        }
++        let Some(first) = rest.chars().next() else {
++            break;
++        };
++        if first == '"' || first == '\'' {
++            let quote = first;
++            let mut escaped = false;
++            let mut length = quote.len_utf8();
++            for ch in rest[quote.len_utf8()..].chars() {
++                length += ch.len_utf8();
++                if escaped {
++                    escaped = false;
++                } else if ch == '\\' {
++                    escaped = true;
++                } else if ch == quote {
++                    break;
++                }
++            }
++            out.push_str(&rest[..length]);
++            index += length;
++            continue;
++        }
++        let is_url = rest
++            .get(..4)
++            .map_or(false, |prefix| prefix.eq_ignore_ascii_case("url("));
++        if !is_url {
++            out.push(first);
++            index += first.len_utf8();
++            continue;
++        }
++        let mut quote = None;
++        let mut escaped = false;
++        let mut end = None;
++        for (offset, ch) in rest[4..].char_indices() {
++            if escaped {
++                escaped = false;
++                continue;
++            }
++            if ch == '\\' {
++                escaped = true;
++                continue;
++            }
++            match quote {
++                Some(open) if ch == open => quote = None,
++                Some(_) => {}
++                None if ch == '"' || ch == '\'' => quote = Some(ch),
++                None if ch == ')' => {
++                    end = Some(4 + offset);
++                    break;
++                }
++                None => {}
++            }
++        }
++        let Some(end) = end else {
++            out.push_str(rest);
++            break;
++        };
++        let raw = rest[4..end].trim();
++        let value = if raw.len() >= 2
++            && ((raw.starts_with('"') && raw.ends_with('"'))
++                || (raw.starts_with('\'') && raw.ends_with('\'')))
++        {
++            &raw[1..raw.len() - 1]
++        } else {
++            raw
++        };
++        if !value.is_empty() && css_value_is_file_scheme(value) {
++            out.push_str("url(\"about:blank\")");
++        } else {
++            out.push_str(&rest[..=end]);
++        }
++        index += end + 1;
++    }
++    out
++}
++
++/// Whether `text` is a [`refused_as`] sentence. Type refusals pass
++/// through the module loader's file-URL hiding untouched: they carry
++/// only what the page already named plus fixed reason text.
++pub fn is_type_refusal(text: &str) -> bool {
++    text.starts_with("refused to load ")
++}
++
++/// Whether `bytes` start like a known image: PNG, JPEG, GIF, WebP,
++/// BMP, ICO, or SVG (leading whitespace and a BOM skipped). Anything
++/// else never loads as an image from a local file.
++pub fn bytes_look_like_image(bytes: &[u8]) -> bool {
++    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
++        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
++        || bytes.starts_with(b"GIF87a")
++        || bytes.starts_with(b"GIF89a")
++        || bytes.starts_with(b"BM")
++        || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
++    {
++        return true;
++    }
++    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WEBP" {
++        return true;
++    }
++    let text = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
++    let start = text
++        .iter()
++        .position(|byte| !byte.is_ascii_whitespace())
++        .unwrap_or(text.len());
++    let text = &text[start..];
++    text.starts_with(b"<svg")
++        || (text.starts_with(b"<?xml")
++            && text
++                .windows(4)
++                .take(512)
++                .any(|window| window == b"<svg"))
++}
++
++/// Whether `bytes` start like a known font: WOFF, WOFF2, TrueType,
++/// OpenType, or a TrueType collection.
++pub fn bytes_look_like_font(bytes: &[u8]) -> bool {
++    bytes.starts_with(b"wOFF")
++        || bytes.starts_with(b"wOF2")
++        || bytes.starts_with(&[0x00, 0x01, 0x00, 0x00])
++        || bytes.starts_with(b"OTTO")
++        || bytes.starts_with(b"ttcf")
++        || bytes.starts_with(b"true")
++        || bytes.starts_with(b"typ1")
++}
++
++#[cfg(test)]
++mod importer_rule_tests {
++    use super::{FileLoadKind, stylesheet_without_remote_file_urls, top_page_static_file_load_allowed, work_folder};
++
++    fn work_url(name: &str) -> String {
++        url::Url::from_file_path(work_folder().join(name))
++            .unwrap()
++            .to_string()
++    }
++
++    /// The importer counts for every kind — the page's own
++    /// text, a local module, a local style sheet allow; a web importer
++    /// or an unknown one refuses; redirects and Frame/Worker/Fetch
++    /// refuse whatever the importer.
++    #[test]
++    fn importer_counts_for_every_kind() {
++        let top = work_url("obscura-origin-top.html");
++        let local_module = work_url("obscura-origin-mod.mjs");
++        let local_sheet = work_url("obscura-origin-sheet.css");
++        let script = work_url("obscura-origin-a.js");
++        let sheet = work_url("obscura-origin-b.css");
++        let image = work_url("obscura-origin-c.png");
++        let allowed = [
++            (FileLoadKind::Script, script.as_str()),
++            (FileLoadKind::Module, script.as_str()),
++            (FileLoadKind::Stylesheet, sheet.as_str()),
++            (FileLoadKind::Image, image.as_str()),
++            (FileLoadKind::Font, image.as_str()),
++        ];
++        for (kind, target) in allowed {
++            for importer in [top.as_str(), local_module.as_str(), local_sheet.as_str()] {
++                assert!(
++                    top_page_static_file_load_allowed(&top, &top, importer, target, false, kind),
++                    "local importer allows {kind:?}"
++                );
++            }
++            for importer in [
++                "http://127.0.0.1:9/cdn.mjs",
++                "https://cdn.test/x.css",
++                "data:text/javascript,export1",
++                "blob:http://127.0.0.1:9/u",
++                "",
++                "about:srcdoc",
++            ] {
++                assert!(
++                    !top_page_static_file_load_allowed(&top, &top, importer, target, false, kind),
++                    "web or unknown importer refuses {kind:?}"
++                );
++            }
++            assert!(
++                !top_page_static_file_load_allowed(&top, &top, &top, target, true, kind),
++                "a redirect refuses {kind:?}"
++            );
++        }
++        for kind in [FileLoadKind::Frame, FileLoadKind::Worker, FileLoadKind::Fetch] {
++            assert!(
++                !top_page_static_file_load_allowed(&top, &top, &top, &script, false, kind),
++                "no importer loads {kind:?}"
++            );
++        }
++        // A frame's own text names nothing: the loading document check
++        // refuses before the importer is even asked.
++        assert!(!top_page_static_file_load_allowed(
++            &top,
++            "about:srcdoc",
++            "about:srcdoc",
++            &script,
++            false,
++            FileLoadKind::Script
++        ));
++    }
++
++    /// A sheet that is not a local file loses its `file:`
++    /// addresses; a local sheet passes through byte-identical.
++    #[test]
++    fn remote_sheet_loses_file_urls() {
++        let css = "body{background:url(\"file:///work/a.png\")}div{background:url(file:///work/b.png)}\
++p{background:URL('FILE:///work/c.png')}span{background:url(http://127.0.0.1:9/d.png)}\
++@font-face{font-family:f;src:url('file:///work/e.woff')}i{content:\"url(file:///work/no.png)\"}\
++/* url(file:///work/comment.png) */";
++        let stripped = stylesheet_without_remote_file_urls(css, "http://127.0.0.1:9/cdn.css");
++        // All four `url(file:...)` addresses are gone (quoted, bare,
++        // upper-case, font `src`); the http one stays.
++        assert_eq!(
++            stripped.matches("url(\"about:blank\")").count(),
++            4,
++            "{stripped}"
++        );
++        assert!(stripped.contains("http://127.0.0.1:9/d.png"), "{stripped}");
++        // Comments and quoted strings are not addresses: left alone.
++        assert!(stripped.contains("url(file:///work/no.png)"), "{stripped}");
++        assert!(stripped.contains("url(file:///work/comment.png)"), "{stripped}");
++        let local = work_url("obscura-origin-local.css");
++        assert_eq!(stylesheet_without_remote_file_urls(css, &local), css);
++        // An unterminated url( is kept verbatim.
++        let broken = "body{background:url(\"file:///work/a.png\"";
++        assert_eq!(
++            stylesheet_without_remote_file_urls(broken, "http://127.0.0.1:9/c.css"),
++            broken
++        );
++    }
++}

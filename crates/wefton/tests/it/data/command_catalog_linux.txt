@@ -1,0 +1,652 @@
+route agent ask | positional - | flags --project <id>, --actor <actor>, --agent <agentId> required, --task <id> required, --task-text <text>, --request-id <id>, --from <sender>, --data-dir <path>, --model <model>, --effort <effort>, --context <policy>, --run, --require-resource <resource>, --tier <T0..T3>
+route agent list | positional - | flags --project <id>, --actor <actor>, --data-dir <path>, --json
+route agent resume | positional [<agent>] | flags --actor <actor>, --project <id>, --agent <id-or-name>, --data-dir <path>
+route agent retire | positional [<agent>] | flags --agent <id-or-name>, --actor <actor>, --project <id>, --data-dir <path>, --keep-refs, --keep-state
+route agent set-model | positional [<agent>] | flags --agent <id-or-name>, --actor <actor>, --project <id>, --data-dir <path>, --model <model>, --effort <effort>, --route-default
+route agent spawn | positional - | flags --name <name> required, --task-title <title>, --project <id>, --actor <actor>, --role <role>, --runtime <runtime>, --model <model>, --effort <effort>, --task-text <text>, --from <sender>, --request-id <id>, --seat, --data-dir <path>, --author-runtime <runtime>, --tier <T0..T3>
+route api-route check | positional - | flags --provider <id> required, --project <id>, --actor <actor>, --json, --data-dir <path>
+route api-route list | positional - | flags --json, --actor <actor>, --data-dir <path>
+route api-route remove | positional - | flags --provider <id> required, --project <id>, --actor <actor>, --json, --data-dir <path>
+route api-route route-add | positional - | flags --route <name> required, --provider <id> required, --model <id>, --position <n>, --api <form>, --project <id>, --actor <actor>, --json, --data-dir <path>
+route api-route route-limits | positional - | flags --route <name> required, --turn-tokens <count|off>, --day-tokens <count|off>, --project <id>, --actor <actor>, --json, --data-dir <path>
+route api-route route-order | positional - | flags --route <name> required, --provider <id> required, --model <id>, --position <n> required, --project <id>, --actor <actor>, --json, --data-dir <path>
+route api-route route-remove | positional - | flags --route <name> required, --provider <id> required, --model <id>, --project <id>, --actor <actor>, --json, --data-dir <path>
+route api-route set | positional - | flags --provider <id> required, --model <id>, --base-url <url>, --actor <actor>, --json, --data-dir <path>
+route backup create | positional - | flags --output <path> required, --key-file <path> required, --data-dir <path>
+route backup restore | positional <backup-dir> | flags --data-dir <path> required, --key-file <path> required, --secret-key-file <path>, --accept-unverified, --actor <actor>
+route backup verify | positional <backup-dir> | flags --key-file <path> required, --data-dir <path>
+route batch | positional [-] | flags --file <path>, --best-effort, --request-id <id>, --json, --data-dir <path>
+route browser act | positional <ref> <action> [value] | flags --json, --project <id>, --actor <actor>, --data-dir <path>
+route browser batch | positional - | flags --json, --project <id>, --actor <actor>, --data-dir <path>
+route browser close | positional - | flags --json, --project <id>, --actor <actor>, --data-dir <path>
+route browser find | positional <text> | flags --json, --project <id>, --actor <actor>, --data-dir <path>
+route browser open | positional <url> | flags --keep <name>, --json, --project <id>, --actor <actor>, --data-dir <path>
+route browser shot | positional - | flags --full, --json, --project <id>, --actor <actor>, --data-dir <path>
+route browser snap | positional - | flags --all, --interactive, --depth <n>, --scope <ref>, --json, --project <id>, --actor <actor>, --data-dir <path>
+route context clear | positional - | flags --agent <id>, --project <id>, --json, --data-dir <path>
+route context set | positional - | flags --agent <id>, --context <policy>, --actor <actor>, --project <id>, --json, --data-dir <path>
+route context show | positional - | flags --agent <id>, --task <id>, --context <policy>, --role <role>, --memory, --offset <bytes>, --max-bytes <bytes>, --actor <actor>, --project <id>, --json, --data-dir <path>
+route desktop act | positional [<target>] <action> [<value>] | flags --append, --replace, --json, --data-dir <path>
+route desktop batch | positional - | flags --json, --data-dir <path>
+route desktop find | positional <text> | flags --json, --data-dir <path>
+route desktop shot | positional - | flags --out <path>, --area <x,y,w,h>, --json, --data-dir <path>
+route desktop start | positional - | flags --app <command>, --display <number>, --json, --data-dir <path>
+route desktop stop | positional - | flags --json, --data-dir <path>
+route desktop tree | positional - | flags --json, --data-dir <path>
+route dispatch check | positional - | flags --project <id>, --actor <actor>, --tier <tier>, --elapsed-minutes <minutes>, --json, --data-dir <path>
+route dispatch launch | positional - | flags --project <id>, --actor <actor>, --plan <plan-id>, --role <worker|reviewer>, --name <name>, --effort <effort>, --json, --data-dir <path>
+route dispatch plan | positional - | flags --tier <T0|T1|T2|T3>, --project <id>, --actor <actor>, --goal <text>, --task <task-id>, --file <path>, --est-lines <n>, --part <spec>, --inflight-file <path>, --no-cross-vendor, --json, --data-dir <path>
+route dispatch record | positional - | flags --project <id>, --actor <actor>, --goal-id <id>, --task-id <id>, --attempt-id <id>, --kind <worker|review>, --plan-id <plan-id>, --runtime <runtime>, --model <model>, --effort <effort>, --tier <tier>, --wall-seconds <n>, --verdict <verdict>, --quota-pct <pct>, --cost-usd <usd>, --json, --data-dir <path>
+route dispatch show | positional - | flags --plan <plan-id>, --json, --data-dir <path>
+route dispatch telemetry | positional - | flags --project <id>, --actor <actor>, --idle-minutes <minutes>, --throughput-minimum <n>, --throughput-window-minutes <minutes>, --json, --data-dir <path>
+route doctor | positional - | flags --no-canary, --clean, --data-dir <path>
+route find callees | positional <query> | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --path <path>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route find callers | positional <query> | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --path <path>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route find files | positional [<query>] | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --regex, --path <path>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route find impact | positional <query> | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --path <path>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route find outline | positional [<query>] | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --path <path>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route find refs | positional <query> | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --path <path>, --kind <kind>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route find related | positional <query> | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --path <path>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route find symbol | positional <query> | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --path <path>, --kind <kind>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route find text | positional <query> | flags --repo <id>, --repo-root <path>, --worktree <path>, --index-dir <path>, --space <id>, --regex, --path <path>, --byte-budget <bytes>, --cursor <token>, --data-dir <path>, --json
+route guide | positional [<topic>] | flags --data-dir <path>
+route home close | positional <path> | flags --actor <actor>, --project <id>, --task <id>, --data-dir <path>, --json
+route home list | positional - | flags --project <id>, --data-dir <path>, --json
+route home open | positional [<path>] | flags --proposed, --only <path,path>, --actor <actor>, --project <id>, --task <id>, --data-dir <path>, --json
+route inbox | positional - | flags --project <id>, --actor <actor>, --data-dir <path>, --json
+route index build | positional - | flags --repo <id>, --repo-root <path>, --rev <commit>, --space <id>, --force-full, --exclude <glob>, --data-dir <path>, --json
+route index experiment | positional - | flags --task-set <path> required, --out-json <path> required, --out-table <path> required, --usage-records <path>, --offline-smoke, --data-dir <path>, --json
+route index prune | positional - | flags --repo <id>, --grace-ms <ms>, --data-dir <path>, --json
+route index status | positional - | flags --repo <id>, --index-dir <path>, --data-dir <path>, --json
+route index verify | positional - | flags --repo <id>, --data-dir <path>, --json
+route index-status | positional - | flags --repo <id>, --index-dir <path>, --space <id>, --data-dir <path>, --json
+route leader acquire | positional - | flags --project <id>, --actor <actor>, --ttl <seconds>, --agent <id>, --data-dir <path>
+route leader release | positional - | flags --project <id>, --actor <actor>, --data-dir <path>, --force
+route leader renew | positional - | flags --project <id>, --actor <actor>, --ttl <seconds>, --agent <id>, --data-dir <path>
+route leader status | positional - | flags --project <id>, --actor <actor>, --data-dir <path>
+route leader transfer | positional - | flags --project <id>, --actor <actor>, --to <id> required, --data-dir <path>, --force
+route library add | positional - | flags --root <path> required, --scope <scope>, --id <id>, --project <id>, --include <pattern>, --exclude <pattern>, --data-dir <path>, --json
+route library find | positional [<query> ...] | flags --query <text>, --library <id>, --project <id>, --limit <count>, --scope <scope>, --mode <mode>, --k <count>, --byte-budget <bytes>, --structured, --data-dir <path>, --json
+route library index | positional <library-id> | flags --project <id>, --no-embed, --retry-failed, --show-skipped, --max-model-turns <count>, --data-dir <path>, --json
+route library list | positional - | flags --scope <scope>, --project <id>, --data-dir <path>, --json
+route library remove | positional <library-id> | flags --project <id>, --data-dir <path>, --json
+route library status | positional [<library-id>] | flags --library <id>, --id <id>, --project <id>, --show-skipped, --data-dir <path>, --json
+route library wiki | positional <status|init|apply|find|lint|save|eval> | flags --wiki-id <id>, --source-id <id>, --topic <text>, --batch-file <path>, --answer-file <path>, --query <text>, --intent <intent>, --k <count>, --byte-budget <bytes>, --project <id>, --data-dir <path>, --json
+route login agy | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login codex | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login copilot | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login grok | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login logout agy | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login logout codex | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login logout copilot | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login logout grok | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login logout muse | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login muse | positional - | flags --timeout <seconds>, --confirmed, --data-dir <path>
+route login revoke codex | positional - | flags --data-dir <path>
+route login status | positional - | flags --data-dir <path>, --json
+route maintenance | positional - | flags --actor <actor>, --project <id>, --only <only>, --kind <kind>, --agent <id>, --apply-models, --no-apply-models, --force, --dry-run, --if-due, --json, --data-dir <path>
+route mcp | positional - | flags --profile <role>, --mcp-surface <v1|legacy>
+route mcp-server decide | positional <id> | flags --principal <principal> required, --approve, --deny, --rationale <text>, --lang <language>, --data-dir <path>, --json
+route mcp-server list | positional - | flags --project <id> required, --data-dir <path>, --json
+route mcp-server propose | positional - | flags --project <id> required, --actor <principal> required, --name <name> required, --purpose <text> required, --transport <stdio|http|sse> required, --command <program>, --arg <value>, --url <address>, --env <variable>, --tool <name>, --network <full|none>, --project-access <none|read|write>, --lang <language>, --data-dir <path>, --json
+route mcp-server replay | positional - | flags --project <id> required, --actor <principal> required, --lang <language>, --data-dir <path>, --json
+route mcp-server revoke | positional <id> | flags --principal <principal> required, --rationale <text>, --lang <language>, --data-dir <path>, --json
+route message resend | positional - | flags --actor <actor>, --project <id>, --id <id>, --json, --data-dir <path>
+route message retry | positional <message-id> | flags --actor <actor>, --json, --data-dir <path>
+route message send | positional <agent> <text> | flags --actor <actor>, --project <id>, --task <id>, --wait <seconds>, --json, --data-dir <path>
+route message settle | positional <message-id> | flags --actor <actor>, --outcome <done|dropped> required, --json, --data-dir <path>
+route message show | positional <message-id> | flags --actor <actor>, --project <id>, --json, --data-dir <path>
+route message withdraw | positional <message-id> | flags --actor <actor>, --json, --data-dir <path>
+route mod check | positional <folder> | flags --json, --data-dir <path>
+route mod copy | positional <source> <folder> | flags --id <id>, --json, --data-dir <path>
+route mod list | positional - | flags --project <id>, --json, --data-dir <path>
+route mod use | positional <folder-or-id> | flags --project <id>, --actor <actor>, --json, --data-dir <path>
+route models list | positional - | flags --runtime <id>, --json, --data-dir <path>
+route optimize | positional <configure|status|stop|resume|release> | flags --project <id>, --actor <actor>, --unit <code|spec>, --file <path>, --json, --data-dir <path>
+route optimize report | positional - | flags --project <id>, --by <model|effort|vendor|role|pack>, --since <date>, --json, --data-dir <path>
+route outline | positional <path> [...] | flags --kind <kind>, --byte-budget <bytes>, --response-format <concise|detailed>, --repo <id>, --index-dir <path>, --space <id>, --worktree <path>, --data-dir <path>, --json
+route project checks refresh | positional - | flags --project <id>, --check <name>, --actor <actor>, --data-dir <path>
+route project checks require | positional - | flags --project <id>, --check <name> required, --actor <actor>, --data-dir <path>
+route project checks set | positional - | flags --project <id>, --file <path> required, --actor <actor>, --data-dir <path>
+route project checks show | positional - | flags --project <id>, --actor <actor>, --data-dir <path>
+route project limits set | positional <key>=<value> [...] | flags --project <id>, --actor <actor>, --data-dir <path>
+route project limits show | positional - | flags --project <id>, --data-dir <path>
+route project limits spaces | positional - | flags --project <id>, --space <id>, --json, --data-dir <path>
+route project memory add | positional [<text>] | flags --project <id>, --text <text>, --json, --data-dir <path>
+route project memory list | positional - | flags --project <id>, --offset <bytes>, --max-bytes <bytes>, --json, --data-dir <path>
+route project memory remove | positional [<entry-id>] | flags --project <id>, --id <id>, --json, --data-dir <path>
+route project move | positional - | flags --project <id>, --repo <path> required, --actor <actor>, --data-dir <path>
+route project open | positional - | flags --actor <actor>, --name <name>, --repo <path>, --main-branch <name>, --worktree <path>, --evidence-dir <path>, --owner-agent <id>, --sandbox-checks <path>, --data-dir <path>
+route project set-main-branch | positional <name> | flags --project <id>, --actor <actor>, --data-dir <path>
+route promise add | positional <text> | flags --due <when> required, --task <id>, --request-id <id>, --project <id>, --actor <actor>, --data-dir <path>, --json
+route promise done | positional <id> | flags --project <id>, --actor <actor>, --data-dir <path>, --json
+route promise list | positional - | flags --after <id>, --project <id>, --actor <actor>, --data-dir <path>, --json
+route red-list add | positional <path-or-glob> | flags --actor <actor>, --project <id>, --data-dir <path>, --json
+route red-list list | positional - | flags --actor <actor>, --project <id>, --data-dir <path>, --json
+route red-list remove | positional <path-or-glob> | flags --actor <actor>, --project <id>, --data-dir <path>, --json
+route relations | positional <symbol> | flags --kind <callers|callees|refs|impact>, --path <path>, --depth <count>, --min-confidence <high|medium|lead>, --allow-ambiguous, --byte-budget <bytes>, --cursor <token>, --response-format <concise|detailed>, --repo <id>, --index-dir <path>, --space <id>, --worktree <path>, --data-dir <path>, --json
+route resource require | positional windows-build | flags --action <action>
+route result ack | positional - | flags --project <id>, --actor <actor>, --result <result> required, --disposition <disposition> required, --reason <reason> required, --data-dir <path>
+route review assign | positional [<task-id>] | flags --task <id>, --project <id>, --actor <actor>, --reviewer <id>, --note <note>, --focus-file <path>, --audit-of <audit-of>, --part <part>, --area <area>, --override-diversity, --json, --data-dir <path>
+route review bisect | positional - | flags --project <id> required, --base <oid> required, --members <oids> required, --integration-ref <ref> required, --actor <actor>, --data-dir <path>
+route review integrate | positional - | flags --project <id>, --actor <actor>, --json required, --data-dir <path>
+route review ledger explain | positional - | flags --task <id>, --choice <id>, --project <id>, --actor <actor>, --json, --data-dir <path>
+route review ledger export | positional - | flags --task <id> required, --project <id>, --actor <actor>, --out <path> required, --json, --data-dir <path>
+route review ledger query | positional - | flags --task <id>, --project <id>, --actor <actor>, --batch <id>, --purpose <purpose>, --limit <count>, --cursor <cursor>, --json, --data-dir <path>
+route review ledger verify | positional - | flags --bundle <path>, --project <id>, --task <id>, --json, --data-dir <path>
+route review promote | positional - | flags --project <id> required, --expect-main <oid> required, --version <n>, --task <id>, --integration-ref <ref>, --batch <id>, --expect-tip <oid>, --no-check-reason <text>, --actor <actor>, --data-dir <path>
+route review record | positional [<task-id>] | flags --task <id>, --project <id>, --actor <actor>, --reviewer <id> required, --verdict <verdict>, --summary <text>, --request <request>, --findings-file <path>, --close, --data-dir <path>
+route review verify | positional - | flags --task <id> required, --project <id>, --actor <actor>, --data-dir <path>
+route runner resume | positional - | flags --actor <actor>, --json, --data-dir <path>
+route runner run | positional - | flags --project <id>, --actor <actor>, --once, --paused, --no-restart, --data-dir <path>
+route runner start | positional - | flags --project <id>, --actor <actor>, --interval <seconds>, --paused, --no-restart, --daemon, --data-dir <path>
+route runner status | positional - | flags --project <id>, --actor <actor>, --since <cursor>, --json, --data-dir <path>
+route runner stop | positional - | flags --project <id>, --actor <actor>, --json, --keep-auto-start, --data-dir <path>
+route runner watchdog | positional - | flags --project <id>, --actor <actor>, --data-dir <path>
+route runtime community add | positional - | flags --manifest <path> required, --runtime-binary <path> required, --pin-sha256 <sha256> required, --accept-unverified required, --actor <actor> required, --data-dir <path>
+route runtime community list | positional - | flags --data-dir <path>
+route runtime community login | positional - | flags --runtime <id> required, --import <path>, --actor <actor> required, --data-dir <path>
+route runtime community remove | positional - | flags --runtime <id> required, --actor <actor> required, --data-dir <path>
+route runtime-hold clear | positional - | flags --actor <actor> required, --pool <id> required, --group <id>, --project <id>, --for <time>, --data-dir <path>
+route sandbox clear-grant | positional <record> | flags --json, --data-dir <path>
+route sandbox explain | positional - | flags --agent <id> required, --agent-sid <sid> required, --env-sid <sid> required, --login-sid <sid>, --path <path>, --json, --data-dir <path>
+route sandbox probe | positional - | flags --mode <process-container> required, --json, --data-dir <path>
+route sandbox prove | positional - | flags --data-dir <path>
+route sandbox revoke | positional - | flags --all required, --registry-key <key>, --data-dir <path>
+route sandbox setup | positional - | flags --registry-key <key>, --data-dir <path>
+route sandbox space | positional <create|retire> | flags --agent <agentId> required, --data-dir <path>
+route scorecard | positional - | flags --project <id>, --actor <actor>, --since <90m|24h|7d>, --runtime <id>, --data-dir <path>
+route search | positional <query> | flags --source <auto|code|docs>, --code-kind <all|symbol|text|file>, --docs-mode <hybrid|keyword|vector>, --path-glob <glob>, --library <id>, --byte-budget <bytes>, --cursor <token>, --response-format <concise|detailed>, --repo <id>, --index-dir <path>, --space <id>, --worktree <path>, --data-dir <path>, --json
+route session holds | positional - | flags --project <id>, --json, --data-dir <path>
+route session recover | positional - | flags --project <id> required, --session <id>, --dry-run, --json, --data-dir <path>
+route session release | positional - | flags --project <id> required, --work <ref> required, --outcome <settled|abandoned> required, --reason <text> required, --actor <actor>, --json, --data-dir <path>
+route session run | positional - | flags --agent <agentId> required, --project <id>, --actor <actor>, --model <model>, --effort <effort>, --poll-ms <ms>, --max-hops <n>, --instructions <path>, --no-instructions, --context <policy>, --run-id <id>, --data-dir <path>, --write, --once, --fresh, --ignore-quota
+route session stop | positional - | flags --agent <agentId> required, --actor <actor> required, --project <id>, --grace <duration>, --data-dir <path>, --force-unconfirmed
+route settings set | positional <key> <value> | flags --project <id>, --actor <actor>, --data-dir <path>
+route settings show | positional - | flags --project <id>, --json, --data-dir <path>
+route setup | positional - | flags --runtime-binary <path>, --runtime-list-file <path>, --operation <operation>, --lang <language>, --answers-file <path>, --review <standard|t3-only|off>, --sandbox <path>, --actor <actor>, --login-volume <path>, --login-file <path>, --login-not-before <login-not-before>, --runtime <id>, --variant <variant>, --name <name>, --id <id>, --target <target>, --confirm-unsigned-runtime, --unverified-updates <ask|auto>, --machine, --json, --defaults, --confirm, --no-project, --overwrite, --confirmed, --data-dir <path>
+route skill add | positional <folder> | flags --project <id> required, --for <role>, --actor <actor>, --data-dir <path>, --json
+route skill list | positional - | flags --project <id> required, --data-dir <path>, --json
+route skill remove | positional <name> | flags --project <id> required, --actor <actor>, --data-dir <path>, --json
+route skill route | positional - | flags --data-dir <path>, --project <id> required, --task <text> required, --top <count>, --json
+route status | positional - | flags --json, --human, --data-dir <path>
+route task close | positional <task-id> | flags --actor <actor>, --project <id>, --reason <text>, --waive-review <text>, --data-dir <path>, --force, --drop, --answered
+route task create | positional - | flags --tier <T0|T1|T2|T3>, --brief-file <path> required, --example, --depends-on <task-id>, --request-id <id>, --due <when>, --project <id>, --actor <actor>, --data-dir <path>, --json
+route task hand-over | positional <task-id> | flags --project <id>, --actor <actor>, --agent <id> required, --data-dir <path>, --json, --without-work
+route task list | positional - | flags --project <id>, --actor <actor>, --data-dir <path>, --json
+route task precheck | positional [<task-id>] | flags --project <id>, --actor <actor>, --tip <sha>, --version <n>, --key <key>, --json, --data-dir <path>
+route task reply | positional <turn-id> | flags --project <id>, --actor <actor>, --data-dir <path>
+route task report | positional <task-id> | flags --actor <actor>, --project <id>, --data-dir <path>, --json, --summary <text>, --artifact <text>, --check <text>, --owner-epoch <epoch>
+route task return | positional <task-id> | flags --project <id>, --actor <actor>, --reason <text> required, --to <seat>, --base <repaired|before-repair>, --data-dir <path>
+route task set-due | positional <task-id> [<when>] | flags --due <when>, --project <id>, --actor <actor>, --data-dir <path>, --json
+route task show | positional <task-id> | flags --project <id>, --actor <actor>, --data-dir <path>, --json, --brief-raw
+route task waive-checks | positional <task-id> | flags --actor <actor>, --project <id>, --reason <text> required, --data-dir <path>
+route task waive-dependency | positional <task-id> | flags --project <id>, --actor <actor>, --depends-on <task-id> required, --data-dir <path>
+route uninstall | positional - | flags --yes, --plan <id>, --data-dir <path>, --json
+route update | positional - | flags --check, --json, --actor <actor>
+route usage | positional - | flags --actor <actor>, --project <id>, --runtime <id>, --lang <language>, --json, --data-dir <path>
+route usage alerts | positional - | flags --actor <actor>, --project <id>, --json, --strict, --data-dir <path>
+route usage report | positional - | flags --actor <actor>, --project <id>, --from <time>, --to <time>, --group-by <group-by>, --agent <id>, --task <id>, --run <run>, --runtime <id>, --model <model>, --cost-basis <cost-basis>, --offset <count>, --limit <count>, --json, --strict, --data-dir <path>
+route usage status | positional - | flags --project <id>, --actor <actor>, --zone <zone>, --json, --data-dir <path>
+route version | positional - | flags --json
+route wait | positional - | flags --project <id>, --actor <actor>, --agent <id>, --for <for>, --since <cursor>, --timeout <seconds>, --timeout-min <minutes>, --json, --data-dir <path>
+route web fetch | positional <url> | flags --max-bytes <n>, --raw, --json, --project <id>, --actor <actor>, --data-dir <path>
+group version | subcommands
+usage version [--json] / print the wefton version and build info / 顯示 wefton 版本與建置資訊
+group backup | subcommands create restore verify
+usage backup create --output <path> --key-file <path> [--data-dir <path>]
+usage backup restore <backup-dir> --data-dir <path> --key-file <path> [--secret-key-file <path>] [--accept-unverified] [--actor <actor>]
+usage backup verify <backup-dir> --key-file <path> [--data-dir <path>]
+group batch | subcommands
+usage batch [-] [--file <path>] [--best-effort] [--request-id <id>] [--json] [--data-dir <path>] / run commands or JSON Lines in order from stdin (-) or a file / 依序執行標準輸入（-）或檔案中的指令或 JSON Lines
+group agent | subcommands ask list retire spawn set-model resume
+usage agent ask [--project <id>] [--actor <actor>] --agent <agentId> --task <id> [--task-text <text>] [--request-id <id>] [--from <sender>] [--data-dir <path>] [--model <model>] [--effort <effort>] [--context <policy>] [--run] [--require-resource <resource>] [--tier <T0..T3>] / Give an agent the stored task brief. Use --task-text to supply a missing brief. --run also runs the session inline. --require-resource works only in builds that support resource requests. / 將已儲存的任務簡報交給代理。若尚無簡報，請用 --task-text 提供。--run 會一併在線執行工作階段。--require-resource 僅適用於支援資源請求的建置。
+usage agent list [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list project seats and why a seat cannot start / 列出專案席位及無法啟動的原因
+usage agent retire [<agent>] [--agent <id-or-name>] [--actor <actor>] [--project <id>] [--data-dir <path>] [--keep-refs] [--keep-state] / retire an agent / 將代理退役
+usage agent spawn --name <name> [--task-title <title>] [--project <id>] [--actor <actor>] [--role <role>] [--runtime <runtime>] [--model <model>] [--effort <effort>] [--task-text <text>] [--from <sender>] [--request-id <id>] [--seat] [--data-dir <path>] [--author-runtime <runtime>] [--tier <T0..T3>] / first spawn the leader itself (agent spawn --role leader takes the lead; add --seat for no first turn) or elect one (leader acquire, or project open takes the lead), or pass --from, then spawn; --task-title is required except for reviewer and --seat; --seat creates the seat and queues no turn / 第一次請先建立 leader 本人（agent spawn --role leader 會自行接手領導，不排首回合就加 --seat）或選出 leader（leader acquire，或以 project open 接手領導），或指定 --from，再 spawn；--task-title 除 reviewer 與 --seat 外皆必填；--seat 只建席位不排回合
+usage agent set-model [<agent>] [--agent <id-or-name>] [--actor <actor>] [--project <id>] [--data-dir <path>] [--model <model>] [--effort <effort>] [--route-default] / set an agent's model / 設定代理的模型
+usage agent resume [<agent>] [--actor <actor>] [--project <id>] [--agent <id-or-name>] [--data-dir <path>] / resume a paused agent / 恢復已暫停的代理
+group leader | subcommands status acquire renew release transfer
+usage leader status [--project <id>] [--actor <actor>] [--data-dir <path>]
+usage leader acquire [--project <id>] [--actor <actor>] [--ttl <seconds>] [--agent <id>] [--data-dir <path>]
+usage leader renew [--project <id>] [--actor <actor>] [--ttl <seconds>] [--agent <id>] [--data-dir <path>]
+usage leader release [--project <id>] [--actor <actor>] [--data-dir <path>] [--force]
+usage leader transfer [--project <id>] [--actor <actor>] --to <id> [--data-dir <path>] [--force]
+group context | subcommands set show clear
+usage context set [--agent <id>] [--context <policy>] [--actor <actor>] [--project <id>] [--json] [--data-dir <path>]
+usage context show [--agent <id>] [--task <id>] [--context <policy>] [--role <role>] [--memory] [--offset <bytes>] [--max-bytes <bytes>] [--actor <actor>] [--project <id>] [--json] [--data-dir <path>]
+usage context clear [--agent <id>] [--project <id>] [--json] [--data-dir <path>]
+group desktop | subcommands start tree find act batch shot stop
+usage desktop start [--app <command>] [--display <number>] [--json] [--data-dir <path>] / start the turn’s private display with an optional app. Install only the packages listed by wefton doctor. / 啟動本回合的私人顯示器，可附帶應用程式。只需安裝 wefton doctor 列出的套件
+usage desktop tree [--json] [--data-dir <path>] / show the app's accessible element tree / 顯示應用程式的無障礙元素樹
+usage desktop find <text> [--json] [--data-dir <path>] / find accessible elements by text or /regex/ / 依文字或 /正則/ 尋找無障礙元素
+usage desktop act [<target>] <action> [<value>] [--append] [--replace] [--json] [--data-dir <path>] / act on a control, point or front window / 操作控制項、座標或前景視窗
+usage desktop batch - [--json] [--data-dir <path>] / run the first 24 desktop actions from stdin / 從標準輸入執行前 24 個桌面動作
+usage desktop shot [--out <path>] [--area <x,y,w,h>] [--json] [--data-dir <path>] / save a screenshot of the private display to a file / 將私人顯示的螢幕截圖存檔
+usage desktop stop [--json] [--data-dir <path>] / stop the private display session / 停止私人顯示工作階段
+group doctor | subcommands
+usage doctor [--no-canary] [--clean] [--data-dir <path>] / check the host and data directory without changing anything unless --clean (--fix on Windows) / 檢查主機與資料目錄，不變更任何狀態，除非 --clean（Windows 上為 --fix）
+group guide | subcommands
+usage guide [<topic>] [--data-dir <path>] / print the first run or one situation / 顯示入門或情境指南
+group find | subcommands symbol refs callers callees impact text files related outline
+usage find symbol <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--kind <kind>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find symbol definitions in the code index / 查詢程式碼索引中的符號定義
+usage find refs <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--kind <kind>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find symbol references in the code index / 查詢符號參考位置
+usage find callers <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find callers of a symbol / 查詢符號呼叫者
+usage find callees <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find callees of a symbol / 查詢符號被呼叫者
+usage find impact <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find transitive callers impacted by a symbol / 查詢符號影響範圍
+usage find text <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--regex] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / search repository text via trigram prefilter / 使用三元組前篩搜尋文字
+usage find files [<query>] [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--regex] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / list indexed repository files matching a filter / 列出符合條件的索引檔案
+usage find related <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / rank related code hits by identifier and symbol fusion / 綜合識別碼與符號查詢相關程式碼
+usage find outline [<query>] [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / list symbol outline for a file / 列出檔案符號大綱
+group index | subcommands build status verify prune experiment
+usage index build [--repo <id>] [--repo-root <path>] [--rev <commit>] [--space <id>] [--force-full] [--exclude <glob>] [--data-dir <path>] [--json] / build or incrementally update a code index generation / 建置或增量更新程式碼索引世代
+usage index status [--repo <id>] [--index-dir <path>] [--data-dir <path>] [--json] / show code index status and skip counters / 顯示程式碼索引狀態與略過計數
+usage index verify [--repo <id>] [--data-dir <path>] [--json] / verify immutable code index integrity / 驗證不可變程式碼索引完整性
+usage index prune [--repo <id>] [--grace-ms <ms>] [--data-dir <path>] [--json] / prune expired code index generations outside grace / 清理逾期的程式碼索引世代
+usage index experiment --task-set <path> --out-json <path> --out-table <path> [--usage-records <path>] [--offline-smoke] [--data-dir <path>] [--json] / run paired A/B code index savings experiment and emit JSON + table / 執行程式碼索引配對節省實驗並輸出 JSON 與表格
+group library | subcommands add find index list remove status wiki
+usage library add --root <path> [--scope <scope>] [--id <id>] [--project <id>] [--include <pattern>] [--exclude <pattern>] [--data-dir <path>] [--json]
+usage library find [<query> ...] [--query <text>] [--library <id>] [--project <id>] [--limit <count>] [--scope <scope>] [--mode <mode>] [--k <count>] [--byte-budget <bytes>] [--structured] [--data-dir <path>] [--json]
+usage library index <library-id> [--project <id>] [--no-embed] [--retry-failed] [--show-skipped] [--max-model-turns <count>] [--data-dir <path>] [--json]
+usage library list [--scope <scope>] [--project <id>] [--data-dir <path>] [--json]
+usage library remove <library-id> [--project <id>] [--data-dir <path>] [--json]
+usage library status [<library-id>] [--library <id>] [--id <id>] [--project <id>] [--show-skipped] [--data-dir <path>] [--json]
+usage library wiki <status|init|apply|find|lint|save|eval> [--wiki-id <id>] [--source-id <id>] [--topic <text>] [--batch-file <path>] [--answer-file <path>] [--query <text>] [--intent <intent>] [--k <count>] [--byte-budget <bytes>] [--project <id>] [--data-dir <path>] [--json] / manage and search library wikis (experimental) / 管理及搜尋知識庫維基（實驗中）
+group login | subcommands codex muse grok copilot agy logout status
+usage login codex [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Codex (Windows: approve the sign-in) / 登入 Codex（Windows：核准登入）
+usage login muse [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Muse / 登入 Muse
+usage login grok [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Grok / 登入 Grok
+usage login copilot [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to GitHub Copilot / 登入 GitHub Copilot
+usage login agy [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign in to Antigravity / 登入 Antigravity
+usage login logout agy [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's Antigravity sign-in / 登出 wefton 的 Antigravity 登入
+usage login logout codex [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's Codex sign-in / 登出 wefton 的 Codex 登入
+usage login logout copilot [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's GitHub Copilot sign-in / 登出 wefton 的 GitHub Copilot 登入
+usage login logout grok [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's Grok sign-in / 登出 wefton 的 Grok 登入
+usage login logout muse [--timeout <seconds>] [--confirmed] [--data-dir <path>] / Sign out of wefton's Muse sign-in / 登出 wefton 的 Muse 登入
+usage login status [--data-dir <path>] [--json] / Show who is signed in (Windows: Codex approval) / 顯示登入狀態（Windows：Codex 核准狀態）
+group maintenance | subcommands
+usage maintenance [--actor <actor>] [--project <id>] [--only <only>] [--kind <kind>] [--agent <id>] [--apply-models] [--no-apply-models] [--force] [--dry-run] [--if-due] [--json] [--data-dir <path>] / run a maintenance pass, or only when due with --if-due / 執行維護，或以 --if-due 僅在到期時執行
+group mcp | subcommands
+usage mcp [--profile <role>] [--mcp-surface <v1|legacy>] / serve wefton over MCP on stdin/stdout / 以 MCP 在標準輸入輸出上提供 wefton
+group message | subcommands send show withdraw retry settle resend
+usage message send <agent> <text> [--actor <actor>] [--project <id>] [--task <id>] [--wait <seconds>] [--json] [--data-dir <path>] / Tell a working agent something: into the running turn for Codex (and ACP programs that announce steering), or the next turn for other vendors / 傳話給工作中的代理：Codex（及有宣告 steering 的 ACP 程式）送進進行中的回合，其他廠商等下一回合
+usage message show <message-id> [--actor <actor>] [--project <id>] [--json] [--data-dir <path>] / Show the whole text of one message / 顯示一則訊息的完整文字
+usage message withdraw <message-id> [--actor <actor>] [--json] [--data-dir <path>]
+usage message retry <message-id> [--actor <actor>] [--json] [--data-dir <path>]
+usage message settle <message-id> [--actor <actor>] --outcome <done|dropped> [--json] [--data-dir <path>] / Settle an uncertain send as done or dropped / 將傳送結果不明的訊息結案為已完成或捨棄
+usage message resend [--actor <actor>] [--project <id>] [--id <id>] [--json] [--data-dir <path>] / Send the same message again, with an answer wanted / 將同一訊息重送一次，並要求回覆
+group mod | subcommands list check copy use
+usage mod list [--project <id>] [--json] [--data-dir <path>] / list installed mods and the project's choice / 列出已安裝的 mod 與專案的選擇
+usage mod check <folder> [--json] [--data-dir <path>] / check a mod folder without installing it / 檢查 mod 資料夾，但不安裝
+usage mod copy <source> <folder> [--id <id>] [--json] [--data-dir <path>] / copy the built-in mod as a starting point for your own / 複製內建 mod 作為自訂起點
+usage mod use <folder-or-id> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / choose the mod for a project / 選擇專案使用的 mod
+group project | subcommands open set-main-branch move limits memory checks
+usage project open [--actor <actor>] [--name <name>] [--repo <path>] [--main-branch <name>] [--worktree <path>] [--evidence-dir <path>] [--owner-agent <id>] [--sandbox-checks <path>] [--data-dir <path>]
+usage project set-main-branch <name> [--project <id>] [--actor <actor>] [--data-dir <path>] / set the project's main branch / 設定專案的主分支
+usage project move [--project <id>] --repo <path> [--actor <actor>] [--data-dir <path>] / link a moved repository to its project again / 將搬移後的儲存庫重新連結到專案
+usage project limits set <key>=<value> [...] [--project <id>] [--actor <actor>] [--data-dir <path>] / set project limits: build cache caps in GB (all projects 8-200, one project 4-50 by free disk, 5-50 stay free); kept build entry cap in entries (retention.build_cache_project_entries, default 100000); memory floor in MB under which no agent starts (a tenth of memory, 512-4096, 0 off); review.start_retry_s is the delay after a failed reviewer start (default 60 seconds) / 設定專案限制。retention.build_cache_project_gb、build_cache_total_gb：建置快取上限 GB（預設依可用磁碟空間：全部 8 至 200、單一專案 4 至 50，並保留 5 至 50 GB）；retention.build_cache_project_entries：保留建置項目數上限（預設 100000）；runner.memory_floor_mb：可用記憶體低於此值不啟動新代理（預設總量十分之一，512 至 4096 MB，0 關閉）；review.start_retry_s：審查代理啟動失敗後的重試延遲（預設 60 秒）
+usage project limits show [--project <id>] [--data-dir <path>] / show project limits / 顯示專案限制
+usage project limits spaces [--project <id>] [--space <id>] [--json] [--data-dir <path>] / list each space's quota, effective values and live usage / 列出每個空間的限額、已生效值與即時用量
+usage project memory add [<text>] [--project <id>] [--text <text>] [--json] [--data-dir <path>] / add shared project memory / 新增專案共用記憶體
+usage project memory list [--project <id>] [--offset <bytes>] [--max-bytes <bytes>] [--json] [--data-dir <path>] / list shared project memory / 列出專案共用記憶體
+usage project memory remove [<entry-id>] [--project <id>] [--id <id>] [--json] [--data-dir <path>] / remove shared project memory / 移除專案共用記憶體
+usage project checks refresh [--project <id>] [--check <name>] [--actor <actor>] [--data-dir <path>] / run the required checks on main / 在主分支上執行必要檢查
+usage project checks require [--project <id>] --check <name> [--actor <actor>] [--data-dir <path>] / require a trialed check / 將試過的檢查列為必要
+usage project checks set [--project <id>] --file <path> [--actor <actor>] [--data-dir <path>] / replace the sandbox check definitions from a file / 以檔案取代沙箱檢查定義
+usage project checks show [--project <id>] [--actor <actor>] [--data-dir <path>] / show the required checks with their definitions / 顯示必要檢查與其定義
+group red-list | subcommands add list remove
+usage red-list add <path-or-glob> [--actor <actor>] [--project <id>] [--data-dir <path>] [--json] / add a path or glob to the machine-wide red list (host only; user red entry wins over user exception) / 新增路徑或萬用字元至全機紅名單（僅限主機；使用者紅名單項目優先於使用者例外）
+usage red-list list [--actor <actor>] [--project <id>] [--data-dir <path>] [--json] / list machine-wide red-list entries and exceptions (host only, all projects) / 列出全機紅名單項目與例外（僅限主機，涵蓋所有專案）
+usage red-list remove <path-or-glob> [--actor <actor>] [--project <id>] [--data-dir <path>] [--json] / remove a user-added red-list entry (host only) / 移除使用者新增的紅名單項目（僅限主機）
+group home | subcommands open close list
+usage home open [<path>] [--proposed] [--only <path,path>] [--actor <actor>] [--project <id>] [--task <id>] [--data-dir <path>] [--json] / open one file or folder of this computer, read-only, to the project's agents (or one task's); --proposed opens what the project's files name / 將這台電腦的一個檔案或資料夾以唯讀方式開放給專案（或單一任務）的代理；--proposed 開放專案檔案所指名的路徑
+usage home close <path> [--actor <actor>] [--project <id>] [--task <id>] [--data-dir <path>] [--json] / close an opened path / 關閉已開放的路徑
+usage home list [--project <id>] [--data-dir <path>] [--json] / list the project's opened paths and what is proposed / 列出專案已開放的路徑與提議開放的路徑
+group resource | subcommands require
+usage resource require windows-build [--action <action>] / Windows build requests are unavailable in the standard release. / 標準版無法要求 Windows 建置。
+group result | subcommands ack
+usage result ack [--project <id>] [--actor <actor>] --result <result> --disposition <disposition> --reason <reason> [--data-dir <path>] / Result acknowledgement is unavailable in the standard release. Read the task instead. / 標準版無法確認結果，請查看任務。
+group review | subcommands assign bisect integrate ledger promote record verify
+usage review assign [<task-id>] [--task <id>] [--project <id>] [--actor <actor>] [--reviewer <id>] [--note <note>] [--focus-file <path>] [--audit-of <audit-of>] [--part <part>] [--area <area>] [--override-diversity] [--json] [--data-dir <path>]
+usage review bisect --project <id> --base <oid> --members <oids> --integration-ref <ref> [--actor <actor>] [--data-dir <path>] / bisect a batch failure / 二分定位批次失敗
+usage review integrate [--project <id>] [--actor <actor>] --json [--data-dir <path>] / read one JSON request from stdin (v=1, op and operation fields) / 從標準輸入讀取單一 JSON 請求，含 v=1、op 和操作欄位
+usage review ledger explain [--task <id>] [--choice <id>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / explain a model choice / 解釋模型選擇
+usage review ledger export --task <id> [--project <id>] [--actor <actor>] --out <path> [--json] [--data-dir <path>] / export a run as a verifiable bundle / 匯出可驗證的執行包
+usage review ledger query [--task <id>] [--project <id>] [--actor <actor>] [--batch <id>] [--purpose <purpose>] [--limit <count>] [--cursor <cursor>] [--json] [--data-dir <path>] / query the review ledger history / 查詢審查帳本歷史
+usage review ledger verify [--bundle <path>] [--project <id>] [--task <id>] [--json] [--data-dir <path>] / verify a run bundle or live run / 驗證執行包或即時執行
+usage review promote --project <id> --expect-main <oid> (--task <id> [--integration-ref <ref>] [--version <n>] | --batch <id> --version <n> --expect-tip <oid>) [--no-check-reason <text>] [--actor <actor>] [--data-dir <path>] / promote reviewed work to main / 推進主分支
+usage review record [<task-id>] [--task <id>] [--project <id>] [--actor <actor>] --reviewer <id> [--verdict <verdict>] [--summary <text>] [--request <request>] [--findings-file <path>] [--close] [--data-dir <path>] / record structured findings / 記錄結構化結果
+usage review verify --task <id> [--project <id>] [--actor <actor>] [--data-dir <path>] / verify a review submission / 驗證審查提交
+group models | subcommands list
+usage models list [--runtime <id>] [--json] [--data-dir <path>] / list each runtime's models and efforts / 列出各工具提供的模型與思考強度
+group runtime | subcommands community
+usage runtime community add --manifest <path> --runtime-binary <path> --pin-sha256 <sha256> --accept-unverified --actor <actor> [--data-dir <path>] / add a program that wefton has not checked (experimental) / 加入 wefton 沒有檢查過的程式（實驗中）
+usage runtime community list [--data-dir <path>] / list the added programs (experimental) / 列出加入的程式（實驗中）
+usage runtime community login --runtime <id> [--import <path>] --actor <actor> [--data-dir <path>] / sign in to an added program (experimental) / 登入加入的程式（實驗中）
+usage runtime community remove --runtime <id> --actor <actor> [--data-dir <path>] / remove an added program (experimental) / 移除加入的程式（實驗中）
+group runtime-hold | subcommands clear
+usage runtime-hold clear --actor <actor> --pool <id> [--group <id>] [--project <id>] [--for <time>] [--data-dir <path>] / clear a runtime pool hold; --project lifts pacing for it / 清除執行環境資源池暫停；--project 解除該專案的配速暫停
+group settings | subcommands show set
+usage settings show [--project <id>] [--json] [--data-dir <path>] / list each setting, its value and source / 列出每項設定、目前值與來源
+usage settings set <key> <value> [--project <id>] [--actor <actor>] [--data-dir <path>] / change one setting / 變更一項設定
+group runner | subcommands start stop status run resume watchdog
+usage runner start [--project <id>] [--actor <actor>] [--interval <seconds>] [--paused] [--no-restart] [--daemon] [--data-dir <path>]
+usage runner stop [--project <id>] [--actor <actor>] [--json] [--keep-auto-start] [--data-dir <path>]
+usage runner status [--project <id>] [--actor <actor>] [--since <cursor>] [--json] [--data-dir <path>]
+usage runner run [--project <id>] [--actor <actor>] [--once] [--paused] [--no-restart] [--data-dir <path>]
+usage runner resume [--actor <actor>] [--json] [--data-dir <path>]
+usage runner watchdog [--project <id>] [--actor <actor>] [--data-dir <path>] / requires a stall-zero-b build. Use runner status in the standard build / 需要 stall-zero-b 建置，標準版請用 runner status
+group sandbox | subcommands explain probe clear-grant prove revoke setup space
+usage sandbox explain --agent <id> --agent-sid <sid> --env-sid <sid> [--login-sid <sid>] [--path <path>] [--json] [--data-dir <path>] / check access under the agent token without starting a process / 以代理身分檢查存取權限，不啟動任何程序
+usage sandbox probe --mode <process-container> [--json] [--data-dir <path>] / prove or refuse the optional process-container mode on this Windows build / 在此 Windows 組建上驗證或拒絕選用的 process-container 模式
+usage sandbox clear-grant <record> [--json] [--data-dir <path>] / remove a grant record that blocks new spaces once its owner has exited / 在擁有程序結束後，移除阻擋新空間的授權紀錄
+usage sandbox prove [--data-dir <path>] / run the canary space probes and report each one / 執行金絲雀空間探測並逐項回報
+usage sandbox revoke --all [--registry-key <key>] [--data-dir <path>] / remove every wefton access entry / 移除所有 wefton 存取項目
+usage sandbox setup [--registry-key <key>] [--data-dir <path>] / set up the Windows sandbox identities and access entries / 設定 Windows 沙盒身分與存取項目
+usage sandbox space <create|retire> --agent <agentId> [--data-dir <path>] / create or delete an agent space with its recorded access entries / 建立或刪除代理空間及其記錄的存取項目
+group optimize | subcommands report
+usage optimize <configure|status|stop|resume|release> [--project <id>] [--actor <actor>] [--unit <code|spec>] [--file <path>] [--json] [--data-dir <path>] / configure, status, stop, resume or release (experimental) / 設定、狀態、停止、繼續或解除暫停（實驗中）
+usage optimize report [--project <id>] [--by <model|effort|vendor|role|pack>] [--since <date>] [--json] [--data-dir <path>] / compare task outcomes by tier / 按任務等級比較成果
+group scorecard | subcommands
+usage scorecard [--project <id>] [--actor <actor>] [--since <90m|24h|7d>] [--runtime <id>] [--data-dir <path>] / show the project scorecard / 顯示專案記分板
+group session | subcommands run recover holds release
+usage session run --agent <agentId> [--project <id>] [--actor <actor>] [--model <model>] [--effort <effort>] [--poll-ms <ms>] [--max-hops <n>] [--instructions <path>] [--no-instructions] [--context <policy>] [--run-id <id>] [--data-dir <path>] [--write] [--once] [--fresh] [--ignore-quota] / run an agent session / 執行代理工作階段
+usage session recover --project <id> [--session <id>] [--dry-run] [--json] [--data-dir <path>] / recover interrupted work / 復原中斷的工作
+usage session holds [--project <id>] [--json] [--data-dir <path>] / list held work / 列出暫停的工作
+usage session release --project <id> --work <ref> --outcome <settled|abandoned> --reason <text> [--actor <actor>] [--json] [--data-dir <path>] / resolve held work / 解除工作暫停
+usage session stop --agent <agentId> --actor <actor> [--project <id>] [--grace <duration>] [--data-dir <path>] [--force-unconfirmed] / stop an agent session / 停止代理工作階段
+group uninstall | subcommands
+usage uninstall [--yes] [--plan <id>] [--data-dir <path>] [--json] / preview removal of this program and its autostart files, keeping all data / 預覽移除此程式及其自動啟動檔案，保留所有資料
+group update | subcommands
+usage update [--check] [--json] [--actor <actor>] / check for or install the newest wefton release / 檢查或安裝最新版 wefton
+group skill | subcommands add list remove route
+usage skill add <folder> --project <id> [--for <role>] [--actor <actor>] [--data-dir <path>] [--json] / approve a skill's folder (SKILL.md and its files) as it is now, for the project's agents or one role / 以目前內容核准技能資料夾（SKILL.md 與其檔案），供專案的代理或單一角色使用
+usage skill list --project <id> [--data-dir <path>] [--json] / list the project's skills and whether their folders changed / 列出專案的技能及資料夾是否已變更
+usage skill remove <name> --project <id> [--actor <actor>] [--data-dir <path>] [--json] / take an approval back; the folder stays / 收回核准；資料夾保留
+usage skill route [--data-dir <path>] --project <id> --task <text> [--top <count>] [--json] / show which skills a task's text finds / 顯示任務文字會找到哪些技能
+group setup | subcommands
+usage setup [--runtime-binary <path>] [--runtime-list-file <path>] [--operation <operation>] [--lang <language>] [--answers-file <path>] [--review <standard|t3-only|off>] [--sandbox <path>] [--actor <actor>] [--login-volume <path>] [--login-file <path>] [--login-not-before <login-not-before>] [--runtime <id>] [--name <name>] [--id <id>] [--target <target>] [--confirm-unsigned-runtime] [--unverified-updates <ask|auto>] [--machine] [--json] [--defaults] [--confirm] [--no-project] [--overwrite] [--confirmed] [--data-dir <path>] / initialize the data directory, sandbox config and sign-in / 初始化資料目錄、沙盒設定與登入
+group status | subcommands
+usage status [--json] [--human] [--data-dir <path>] / show data directory, project and plugin status / 顯示資料目錄、專案與外掛狀態
+group inbox | subcommands
+usage inbox [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / show what waits for the leader, each with its next command / 顯示等待負責人的事項與下一步
+group task | subcommands close precheck report create show reply waive-checks return list hand-over set-due waive-dependency
+usage task close <task-id> [--actor <actor>] [--project <id>] [--reason <text>] [--waive-review <text>] [--data-dir <path>] [--force] [--drop] [--answered]
+usage task precheck [<task-id>] [--project <id>] [--actor <actor>] [--tip <sha>] [--version <n>] [--key <key>] [--json] [--data-dir <path>] / run the assigned task’s checks as its agent / 由負責代理執行任務檢查
+usage task report <task-id> [--actor <actor>] [--project <id>] [--data-dir <path>] [--json] [--summary <text>] [--artifact <text>] [--check <text>] [--owner-epoch <epoch>] / submit the worker’s result and check evidence / 提交工作者結果與檢查證據
+usage task create [--tier <T0|T1|T2|T3>] --brief-file <path> [--example] [--depends-on <task-id>] [--request-id <id>] [--due <when>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json]
+usage task show <task-id> [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] [--brief-raw]
+usage task reply <turn-id> [--project <id>] [--actor <actor>] [--data-dir <path>]
+usage task waive-checks <task-id> [--actor <actor>] [--project <id>] --reason <text> [--data-dir <path>]
+usage task return <task-id> [--project <id>] [--actor <actor>] --reason <text> [--data-dir <path>]
+usage task list [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list the tasks of a project / 列出專案的任務
+usage task hand-over <task-id> [--project <id>] [--actor <actor>] --agent <id> [--data-dir <path>] [--json] [--without-work] / give a task to another seat / 將任務移交給另一席位
+usage task set-due <task-id> [<when>] [--due <when>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / set the task deadline / 設定任務到期時間
+usage task waive-dependency <task-id> [--project <id>] [--actor <actor>] --depends-on <task-id> [--data-dir <path>]
+group promise | subcommands add list done
+usage promise add <text> --due <when> [--task <id>] [--request-id <id>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / record a promise with a due time / 記錄有到期時間的承諾
+usage promise list [--after <id>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list the project's promises / 列出專案的承諾
+usage promise done <id> [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / mark a promise done / 將承諾標記為已完成
+group usage | subcommands status report alerts
+usage usage [--actor <actor>] [--project <id>] [--runtime <id>] [--lang <language>] [--json] [--data-dir <path>]
+usage usage status [--project <id>] [--actor <actor>] [--zone <zone>] [--json] [--data-dir <path>] / show usage status / 顯示用量狀態
+usage usage report [--actor <actor>] [--project <id>] [--from <time>] [--to <time>] [--group-by <group-by>] [--agent <id>] [--task <id>] [--run <run>] [--runtime <id>] [--model <model>] [--cost-basis <cost-basis>] [--offset <count>] [--limit <count>] [--json] [--strict] [--data-dir <path>]
+usage usage alerts [--actor <actor>] [--project <id>] [--json] [--strict] [--data-dir <path>]
+group wait | subcommands
+usage wait [--project <id>] [--actor <actor>] [--agent <id>] [--for <for>] [--since <cursor>] [--timeout <seconds>] [--timeout-min <minutes>] [--json] [--data-dir <path>] / wait for events by cursor and print the next cursor / 依游標等待事件並列印下一個游標
+group dispatch | subcommands plan launch show record telemetry check
+usage dispatch plan [--tier <T0|T1|T2|T3>] [--project <id>] [--actor <actor>] [--goal <text>] [--task <task-id>] [--file <path>] [--est-lines <n>] [--part <spec>] [--inflight-file <path>] [--no-cross-vendor] [--json] [--data-dir <path>]
+usage dispatch launch [--project <id>] [--actor <actor>] [--plan <plan-id>] [--role <worker|reviewer>] [--name <name>] [--effort <effort>] [--json] [--data-dir <path>]
+usage dispatch show [--plan <plan-id>] [--json] [--data-dir <path>]
+usage dispatch record [--project <id>] [--actor <actor>] [--goal-id <id>] [--task-id <id>] [--attempt-id <id>] [--kind <worker|review>] [--plan-id <plan-id>] [--runtime <runtime>] [--model <model>] [--effort <effort>] [--tier <tier>] [--wall-seconds <n>] [--verdict <verdict>] [--quota-pct <pct>] [--cost-usd <usd>] [--json] [--data-dir <path>]
+usage dispatch telemetry [--project <id>] [--actor <actor>] [--idle-minutes <minutes>] [--throughput-minimum <n>] [--throughput-window-minutes <minutes>] [--json] [--data-dir <path>]
+usage dispatch check [--project <id>] [--actor <actor>] [--tier <tier>] [--elapsed-minutes <minutes>] [--json] [--data-dir <path>]
+group search | subcommands
+usage search <query> [--source <auto|code|docs>] [--code-kind <all|symbol|text|file>] [--docs-mode <hybrid|keyword|vector>] [--path-glob <glob>] [--library <id>] [--byte-budget <bytes>] [--cursor <token>] [--response-format <concise|detailed>] [--repo <id>] [--index-dir <path>] [--space <id>] [--worktree <path>] [--data-dir <path>] [--json] / search code and documents with labelled sections / 以標示區段搜尋程式碼與文件
+group api-route | subcommands set list check remove route-add route-remove route-order route-limits
+usage api-route set --provider <id> [--model <id>] [--base-url <url>] [--actor <actor>] [--json] [--data-dir <path>] / store an API key and model route / 儲存 API 金鑰與模型路由
+usage api-route list [--json] [--actor <actor>] [--data-dir <path>] / list routes, never keys / 列出路由，不含金鑰
+usage api-route check --provider <id> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / try the key with one to three small requests / 以一到三個小型請求檢查金鑰
+usage api-route remove --provider <id> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / remove a route and its key / 移除路由與金鑰
+usage api-route route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / add a provider entry to a route / 新增供應商項目到路由
+usage api-route route-remove --route <name> --provider <id> [--model <id>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / remove a provider entry from a route / 從路由移除供應商項目
+usage api-route route-order --route <name> --provider <id> [--model <id>] --position <n> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / move a route entry to a new position / 移動路由項目的順序
+usage api-route route-limits --route <name> [--turn-tokens <count|off>] [--day-tokens <count|off>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / show or set a route's token limits / 顯示或設定路由的用量上限
+group relations | subcommands
+usage relations <symbol> [--kind <callers|callees|refs|impact>] [--path <path>] [--depth <count>] [--min-confidence <high|medium|lead>] [--allow-ambiguous] [--byte-budget <bytes>] [--cursor <token>] [--response-format <concise|detailed>] [--repo <id>] [--index-dir <path>] [--space <id>] [--worktree <path>] [--data-dir <path>] [--json] / callers, callees, references or impact for one symbol / 查詢單一符號的呼叫關係與影響
+group outline | subcommands
+usage outline <path> [...] [--kind <kind>] [--byte-budget <bytes>] [--response-format <concise|detailed>] [--repo <id>] [--index-dir <path>] [--space <id>] [--worktree <path>] [--data-dir <path>] [--json] / line ranges and signatures for 1-5 files / 列出 1 至 5 個檔案的行號範圍與簽名
+group index-status | subcommands
+usage index-status [--repo <id>] [--index-dir <path>] [--space <id>] [--data-dir <path>] [--json] / index and library status in one read / 一次讀取索引與知識庫狀態
+group mcp-server | subcommands propose decide revoke list replay
+usage mcp-server propose --project <id> --actor <principal> --name <name> --purpose <text> --transport <stdio|http|sse> [--command <program>] [--arg <value>] [--url <address>] [--env <variable>] [--tool <name>] [--network <full|none>] [--project-access <none|read|write>] [--lang <language>] [--data-dir <path>] [--json] / propose a tool server; network full shares this machine's network: internet and local services (experimental) / 提議一個工具伺服器；network full 共用這台機器的網路：網際網路和本地服務（實驗中）
+usage mcp-server decide <id> --principal <principal> [--approve] [--deny] [--rationale <text>] [--lang <language>] [--data-dir <path>] [--json] / approve or deny a proposed tool server (experimental) / 核准或拒絕提議的工具伺服器（實驗中）
+usage mcp-server revoke <id> --principal <principal> [--rationale <text>] [--lang <language>] [--data-dir <path>] [--json] / take back the approval of a tool server (experimental) / 撤回工具伺服器的核准（實驗中）
+usage mcp-server list --project <id> [--data-dir <path>] [--json] / list the tool servers of a project (experimental) / 列出專案的工具伺服器（實驗中）
+usage mcp-server replay --project <id> --actor <principal> [--lang <language>] [--data-dir <path>] [--json] / finish decisions that were interrupted (experimental) / 完成中斷的決定（實驗中）
+group web | subcommands fetch
+usage web fetch <url> [--max-bytes <n>] [--raw] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>]
+group browser | subcommands open snap find act shot close batch
+usage browser open <url> [--keep <name>] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / open a web page / 開啟網頁
+usage browser snap [--all] [--interactive] [--depth <n>] [--scope <ref>] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / list the elements of the page; a snapshot is approximate: button borders and backgrounds are not drawn, so read the text, not the pixels / 列出網頁上的元素；快照只是近似：按鈕的框線和背景不會畫出來，請讀文字，不要看畫面
+usage browser find <text> [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / find elements by their text / 依文字尋找元素
+usage browser act <ref> <action> [value] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / act on an element of the page / 操作網頁上的元素
+usage browser shot [--full] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / take a screenshot of the page / 擷取網頁畫面
+usage browser close [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / close the browser / 關閉瀏覽器
+usage browser batch - [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / run form actions from stdin with one final snapshot / 從標準輸入執行表單操作，最後取得一次快照
+subcommands backup |
+windows-target linux backup | Native
+windows-target windows backup | LinuxOnly
+windows-target macos backup | LinuxOnly
+subcommands task | close precheck report create show reply waive-checks return list hand-over set-due waive-dependency
+windows-target linux task | Native
+windows-target windows task | LinuxOnly
+windows-target macos task | LinuxOnly
+subcommands wait |
+windows-target linux wait | Native
+windows-target windows wait | LinuxOnly
+windows-target macos wait | LinuxOnly
+subcommands message | send show withdraw retry settle resend
+windows-target linux message | Native
+windows-target windows message | LinuxOnly
+windows-target macos message | LinuxOnly
+subcommands mod | list check copy use
+windows-target linux mod | Native
+windows-target windows mod | LinuxOnly
+windows-target macos mod | LinuxOnly
+subcommands resource | require
+windows-target linux resource | Native
+windows-target windows resource | LinuxOnly
+windows-target macos resource | LinuxOnly
+subcommands result | ack
+windows-target linux result | Native
+windows-target windows result | LinuxOnly
+windows-target macos result | LinuxOnly
+subcommands agent | ask list retire spawn set-model resume
+windows-target linux agent | Native
+windows-target windows agent | WinStateRoute
+windows-target macos agent | WinStateRoute
+subcommands dispatch | plan launch show record telemetry check
+windows-target linux dispatch | Native
+windows-target windows dispatch | LinuxOnly
+windows-target macos dispatch | LinuxOnly
+subcommands doctor |
+windows-target linux doctor | Native
+windows-target windows doctor | Native
+windows-target macos doctor | LinuxOnly
+subcommands find | symbol refs callers callees impact text files related outline
+windows-target linux find | Native
+windows-target windows find | LinuxOnly
+windows-target macos find | LinuxOnly
+subcommands index | build status verify prune experiment
+windows-target linux index | Native
+windows-target windows index | LinuxOnly
+windows-target macos index | LinuxOnly
+subcommands guide |
+windows-target linux guide | Native
+windows-target windows guide | Native
+windows-target macos guide | Native
+subcommands mcp |
+windows-target linux mcp | Native
+windows-target windows mcp | Native
+windows-target macos mcp | Native
+subcommands desktop | start tree find act batch shot stop
+windows-target linux desktop | Native
+windows-target windows desktop | LinuxOnly
+windows-target macos desktop | LinuxOnly
+subcommands leader | status acquire renew release transfer
+windows-target linux leader | Native
+windows-target windows leader | Native
+windows-target macos leader | LinuxOnly
+subcommands context | set show clear
+windows-target linux context | Native
+windows-target windows context | Native
+windows-target macos context | Native
+subcommands library | add find index list remove status wiki
+windows-target linux library | Native
+windows-target windows library | Native
+windows-target macos library | Native
+subcommands login | codex muse grok copilot agy logout status
+windows-target linux login | Native
+windows-target windows login | Native
+windows-target macos login | LinuxOnly
+subcommands maintenance |
+windows-target linux maintenance | Native
+windows-target windows maintenance | Native
+windows-target macos maintenance | LinuxOnly
+subcommands project | open set-main-branch move limits memory checks
+windows-target linux project | Native
+windows-target windows project | WinStateRoute
+windows-target macos project | WinStateRoute
+subcommands promise | add list done
+windows-target linux promise | Native
+windows-target windows promise | Native
+windows-target macos promise | LinuxOnly
+subcommands red-list | add list remove
+windows-target linux red-list | Native
+windows-target windows red-list | Native
+windows-target macos red-list | LinuxOnly
+subcommands home | open close list
+windows-target linux home | Native
+windows-target windows home | Native
+windows-target macos home | LinuxOnly
+subcommands review | assign bisect integrate ledger promote record verify
+windows-target linux review | Native
+windows-target windows review | LinuxOnly
+windows-target macos review | LinuxOnly
+subcommands runner | start stop status run resume watchdog
+windows-target linux runner | Native
+windows-target windows runner | LinuxOnly
+windows-target macos runner | LinuxOnly
+subcommands runtime | community
+windows-target linux runtime | Native
+windows-target windows runtime | LinuxOnly
+windows-target macos runtime | LinuxOnly
+subcommands runtime-hold | clear
+windows-target linux runtime-hold | Native
+windows-target windows runtime-hold | Native
+windows-target macos runtime-hold | LinuxOnly
+subcommands usage | status report alerts
+windows-target linux usage | Native
+windows-target windows usage | EffectFree
+windows-target macos usage | EffectFree
+subcommands sandbox | explain probe clear-grant prove revoke setup space
+windows-target linux sandbox | Native
+windows-target windows sandbox | Native
+windows-target macos sandbox | LinuxOnly
+subcommands optimize | report
+windows-target linux optimize | Native
+windows-target windows optimize | Native
+windows-target macos optimize | Native
+subcommands scorecard |
+windows-target linux scorecard | Native
+windows-target windows scorecard | EffectFree
+windows-target macos scorecard | EffectFree
+subcommands session | run recover holds release
+windows-target linux session | Native
+windows-target windows session | LinuxOnly
+windows-target macos session | LinuxOnly
+subcommands skill | add list remove route
+windows-target linux skill | Native
+windows-target windows skill | LinuxOnly
+windows-target macos skill | LinuxOnly
+subcommands mcp-server | propose decide revoke list replay
+windows-target linux mcp-server | Native
+windows-target windows mcp-server | LinuxOnly
+windows-target macos mcp-server | LinuxOnly
+subcommands setup |
+windows-target linux setup | Native
+windows-target windows setup | WinProbeCheck
+windows-target macos setup | WinProbeCheck
+subcommands status |
+windows-target linux status | Native
+windows-target windows status | WinStateRoute
+windows-target macos status | WinStateRoute
+subcommands inbox |
+windows-target linux inbox | Native
+windows-target windows inbox | Native
+windows-target macos inbox | Native
+subcommands search |
+windows-target linux search | Native
+windows-target windows search | LinuxOnly
+windows-target macos search | LinuxOnly
+subcommands relations |
+windows-target linux relations | Native
+windows-target windows relations | LinuxOnly
+windows-target macos relations | LinuxOnly
+subcommands outline |
+windows-target linux outline | Native
+windows-target windows outline | LinuxOnly
+windows-target macos outline | LinuxOnly
+subcommands index-status |
+windows-target linux index-status | Native
+windows-target windows index-status | LinuxOnly
+windows-target macos index-status | LinuxOnly
+subcommands uninstall |
+windows-target linux uninstall | Native
+windows-target windows uninstall | LinuxOnly
+windows-target macos uninstall | LinuxOnly
+subcommands update |
+windows-target linux update | Native
+windows-target windows update | LinuxOnly
+windows-target macos update | LinuxOnly
+subcommands settings | show set
+windows-target linux settings | Native
+windows-target windows settings | LinuxOnly
+windows-target macos settings | LinuxOnly
+subcommands models | list
+windows-target linux models | Native
+windows-target windows models | LinuxOnly
+windows-target macos models | LinuxOnly
+subcommands web | fetch
+windows-target linux web | Native
+windows-target windows web | LinuxOnly
+windows-target macos web | LinuxOnly
+subcommands browser | open snap find act shot close batch
+windows-target linux browser | Native
+windows-target windows browser | LinuxOnly
+windows-target macos browser | LinuxOnly
+subcommands api-route | set list check remove route-add route-remove route-order route-limits
+windows-target linux api-route | Native
+windows-target windows api-route | LinuxOnly
+windows-target macos api-route | LinuxOnly
+subcommands version |
+windows-target linux version | Native
+windows-target windows version | LinuxOnly
+windows-target macos version | LinuxOnly
+subcommands batch |
+windows-target linux batch | Native
+windows-target windows batch | Native
+windows-target macos batch | LinuxOnly
+subcommands no-such-group |
+windows-target linux no-such-group | Native
+windows-target windows no-such-group | LinuxOnly
+windows-target macos no-such-group | LinuxOnly
+windows-list ALL_GROUPS | agent context doctor guide inbox library login maintenance mcp mcp-server mod optimize project promise review runner runtime-hold scorecard session setup skill status usage
+windows-list LIFTED_GROUPS | setup
+windows-list STATE_GROUPS | agent project status
+probe sandbox | UsageError | setup-hint false
+probe sandbox explain | UsageError | setup-hint false
+probe sandbox probe | UsageError | setup-hint false
+probe sandbox clear-grant | UsageError | setup-hint false
+probe sandbox no-such-word | UsageError | setup-hint false

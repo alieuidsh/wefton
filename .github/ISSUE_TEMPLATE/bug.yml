@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a problem with wefton
+body:
+  - type: markdown
+    attributes:
+      value: Do not post keys, sign-in details, or private code. Report security problems privately as described in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: wefton version
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of wefton doctor
+      description: Remove secrets and private information before posting.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true

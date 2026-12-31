@@ -1,0 +1,24 @@
+# S7 of check-src: folder creates below the data folder outside the must-exist pin.
+# Steady-state creates go through DataDirPin::create_below, sqlite_engine::open_pinned or
+# open_pinned_file_store. Listed here: first use, setup and restore, or paths outside the data folder.
+crates/storage/src/st_sqlite_engine.rs 3 unpinned first-use open and publication lock files (file-level, never sqlite writes); pinned opens go through open_pinned
+crates/storage/src/st_store/project_locks.rs 2 unpinned first-use locks dir; pinned stores go through the pin
+crates/storage/src/st_sqlite_crud.rs 1 unpinned first-use and read path; pinned stores go through open_pinned
+crates/storage/src/st_store/command.rs 1 unpinned first-use path; pinned stores go through open_pinned
+crates/storage/src/st_sqlite_audited.rs 2 unpinned first-use path and barrier lock files (file-level, never sqlite writes); pinned when the store is
+crates/storage/src/st_obligation_relay.rs 3 unpinned first-use paths and barrier lock files (file-level, never sqlite writes); pinned when the store is
+crates/storage/src/st_sqlite_recovery.rs 1 unpinned first-use barrier lock files (file-level, never sqlite writes); pinned when the store is
+crates/storage/src/st_store.rs 1 unpinned first-use project node; pinned nodes go through open_pinned_file_store
+crates/wefton/src/app_entry/setup_sandbox_init.rs 3 setup creates the data folder (the one first-use command)
+crates/wefton/src/app_entry/setup_real.rs 1 setup data_dir step creates the data folder
+crates/wefton/src/app_entry/runtime_fetch.rs 2 setup first-use fetch; steady-state fetch pins
+crates/wefton/src/runtime_community_command.rs 1 system temp scratch publication dir, outside the data folder
+crates/wefton/src/commands/mod_command.rs 1 user-chosen copy destination, outside the data folder
+crates/wefton/src/browser_session.rs 4 socket dirs and the sandbox browser session dirs (root, control) in the sandbox temp folder, outside the data folder
+crates/wefton/src/turn_supervisor.rs 1 turn first-use: the supervisor's control folder in its own turn folder, which ends with the turn
+crates/wefton/src/app_entry/n01_check_profile.rs 2 n01 check first touch: sandbox tmp and verify probe dirs below the data folder; n01 owns the paths
+crates/wefton/src/n01_integrate_owed.rs 1 n01 check first touch: scratch clone tmp below the data folder; n01 owns the path
+crates/wefton/src/n01_integrate_run.rs 1 n01 check first touch: scratch clone tmp below the data folder; n01 owns the path
+crates/wefton/src/n01_integrate_stack.rs 1 n01 check first touch: scratch clone tmp below the data folder; n01 owns the path
+crates/wefton/src/project_checks_command.rs 1 n01 check first touch: main-export tmp below the data folder; n01 owns the path
+crates/wefton/src/runner_soak_leak.rs 1 test-runtime fault injection only: soak temp parent below the data folder when WEFTON_TEST_SOAK_LEAK=dir; the leak tests own the path

@@ -1,0 +1,34 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview record [<task-id>] [--task <id>] [--project <id>] [--actor <actor>] --reviewer <id> [--verdict <verdict>] [--summary <text>] [--request <request>] [--findings-file <path>] [--close] [--data-dir <path>] / record structured findings / 記錄結構化結果\nPurpose / 用途: record structured findings / 記錄結構化結果\nOptions / 選項:\n  [<task-id>] (positional / 位置參數)\n  --task <id>: task id / 任務編號\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --reviewer <id> (required / 必要): reviewer id / 審查者編號\n  --verdict <verdict>: verdict / 判定\n  --summary <text>: summary / 摘要\n  --request <request>: follow-up request / 後續請求\n  --findings-file <path>: findings file path / 結果檔案路徑\n  --close: close on PASS / 通過時結案\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review record task-7 --project demo --actor human:you --reviewer reviewer1 --verdict PASS --summary \"Lease accounting matches the ledger.\" --close\nNext: Verify the review submission / 下一步：驗證審查提交\n  wefton review verify --task task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "golden",
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden",
+      "--reviewer",
+      "golden",
+      "--verdict",
+      "PASS"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": ""
+  }
+}

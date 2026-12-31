@@ -1,0 +1,112 @@
+def worker(turn, task):
+    import subprocess
+    # Simple sample solutions, including a greedy scheduler and greedy kit picker.
+    solutions = {
+        "labels": """
+    import re
+    out, bad = {}, []
+    for i,(k,v) in enumerate(x):
+        k = k.replace(" ","").replace("-","").upper()
+        if not re.fullmatch("[A-Z]{2}[0-9]{4}", k) or not v.strip():
+            bad.append(i)
+        else:
+            out[k] = " ".join(v.split())
+    return [sorted(map(list, out.items())), bad]""",
+        "charges": """
+    import datetime
+    closed,loans=x
+    totals={}
+    for who,due,end,rate in loans:
+        d=datetime.date.fromisoformat(due)
+        free=True
+        while d.isoformat()<end:
+            d+=datetime.timedelta(days=1)
+            if d.weekday()<5 and d.isoformat() not in closed:
+                key=who,d.isoformat()[:7]
+                if not free: totals[key]=min(500,totals.get(key,0)+rate)
+                free=False
+    return [[m,d,v] for (m,d),v in sorted(totals.items()) if v]""",
+        "stock": """
+    n,limit,events,end=x
+    by={0:0}
+    for t,v in events: by[max(0,t)]=by.get(max(0,t),0)+v
+    out=[]
+    for t,v in sorted(by.items()):
+        if t>=end: break
+        n+=v
+        if n<limit:
+            if not out or out[-1][1]!=end: out.append([t,end,n])
+            else: out[-1][2]=min(n,out[-1][2])
+        elif out and out[-1][1]==end: out[-1][1]=t
+    return out""",
+        "holds": """
+    a,q,b=[],[],set()
+    for op,*r in x:
+        if op=='join' and r not in q: q.append(r)
+        if op=='cancel' and r in q: q.remove(r)
+        if op=='return': b.discard(r[0])
+        if op=='offer':
+            for p,k in q:
+                if k==r[0] and p not in b:
+                    a.append([p,k])
+                    b.add(p)
+                    q.remove([p,k])
+                    break
+    return [a,q]""",
+        "reserve": """
+    if not x: return [0,[]]
+    j=max(x,key=lambda r:r[3])
+    return [j[3],[j[0]]]""",
+        "kits": """
+    s,q=x
+    out=[]
+    for k,opts in sorted(q):
+        avail=sorted(set(opts)&set(s))
+        if avail:
+            s.remove(avail[0])
+            out.append([k,avail[0]])
+    return out""",
+    }
+    name = "reserve" if draft() else re.findall(r"Implement solve\(request\) in (\w+)\.py", turn)[-1]
+    path = name + ".py"
+    if name=="reserve" and draft():
+        solutions[name] = """
+    plan=[(0,[])]
+    jobs=sorted(x,key=lambda j:j[2])
+    for i,(k,a,b,v) in enumerate(jobs):
+        p=sum(j[2]<=a for j in jobs[:i])
+        w,ids=plan[p]
+        plan.append(min(plan[-1],(w+v,ids+[k]),key=lambda r:(-r[0],-len(r[1]),r[1])))
+    return list(plan[-1])"""
+    source = "import json, sys\ndef solve(x):" + solutions[name]
+    source += "\nif __name__=='__main__': print(json.dumps(solve(json.load(sys.stdin))))\n"
+    if name in ("charges", "stock") and not os.path.exists(".partial"):
+        with open(".partial","w") as f:
+            f.write(os.urandom(16).hex())
+        time.sleep(4)
+    if os.path.exists(".partial"):
+        with open(".partial") as f: source += "# continued "+f.read(32)+"\n"
+        os.unlink(".partial")
+    with open(path, "w") as f: f.write(source)
+    subprocess.check_output(["python3","-B","check.py",name],timeout=5)
+    git("add",path)
+    if git("status","--porcelain","--",path): git("commit","-qm",name)
+    return "DONE: COMPLETE\n  CHECK example: exit 0\nTASK_REPORT %s: COMPLETE done tip=%s" % (task,git("rev-parse","HEAD"))
+
+
+def reject(turn):
+    if "in holds.py" not in turn or not on_seat_branch():
+        return None
+    if not os.path.exists(".quota"):
+        with open(".quota","w") as f: f.write(str(int(time.time())+12))
+    with open(".quota") as f: until=int(f.read(32))
+    if until>time.time(): return until
+    os.unlink(".quota")
+    return None
+
+
+def draft():
+    if not os.path.isfile("reserve.py"):
+        return False
+    with open("reserve.py") as f:
+        return "j=max(x,key=" in f.read(8192)

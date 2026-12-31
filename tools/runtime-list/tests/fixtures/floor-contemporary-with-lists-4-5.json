@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "sequence": 0,
+  "expires_at": "9999-12-31T23:59:59Z",
+  "deny": [],
+  "issued_at": "2026-11-21T00:00:00Z",
+  "clis": [{
+    "runtime_id": "openai.codex",
+    "protocol_id": "openai.codex.app-server.v2",
+    "min_version": "0.163.0",
+    "vendor_evidence_kind": "npm-registry-signature",
+    "npm_package": "@openai/codex",
+    "versions": [{
+      "version": "0.163.0",
+      "admission": "signed",
+      "platforms": [{
+        "os": "linux", "arch": "x86_64",
+        "npm_platform_version": "0.163.0-linux-x64",
+        "archive_sri": "sha512-uwRaOsrYogLQhcxAM/GoeWrw0QIWEMRo7c9gM8sKAviVkZQHlu9kRLJ5PkufbV+ABGjyZgIwiFdJ0LCJ0N6e8w==",
+        "package_root": "package/vendor/x86_64-unknown-linux-musl",
+        "executable": {"relpath": "bin/codex", "sha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215"},
+        "helpers": [
+          {"name": "codex-code-mode-host", "relpath": "bin/codex-code-mode-host", "sha256": "8724d73ec190536233ab4628d24a071bfbcf27e5124f08fe35129f26fe48b916", "gates_nested_sandbox_off": true},
+          {"name": "bwrap", "relpath": "codex-resources/bwrap", "sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c", "gates_nested_sandbox_off": true},
+          {"name": "rg", "relpath": "codex-path/rg", "sha256": "e62198eb19b136b88c330af83647b5a962cb99b6b1f066758568f12de1974849", "gates_nested_sandbox_off": false}
+        ]
+      }, {
+        "os": "windows", "arch": "x86_64",
+        "npm_platform_version": "0.163.0-win32-x64",
+        "archive_sri": "sha512-QQGQ/q9dCJ5C5jqhgFrwycpWG3szIyFNThMiKl6hYtu6N/eM3Qd7StesgnCFAfzVED8IkE3N3oH71szzcludqw==",
+        "package_root": "package/vendor/x86_64-pc-windows-msvc",
+        "executable": {"relpath": "bin/codex.exe", "sha256": "2692c8c7bb2cf8b0aefe638741fc90236f4b824c59578ce84994f9de58200993"},
+        "helpers": [
+          {"name": "codex-code-mode-host", "relpath": "bin/codex-code-mode-host.exe", "sha256": "07f3869f0849cd54b31cec1f86ec796f004501bd3a215135c1facc883a2b9988", "gates_nested_sandbox_off": true},
+          {"name": "rg", "relpath": "codex-path/rg.exe", "sha256": "14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680", "gates_nested_sandbox_off": false}
+        ]
+      }]
+    }]
+  }]
+}

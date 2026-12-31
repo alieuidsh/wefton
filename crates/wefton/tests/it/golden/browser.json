@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbrowser open <url> [--keep <name>] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / open a web page / 開啟網頁\nbrowser snap [--all] [--interactive] [--depth <n>] [--scope <ref>] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / list the elements of the page; a snapshot is approximate: button borders and backgrounds are not drawn, so read the text, not the pixels / 列出網頁上的元素；快照只是近似：按鈕的框線和背景不會畫出來，請讀文字，不要看畫面\nbrowser find <text> [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / find elements by their text / 依文字尋找元素\nbrowser act <ref> <action> [value] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / act on an element of the page / 操作網頁上的元素\nbrowser shot [--full] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / take a screenshot of the page / 擷取網頁畫面\nbrowser close [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / close the browser / 關閉瀏覽器\nbrowser batch - [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / run form actions from stdin with one final snapshot / 從標準輸入執行表單操作，最後取得一次快照\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (unknown browser action)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (unknown browser action)\n",
+    "stdout": ""
+  }
+}

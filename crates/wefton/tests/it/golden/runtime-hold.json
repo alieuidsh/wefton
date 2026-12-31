@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nruntime-hold clear --actor <actor> --pool <id> [--group <id>] [--project <id>] [--for <time>] [--data-dir <path>] / clear a runtime pool hold; --project lifts pacing for it / 清除執行環境資源池暫停；--project 解除該專案的配速暫停\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Use runtime-hold clear --pool ID [--group ID] [--project ID] --actor agent:<leader>|human:<name> / 請使用 runtime-hold clear --pool ID [--group ID] [--project ID] --actor agent:<負責人>|human:<名稱>\n",
+    "stdout": ""
+  }
+}

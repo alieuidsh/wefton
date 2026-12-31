@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nfind callees <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / find callees of a symbol / 查詢符號被呼叫者\nPurpose / 用途: find callees of a symbol / 查詢符號被呼叫者\nOptions / 選項:\n  <query> (positional / 位置參數)\n  --repo <id>: repository id / 倉庫編號\n  --repo-root <path>: repo root path / 倉庫根路徑\n  --worktree <path>: worktree path / 工作樹路徑\n  --index-dir <path>: index directory / 索引目錄\n  --space <id>: space id / 空間編號\n  --path <path>: file path / 檔案路徑\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --cursor <token>: paging cursor / 分頁游標\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton find callees --repo demo handle_login\nNext: Check the impact range / 下一步：查詢影響範圍\n  wefton find impact --repo demo handle_login\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown find option `--golden-unknown-option` / 未知的 find 選項 `--golden-unknown-option`\",\"messageZh\":\"未知的 find 選項 `--golden-unknown-option`\",\"ok\":false,\"reason\":\"find_unknown_option\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"find callees requires a query argument / find callees 需要查詢參數\",\"messageZh\":\"find callees 需要查詢參數\",\"ok\":false,\"reason\":\"find_missing_query\"}\n"
+  }
+}

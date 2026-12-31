@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\napi-route list [--json] [--actor <actor>] [--data-dir <path>] / list routes, never keys / 列出路由，不含金鑰\nPurpose / 用途: list routes, never keys / 列出路由，不含金鑰\nOptions / 選項:\n  --json: JSON output / JSON 輸出\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton api-route list --json\nNext: Check a stored key / 下一步：檢查已儲存的金鑰\n  wefton api-route check --provider groq --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: use: wefton api-route set --provider <id> [--model <id>] [--base-url <url>] | list | check --provider <id> | remove --provider <id> | route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] | route-remove --route <name> --provider <id> [--model <id>] | route-order --route <name> --provider <id> [--model <id>] --position <n> | route-limits --route <name> [--turn-tokens <n|off>] [--day-tokens <n|off>]; changes and checks require --actor human:<name> [--json] / 請使用上列指令格式\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "no API routes / 沒有 API 路由\n"
+  }
+}

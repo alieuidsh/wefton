@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nWho decides what is run? On Linux, wefton finds tests and tries them offline. Tests that pass run on every report. The leader can add run: lines to a task. Without either, only a reviewer can check the work.\n\nproject checks require [--project <id>] --check <name> [--actor <actor>] [--data-dir <path>] / require a trialed check / 將試過的檢查列為必要\nPurpose / 用途: require a trialed check / 將試過的檢查列為必要\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --check <name> (required / 必要): check name / 檢查項目\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton project checks require --project demo --actor human:you --check lint\nNext: Show the required checks / 下一步：顯示必要檢查\n  wefton project checks show --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing input: project (--project); run `wefton project open` in your project folder first\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "id": "openrouter",
+    "base_url": "https://openrouter.ai/api/v1/",
+    "key_env": "OPENROUTER_API_KEY",
+    "default_model": "nvidia/nemotron-3.5-lightning:free",
+    "api": "openai",
+    "compat": {}
+  },
+  {
+    "id": "nim",
+    "base_url": "https://integrate.api.nvidia.com/v1/",
+    "key_env": "NIM_API_KEY",
+    "default_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "api": "openai",
+    "compat": {}
+  },
+  {
+    "id": "groq",
+    "base_url": "https://api.groq.com/openai/v1/",
+    "key_env": "GROQ_API_KEY",
+    "default_model": "openai/gpt-oss-20b",
+    "api": "openai",
+    "compat": {}
+  },
+  {
+    "id": "gemini",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "key_env": "GEMINI_API_KEY",
+    "default_model": "gemini-3.1-flash-lite",
+    "api": "openai",
+    "compat": {
+      "supportsStore": false
+    }
+  },
+  {
+    "id": "anthropic",
+    "base_url": "https://api.anthropic.com/v1/",
+    "key_env": "ANTHROPIC_API_KEY",
+    "default_model": "claude-haiku-4-5-20251001",
+    "api": "anthropic",
+    "compat": {}
+  }
+]

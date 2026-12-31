@@ -1,0 +1,18 @@
+[package]
+name = "wefton-dispatcher-rules"
+description = "Rule-based dispatcher: dependency, difficulty tiers, routing, reviewer and telemetry."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-contracts = { path = "../contracts" }
+wefton-review-rules = { path = "../review-rules" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-process = { path = "../process", features = ["test-door"] }

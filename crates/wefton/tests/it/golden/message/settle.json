@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmessage settle <message-id> [--actor <actor>] --outcome <done|dropped> [--json] [--data-dir <path>] / Settle an uncertain send as done or dropped / 將傳送結果不明的訊息結案為已完成或捨棄\nPurpose / 用途: Settle an uncertain send as done or dropped / 將傳送結果不明的訊息結案為已完成或捨棄\nOptions / 選項:\n  <message-id> (positional / 位置參數)\n  --actor <actor>: acting principal / 執行身分\n  --outcome <done|dropped> (required / 必要): done for confirmed delivery, dropped to abandon / 確認已送達用 done，放棄用 dropped\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton message settle msg-001 --outcome done --actor human:you\nNext: Check remaining work / 下一步：查看尚未完成的工作\n  wefton runner status --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton message <send|show|withdraw|retry|settle|resend> ... --actor <actor>\n",
+    "stdout": ""
+  }
+}

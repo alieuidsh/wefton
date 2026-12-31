@@ -1,0 +1,26 @@
+# Shortened from a recorded turn (the vendor's session record): ids replaced, no agent text.
+# A command yielded into the background after 300 s; its closing record did not reach the host.
+{"payload_type":"task.lifecycle.proposed","payload":{"kind":"task_lifecycle","task_id":"m1","run_stream":{"id":"run","kind":"run"},"event":{"kind":"proposed","task_id":"m1","task_kind":"model.meta.response"}}}
+{"payload_type":"task.lifecycle.scheduled","payload":{"kind":"task_lifecycle","task_id":"m1","run_stream":{"id":"run","kind":"run"},"event":{"kind":"scheduled","task_id":"m1","idempotency_key":"model:m1"}}}
+{"payload_type":"task.lifecycle.started","payload":{"kind":"task_lifecycle","task_id":"m1","run_stream":{"id":"run","kind":"run"},"event":{"kind":"started","task_id":"m1"}}}
+{"payload_type":"task.lifecycle.completed","payload":{"kind":"task_lifecycle","task_id":"m1","run_stream":{"id":"run","kind":"run"},"event":{"kind":"completed","task_id":"m1"}}}
+{"payload_type":"task.lifecycle.proposed","payload":{"kind":"task_lifecycle","task_id":"bg","run_stream":{"id":"run","kind":"run"},"event":{"kind":"proposed","task_id":"bg","task_kind":"tool.bash"}}}
+{"payload_type":"task.lifecycle.scheduled","payload":{"kind":"task_lifecycle","task_id":"bg","run_stream":{"id":"run","kind":"run"},"event":{"kind":"scheduled","task_id":"bg","idempotency_key":"tool:call_bg"}}}
+{"payload_type":"task.lifecycle.started","payload":{"kind":"task_lifecycle","task_id":"bg","run_stream":{"id":"run","kind":"run"},"event":{"kind":"started","task_id":"bg"}}}
+{"payload_type":"task.lifecycle.status","payload":{"kind":"task_lifecycle","task_id":"bg","run_stream":{"id":"run","kind":"run"},"event":{"kind":"status","task_id":"bg"}}}
+{"payload_type":"task.lifecycle.output","payload":{"kind":"task_lifecycle","task_id":"bg","run_stream":{"id":"run","kind":"run"},"event":{"kind":"output","task_id":"bg"}}}
+{"payload_type":"tool.result","payload":{"kind":"tool_result","call_id":"call_bg","run_stream":{"id":"run","kind":"run"},"correlation_facts":{"outcome":"success","tool_name":"bash"}}}
+{"payload_type":"task.lifecycle.proposed","payload":{"kind":"task_lifecycle","task_id":"m2","run_stream":{"id":"run","kind":"run"},"event":{"kind":"proposed","task_id":"m2","task_kind":"model.meta.response"}}}
+{"payload_type":"task.lifecycle.scheduled","payload":{"kind":"task_lifecycle","task_id":"m2","run_stream":{"id":"run","kind":"run"},"event":{"kind":"scheduled","task_id":"m2","idempotency_key":"model:m2"}}}
+{"payload_type":"task.lifecycle.started","payload":{"kind":"task_lifecycle","task_id":"m2","run_stream":{"id":"run","kind":"run"},"event":{"kind":"started","task_id":"m2"}}}
+{"payload_type":"task.lifecycle.completed","payload":{"kind":"task_lifecycle","task_id":"m2","run_stream":{"id":"run","kind":"run"},"event":{"kind":"completed","task_id":"m2"}}}
+{"payload_type":"task.lifecycle.proposed","payload":{"kind":"task_lifecycle","task_id":"next","run_stream":{"id":"run","kind":"run"},"event":{"kind":"proposed","task_id":"next","task_kind":"tool.bash"}}}
+{"payload_type":"task.lifecycle.scheduled","payload":{"kind":"task_lifecycle","task_id":"next","run_stream":{"id":"run","kind":"run"},"event":{"kind":"scheduled","task_id":"next","idempotency_key":"tool:call_next"}}}
+{"payload_type":"task.lifecycle.started","payload":{"kind":"task_lifecycle","task_id":"next","run_stream":{"id":"run","kind":"run"},"event":{"kind":"started","task_id":"next"}}}
+{"payload_type":"task.lifecycle.output","payload":{"kind":"task_lifecycle","task_id":"next","run_stream":{"id":"run","kind":"run"},"event":{"kind":"output","task_id":"next"}}}
+{"payload_type":"task.lifecycle.completed","payload":{"kind":"task_lifecycle","task_id":"next","run_stream":{"id":"run","kind":"run"},"event":{"kind":"completed","task_id":"next"}}}
+{"payload_type":"tool.result","payload":{"kind":"tool_result","call_id":"call_next","run_stream":{"id":"run","kind":"run"},"correlation_facts":{"outcome":"success","tool_name":"bash"}}}
+{"payload_type":"task.lifecycle.proposed","payload":{"kind":"task_lifecycle","task_id":"m3","run_stream":{"id":"run","kind":"run"},"event":{"kind":"proposed","task_id":"m3","task_kind":"model.meta.response"}}}
+{"payload_type":"task.lifecycle.scheduled","payload":{"kind":"task_lifecycle","task_id":"m3","run_stream":{"id":"run","kind":"run"},"event":{"kind":"scheduled","task_id":"m3","idempotency_key":"model:m3"}}}
+{"payload_type":"task.lifecycle.started","payload":{"kind":"task_lifecycle","task_id":"m3","run_stream":{"id":"run","kind":"run"},"event":{"kind":"started","task_id":"m3"}}}
+{"payload_type":"task.lifecycle.completed","payload":{"kind":"task_lifecycle","task_id":"m3","run_stream":{"id":"run","kind":"run"},"event":{"kind":"completed","task_id":"m3"}}}

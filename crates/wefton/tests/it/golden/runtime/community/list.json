@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nruntime community list [--data-dir <path>] / list the added programs (experimental) / 列出加入的程式（實驗中）\nPurpose / 用途: list the added programs (experimental) / 列出加入的程式（實驗中）\nOptions / 選項:\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton runtime community list\nNext: Log in to the runtime / 下一步：登入執行環境\n  wefton runtime community login --runtime unverified.demo-acp --actor human:ann\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Use runtime community add|list|login|remove / 請使用 runtime community add|list|login|remove\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "no community (unverified) runtimes / 沒有社群（未驗證）執行環境\n"
+  }
+}

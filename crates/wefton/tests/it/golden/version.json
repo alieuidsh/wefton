@@ -1,0 +1,26 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nversion [--json] / print the wefton version and build info / 顯示 wefton 版本與建置資訊\nPurpose / 用途: Show the wefton version. / 顯示 wefton 版本。\nOptions / 選項:\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton version\nNext: Check system status / 下一步：查看系統狀態\n  wefton status\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option: --golden-unknown-option / 未知選項：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--json"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\n  \"version\": \"0.1.0\",\n  \"note\": \"version only (not a git checkout, no archive info)\",\n  \"browser\": {\n    \"builtIn\": false,\n    \"engine\": null\n  },\n  \"listSequence\": 5\n}\n"
+  }
+}

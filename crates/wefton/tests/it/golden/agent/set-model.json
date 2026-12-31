@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nagent set-model [<agent>] [--agent <id-or-name>] [--actor <actor>] [--project <id>] [--data-dir <path>] [--model <model>] [--effort <effort>] [--route-default] / set an agent's model / 設定代理的模型\nPurpose / 用途: set an agent's model / 設定代理的模型\nOptions / 選項:\n  [<agent>] (positional / 位置參數)\n  --agent <id-or-name>: agent id or name / 代理編號或名稱\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --model <model>: model name / 模型名稱\n  --effort <effort>: reasoning effort / 推理強度\n  --route-default: use routed default / 使用路由預設\nExample / 例如:\n  wefton agent set-model --project demo --actor human:you worker-1 --model muse-spark-1.3 --effort high\nNext: Ask under the new model / 下一步：以新模型提問\n  wefton agent ask --project demo --actor human:you --agent worker-1 --task task-7 --run\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: agent set-model takes one agent (--agent <id-or-name> or one positional id)\n",
+    "stdout": ""
+  }
+}

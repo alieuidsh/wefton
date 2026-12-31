@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nruntime community login --runtime <id> [--import <path>] --actor <actor> [--data-dir <path>] / sign in to an added program (experimental) / 登入加入的程式（實驗中）\nPurpose / 用途: sign in to an added program (experimental) / 登入加入的程式（實驗中）\nOptions / 選項:\n  --runtime <id> (required / 必要): runtime id / 執行環境編號\n  --import <path>: import path / 匯入路徑\n  --actor <actor> (required / 必要): acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton runtime community login --runtime unverified.demo-acp --actor human:ann\nNext: View the runtime scorecard / 下一步：查看執行環境記分板\n  wefton scorecard --project demo --actor human:you --runtime demo-acp\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Use runtime community login --runtime <id> [--import <directory>] --actor human:<name> / 請指定社群執行環境及人類操作者\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Use runtime community login --runtime <id> [--import <directory>] --actor human:<name> / 請指定社群執行環境及人類操作者\n",
+    "stdout": ""
+  }
+}

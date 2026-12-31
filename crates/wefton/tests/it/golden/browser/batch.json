@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbrowser batch - [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / run form actions from stdin with one final snapshot / 從標準輸入執行表單操作，最後取得一次快照\nPurpose / 用途: run form actions from stdin with one final snapshot / 從標準輸入執行表單操作，最後取得一次快照\nOptions / 選項:\n  - (positional / 位置參數)\n  --json: JSON output / JSON 輸出\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton browser batch -\nNext: Use references from the returned page / 下一步：使用回傳頁面的元素編號\n  wefton browser snap\nMore / 更多:\n  Use the last look or start with open <url>. A changed reference stops the list and shows the current page. / 沿用上次快照，或先用 open <url>。元素編號失效時會停止並顯示目前頁面。\n  wefton browser batch - <<'END'\nact e1 fill 'Mia Kent'\nact e2 select West\nact e3 click\nEND\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (unknown flag: --golden-unknown-option)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (use browser batch -)\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nfind files [<query>] [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--regex] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / list indexed repository files matching a filter / 列出符合條件的索引檔案\nPurpose / 用途: list indexed repository files matching a filter / 列出符合條件的索引檔案\nOptions / 選項:\n  [<query>] (positional / 位置參數)\n  --repo <id>: repository id / 倉庫編號\n  --repo-root <path>: repo root path / 倉庫根路徑\n  --worktree <path>: worktree path / 工作樹路徑\n  --index-dir <path>: index directory / 索引目錄\n  --space <id>: space id / 空間編號\n  --regex: regex search / 正則搜尋\n  --path <path>: file path / 檔案路徑\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --cursor <token>: paging cursor / 分頁游標\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton find files --repo demo \"src/*.rs\"\nNext: Outline one file / 下一步：列出檔案大綱\n  wefton find outline --repo demo src/main.rs\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown find option `--golden-unknown-option` / 未知的 find 選項 `--golden-unknown-option`\",\"messageZh\":\"未知的 find 選項 `--golden-unknown-option`\",\"ok\":false,\"reason\":\"find_unknown_option\"}\n"
+  },
+  "minimal": {
+    "args": [
+      "--worktree",
+      "<DATA>/home"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"base_behind\":false,\"branch_commit\":null,\"data\":{\"results\":[]},\"dropped_stale\":0,\"index\":\"absent\",\"index_commit\":null,\"next_cursor\":null,\"ok\":true,\"partial\":false,\"stale_paths\":[],\"structure\":\"unsupported_language\",\"unscanned_paths\":[]}\n"
+  }
+}

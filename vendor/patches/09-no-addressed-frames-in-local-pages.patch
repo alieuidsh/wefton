@@ -1,0 +1,199 @@
+diff --git a/crates/obscura-js/js/bootstrap.js b/crates/obscura-js/js/bootstrap.js
+index 3d7333e17c..ea6e9746ec 100644
+--- a/crates/obscura-js/js/bootstrap.js
++++ b/crates/obscura-js/js/bootstrap.js
+@@ -5567,8 +5567,9 @@ class Element extends Node {
+         el._iframeLoadedUrl = fullUrl;
+         // A refused frame stays an empty readable document
+         // (never the file), and the refusal sentence is kept on the
+-        // element for probes: a web frame in a local page says what to
+-        // do instead (`wefton browser open <address>`).
++        // element for probes: a frame with an address in a local page
++        // (neither http(s) nor file:) says what to do instead
++        // (`wefton browser open <address>`).
+         el._iframeBlockedError = (response && response.error) ? String(response.error) : '';
+         el._iframeDoc = new _IframeDocument('<!DOCTYPE html><html><head></head><body></body></html>', fullUrl, el);
+         el._iframeWin = new _IframeWindow(el._iframeDoc, fullUrl);
+diff --git a/crates/obscura-js/src/ops.rs b/crates/obscura-js/src/ops.rs
+index f1da038a8e..c4ee3f10ff 100644
+--- a/crates/obscura-js/src/ops.rs
++++ b/crates/obscura-js/src/ops.rs
+@@ -4802,14 +4802,16 @@ fn intercept_fulfill_response(
+     })
+ }
+ 
+-/// Serve a `file:` URL for display loads only — classic scripts,
+-/// style sheets and frame documents of a `file:` document in the work
+-/// folder (wefton patch 06 served `fetch()`/XHR too, which
+-/// let a web frame inside a local page read the work folder). The gate
+-/// already checked the document policy; the read below is confined
+-/// (opened once, no link out), and every failure is sanitized: no
+-/// paths, no content. `redirected` marks a redirect hop served as a
+-/// file. Never called for `fetch()`/XHR: those refuse `file:` outright.
++/// Serve a `file:` URL for display loads only — classic scripts and
++/// style sheets of a `file:` document in the work folder (
++/// wefton patch 06 served `fetch()`/XHR too, which let a web frame
++/// inside a local page read the work folder; the loader refuses
++/// `file:` frame documents of a local page at the gate, so they never
++/// reach here). The gate already checked the document policy; the read
++/// below is confined (opened once, no link out), and every failure is
++/// sanitized: no paths, no content. `redirected` marks a redirect hop
++/// served as a file. Never called for `fetch()`/XHR: those refuse
++/// `file:` outright.
+ #[allow(clippy::too_many_arguments)]
+ async fn serve_file_subresource_response(
+     state: &Rc<RefCell<OpState>>,
+@@ -7000,10 +7002,12 @@ mod tests {
+     }
+ 
+     // Fetch()/XHR refuse file: for every document, even a
+-    // local page; display loads (scripts, style sheets, frame documents)
+-    // serve file: only to a file: document in the work folder, and only
+-    // below the work folder. Anything else is refused without naming a
+-    // path. A local page has no web frame.
++    // local page; display loads (scripts, style sheets) serve file: only
++    // to a file: document in the work folder, and only below the work
++    // folder. Anything else is refused without naming a path. OBSCURA
++    // r9: a local page has no frame with an address at all, neither
++    // http(s) nor file: — a file: frame would hand the file to the
++    // parent through contentDocument.
+     #[test]
+     fn fetch_url_validation_checks_file_targets_against_the_document() {
+         let root = obscura_net::file_policy::work_folder();
+@@ -7013,7 +7017,12 @@ mod tests {
+             .to_string();
+         assert!(validate_fetch_url_for_document(&target, true, &document, ResourceType::Script).is_ok());
+         assert!(validate_fetch_url_for_document(&target, true, &document, ResourceType::Stylesheet).is_ok());
+-        assert!(validate_fetch_url_for_document(&target, true, &document, ResourceType::Document).is_ok());
++        let error = validate_fetch_url_for_document(&target, true, &document, ResourceType::Document)
++            .expect_err("a local page has no file frame either");
++        assert!(
++            error.contains("wefton browser open"),
++            "the refusal says what to do: {error}"
++        );
+         let error = validate_fetch_url_for_document(&target, true, &document, ResourceType::Fetch)
+             .expect_err("even a local page never fetches a file into a script");
+         assert!(!error.contains("data.json"), "{error}");
+@@ -7568,15 +7577,21 @@ mod tests {
+ }
+ 
+ /// `validate_fetch_url` with the document the target is checked
+-/// against (wefton patch 06): nobody reads a
+-/// `file:` address into a script — `fetch()`/XHR refuse `file:` for
+-/// every document, even a local page — while display loads (classic
+-/// scripts, style sheets, frame documents) answer to the one document
+-/// policy. A local page has no web frame: a `Document` load of `http(s)`
++/// against (wefton patch 06, closed by r9):
++/// nobody reads a `file:` address into a script — `fetch()`/XHR
++/// refuse `file:` for every document, even a local page — while
++/// display loads (classic scripts, style sheets, frame documents
++/// from non-local documents) answer to the one document policy. A
++/// page whose top document is local has no frame
++/// with an address at all: a `Document` load of `http(s)` or `file:`
+ /// from a `file:` document in the work folder is refused with the one
+-/// sentence that says what to do. Anything else keeps the SSRF policy
+-/// below. The file: branch of `fetch_url_inner` serves what passes;
+-/// the HTTP transport never sees a file: URL.
++/// sentence that says what to do (a `file:` frame would hand the file
++/// to the parent through `contentDocument`, even to a web script the
++/// local page includes). What the page makes itself (srcdoc,
++/// about:blank, blob:, data:) never reaches this gate with an
++/// address. Anything else keeps the SSRF policy below. The file:
++/// branch of `fetch_url_inner` serves what passes; the HTTP transport
++/// never sees a file: URL.
+ fn validate_fetch_url_for_document(
+     url: &url::Url,
+     allow_private_network: bool,
+@@ -7584,6 +7599,12 @@ fn validate_fetch_url_for_document(
+     resource_type: ResourceType,
+ ) -> Result<(), String> {
+     use obscura_net::file_policy;
++    if matches!(resource_type, ResourceType::Document)
++        && file_policy::document_is_local_file(document_url)
++        && matches!(url.scheme(), "http" | "https" | "file")
++    {
++        return Err(file_policy::web_frame_in_file_refused(url.as_str()));
++    }
+     if url.scheme() == "file" {
+         let display_load = matches!(
+             resource_type,
+@@ -7598,12 +7619,6 @@ fn validate_fetch_url_for_document(
+             Err(file_policy::FILE_LOAD_REFUSED.to_string())
+         };
+     }
+-    if matches!(resource_type, ResourceType::Document)
+-        && matches!(url.scheme(), "http" | "https")
+-        && file_policy::document_is_local_file(document_url)
+-    {
+-        return Err(file_policy::web_frame_in_file_refused(url.as_str()));
+-    }
+     validate_fetch_url(url, allow_private_network)
+ }
+ 
+diff --git a/crates/obscura-net/Cargo.toml b/crates/obscura-net/Cargo.toml
+index 8eb55d35b2..53f7f3b196 100644
+--- a/crates/obscura-net/Cargo.toml
++++ b/crates/obscura-net/Cargo.toml
+@@ -24,6 +24,11 @@ async-trait = "0.1"
+ encoding_rs = "0.8"
+ tempfile = "3"
+ psl = "2"
++
++# `O_NOFOLLOW` for the confined single open (wefton patch 09; the flag
++# value differs per target, so it comes from libc, never as a number).
++[target.'cfg(target_os = "linux")'.dependencies]
++libc = "0.2"
+ # wreq and wreq-util are pre-release crates whose API changes between rc builds
+ # (CertStore moved out of `tls`, `cert_store` renamed to `tls_cert_store`, the
+ # Emulation builder reshuffled). A caret requirement let a fresh resolve pull a
+diff --git a/crates/obscura-net/src/file_policy.rs b/crates/obscura-net/src/file_policy.rs
+index 6aa6e3d1a4..252146d3bc 100644
+--- a/crates/obscura-net/src/file_policy.rs
++++ b/crates/obscura-net/src/file_policy.rs
+@@ -33,16 +33,17 @@ pub const FILE_LOAD_REFUSED: &str = "file load refused";
+ pub const FILE_READ_FAILED: &str = "file read failed";
+ pub const FILE_TOO_LARGE: &str = "file read failed: too large";
+ 
+-/// A web frame inside a local page is refused with this one sentence
+-/// The page already names the address, so repeating it
+-/// leaks nothing.
++/// A frame with an address inside a local page is refused with this
++/// one sentence:
++/// the page already names the address, so repeating it leaks nothing.
+ pub fn web_frame_in_file_refused(url: &str) -> String {
+     format!("open the address itself with `wefton browser open {url}`")
+ }
+ 
+ /// Whether `document_url` is a local page: a `file:` document in the
+ /// work folder. Only such documents load work-folder files
+-/// for display, and none of them ever contains a web frame.
++/// for display, and none of them ever contains a frame with an address
++/// (neither `http(s)` nor `file:`).
+ pub fn document_is_local_file(document_url: &str) -> bool {
+     let Ok(document) = url::Url::parse(document_url.trim()) else {
+         return false;
+@@ -150,11 +151,10 @@ pub fn client_may_open(resource_url: &str) -> bool {
+     path_within(&work_folder(), &path)
+ }
+ 
+-/// `O_NOFOLLOW` from `<fcntl.h>`, without a libc dependency: the one
+-/// flag that makes the single open refuse a trailing link.
+-/// Linux-only; other targets open without it and verify below instead.
+-#[cfg(target_os = "linux")]
+-const O_NOFOLLOW: i32 = 0o400000;
++/// The single open refuses a trailing link through `O_NOFOLLOW` from
++/// libc (hard-coded the x86 number, which is wrong on
++/// ARM Linux). Linux-only; other targets open without it and verify
++/// below instead.
+ 
+ /// Open `path` once, below `root`, and return the open descriptor after
+ /// verifying — through the descriptor itself, never the path again —
+@@ -171,7 +171,7 @@ fn open_confined(path: &Path, root: &Path) -> Result<std::fs::File, &'static str
+         use std::os::unix::fs::OpenOptionsExt as _;
+         std::fs::OpenOptions::new()
+             .read(true)
+-            .custom_flags(O_NOFOLLOW)
++            .custom_flags(libc::O_NOFOLLOW)
+             .open(path)
+             .map_err(|_| FILE_READ_FAILED)?
+     };

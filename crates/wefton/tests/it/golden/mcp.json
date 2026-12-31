@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmcp [--profile <role>] [--mcp-surface <v1|legacy>] / serve wefton over MCP on stdin/stdout / 以 MCP 在標準輸入輸出上提供 wefton\nPurpose / 用途: serve wefton over MCP on stdin/stdout / 以 MCP 在標準輸入輸出上提供 wefton\nOptions / 選項:\n  --profile <role>: role: worker|engineer|reviewer|researcher|dispatcher|integrator|leader|host / 角色：worker|engineer|reviewer|researcher|dispatcher|integrator|leader|host\n  --mcp-surface <v1|legacy>: surface: v1 (host default, leader tools) | legacy (host tests) / 介面：v1（主機預設，負責人工具）| legacy（主機測試）\nExample / 例如:\n  wefton mcp --profile leader\nNext: Read the leader guide first / 下一步：先讀負責人指南\n  wefton guide\nMore / 更多:\n  Remote use: ssh user@host wefton mcp / 遠端使用：ssh user@host wefton mcp. WEFTON_MCP_MAX_CALLS caps tool calls per session / 每個工作階段的呼叫上限由 WEFTON_MCP_MAX_CALLS 控制.\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown mcp argument: --golden-unknown-option; usage: wefton mcp [--profile <role>] [--mcp-surface v1|legacy] / mcp 有未知的參數：--golden-unknown-option；用法：wefton mcp [--profile <role>] [--mcp-surface v1|legacy]\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": ""
+  }
+}

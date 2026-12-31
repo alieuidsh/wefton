@@ -1,0 +1,116 @@
+
+const BF_PROBE: &str = include_str!("bf_probe.py");
+static BF_AT: std::sync::OnceLock<[PathBuf; 3]> = std::sync::OnceLock::new();
+
+fn bf(network: &'static str) {
+    let _ = super::BF_NET.set(network);
+    let base = PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(format!("tmp/bfp-{}", std::process::id()));
+    let person = base.join("home");
+    let toy = person.join("work/toy");
+    fs::create_dir_all(&toy).unwrap();
+    let person = person.canonicalize().unwrap();
+    let toy = toy.canonicalize().unwrap();
+    let data = person.join(".local/share/wefton");
+    fs::create_dir_all(&data).unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = BF_AT.set([data, person.clone(), toy.clone()]);
+    let script = |path: PathBuf, body: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        wefton_testkit::exec_fixture::write_executable(&path, body.as_bytes(), 0o755).unwrap();
+    };
+    for venv in [toy.join(".venv"), person.join("work/venv"), person.join("work/venv-opened")] {
+        let made = std::process::Command::new("/usr/bin/python3")
+            .args(["-m", "venv", "--without-pip"])
+            .arg(&venv)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let lib = fs::read_dir(venv.join("lib")).unwrap().next().unwrap().unwrap().path();
+        fs::write(lib.join("site-packages/madeup.py"), "WHO = 'made-up'\n").unwrap();
+        script(venv.join("bin/tool"), &format!("#!{}/bin/python\nprint('tool ran')\n", venv.display()));
+    }
+    let stand_in = "#!/bin/sh\necho stand-in ran from \"$0\"\n";
+    script(person.join(".cache/ms-playwright/chromium-1148/chrome-linux/chrome"), stand_in);
+    script(person.join("pw-browsers/chromium-1148/chrome-linux/chrome"), stand_in);
+    script(toy.join(".tools/chrome"), stand_in);
+    script(
+        person.join(".local/share/wefton/browser-bin/chrome-headless-shell-131.0.6778.204/chrome-headless-shell-linux64/chrome-headless-shell"),
+        stand_in,
+    );
+    fs::create_dir_all(toy.join("textkit")).unwrap();
+    fs::write(toy.join("textkit/__init__.py"), "").unwrap();
+    fs::write(toy.join(".gitignore"), ".venv/\n.tools/\n").unwrap();
+    fs::write(toy.join("requirements.txt"), "").unwrap();
+    fs::write(
+        toy.join("probe.py"),
+        BF_PROBE
+            .replace("PERSON", person.to_str().unwrap())
+            .replace("DATA", person.join(".local/share/wefton").to_str().unwrap()),
+    )
+    .unwrap();
+    let mut run = start();
+    let human = ["--project", PROJECT, "--actor", "human:test"];
+    let spawn = |run: &Run, who: &[&str], seat: [&str; 5]| {
+        let [name, role, runtime, model, effort] = seat;
+        let mut words = vec!["agent", "spawn"];
+        words.extend(who);
+        words.extend(["--name", name, "--role", role, "--runtime", runtime, "--model", model, "--effort", effort, "--seat"]);
+        id_in(&run.typed(&words), "agent_")
+    };
+    run.lead = spawn(&run, &human, ["lead", "leader", RUNTIME, MODEL, "low"]);
+    let lead = run.lead.clone();
+    let mut words = vec!["leader", "acquire"];
+    words.extend(human);
+    words.extend(["--agent", &lead, "--ttl", "7200"]);
+    run.typed(&words);
+    for open in ["work/venv-opened", "pw-browsers"] {
+        let path = person.join(open);
+        let (ok, out) = run.command(&["home", "open", path.to_str().unwrap(), "--project", PROJECT, "--actor", "human:test"]);
+        println!("BF home open {open}: ok={ok} {out}");
+    }
+    let data_copy = run.root.join("browser-bin");
+    let (ok, out) = run.command(&["home", "open", data_copy.to_str().unwrap(), "--project", PROJECT, "--actor", "human:test"]);
+    println!("BF home open wefton copy in data folder: ok={ok} {out}");
+    let actor = format!("agent:{lead}");
+    let agent = ["--project", PROJECT, "--actor", &actor];
+    let mut who = agent.to_vec();
+    who.extend(["--from", &lead]);
+    let disp = spawn(&run, &who, ["disp", "dispatcher", RUNTIME, MODEL, "low"]);
+    let eng = spawn(&run, &who, ["eng", "worker", RUNTIME, MODEL, "medium"]);
+    let rev = spawn(&run, &who, ["rev", "reviewer", MUSE, MUSE_MODEL, "high"]);
+    for pool in [RUNTIME, MUSE] {
+        run.typed(&["runtime-hold", "clear", "--pool", pool, "--project", PROJECT, "--for", "2h", "--actor", &actor]);
+    }
+    let brief = run.root.join("brief.md");
+    fs::write(&brief, "TIER: T1\nGOAL: Add size.\nENTRIES: textkit/size.py\nCHECKS: the file is committed.\nLIMITS: change only textkit.\nREPORT: what changed and the commit id.\n").unwrap();
+    let mut words = vec!["task", "create"];
+    words.extend(agent);
+    words.extend(["--brief-file", brief.to_str().unwrap()]);
+    let task = id_in(&run.typed(&words), "task_");
+    let ask = format!("Check this brief and dispatch it: the worker is seat {eng}, review full, reviewer {rev}.");
+    let mut words = vec!["agent", "ask"];
+    words.extend(agent);
+    words.extend(["--agent", &disp, "--task", &task, "--task-text", &ask]);
+    run.typed(&words);
+    let (ok, out) = run.command(&["runner", "start", "--project", PROJECT, "--actor", &actor, "--interval", "1"]);
+    assert!(ok || out.contains("already running"), "{out}");
+    let report = run.root.join("worktrees").join(PROJECT).join("eng");
+    let began = Instant::now();
+    while !(report.join("bf-worker.txt").exists() && run.field("tasks", &task, "state").as_deref() == Some("REPORTED")) {
+        assert!(began.elapsed() < Duration::from_secs(200), "{}", run.picture());
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    println!("BF person={}\n{}", person.display(), fs::read_to_string(report.join("bf-worker.txt")).unwrap());
+    if let Some(out) = std::env::var_os("BF_OUT") {
+        fs::copy(report.join("m0-shot.png"), Path::new(&out).join("m0-shot.png")).ok();
+    }
+    run.typed(&["runner", "stop", "--project", PROJECT, "--actor", &actor]);
+    drop(run);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn real_iso_bf_probe_m0() {
+    bf("none");
+}

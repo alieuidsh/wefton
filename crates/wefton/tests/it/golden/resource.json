@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nresource require windows-build [--action <action>] / Windows build requests are unavailable in the standard release. / 標準版無法要求 Windows 建置。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton resource require windows-build [--action CODE]\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton resource require windows-build [--action CODE]\n",
+    "stdout": ""
+  }
+}

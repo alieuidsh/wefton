@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nagent resume [<agent>] [--actor <actor>] [--project <id>] [--agent <id-or-name>] [--data-dir <path>] / resume a paused agent / 恢復已暫停的代理\nPurpose / 用途: resume a paused agent / 恢復已暫停的代理\nOptions / 選項:\n  [<agent>] (positional / 位置參數)\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --agent <id-or-name>: agent id or name / 代理編號或名稱\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton agent resume --project demo --actor human:you worker-1\nNext: Ask the resumed agent / 下一步：向恢復的代理提問\n  wefton agent ask --project demo --actor human:you --agent worker-1 --task task-7\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: agent resume takes one agent (--agent <id-or-name> or one positional id)\n",
+    "stdout": ""
+  }
+}

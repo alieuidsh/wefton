@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbackup create --output <path> --key-file <path> [--data-dir <path>]\nbackup restore <backup-dir> --data-dir <path> --key-file <path> [--secret-key-file <path>] [--accept-unverified] [--actor <actor>]\nbackup verify <backup-dir> --key-file <path> [--data-dir <path>]\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: backup requires create, restore or verify\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: backup requires create, restore or verify\n",
+    "stdout": ""
+  }
+}

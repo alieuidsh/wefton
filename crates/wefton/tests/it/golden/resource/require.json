@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nresource require windows-build [--action <action>] / Windows build requests are unavailable in the standard release. / 標準版無法要求 Windows 建置。\nPurpose / 用途: Windows build requests are unavailable in the standard release. / 標準版無法要求 Windows 建置。\nOptions / 選項:\n  windows-build (positional / 位置參數)\n  --action <action>: resource action code / 資源動作代碼\nExample / 例如:\n  wefton doctor --no-canary\nNext: Check the runner is up / 下一步：確認執行器運作中\n  wefton runner status --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton resource require windows-build [--action CODE]\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton resource require windows-build [--action CODE]\n",
+    "stdout": ""
+  }
+}

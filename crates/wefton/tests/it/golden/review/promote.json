@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview promote --project <id> --expect-main <oid> (--task <id> [--integration-ref <ref>] [--version <n>] | --batch <id> --version <n> --expect-tip <oid>) [--no-check-reason <text>] [--actor <actor>] [--data-dir <path>] / promote reviewed work to main / 推進主分支\nPurpose / 用途: promote reviewed work to main / 推進主分支\nOptions / 選項:\n  --project <id> (required / 必要): project id / 專案編號\n  --expect-main <oid> (required / 必要): expected main oid / 預期主分支編號\n  --version <n>: version number / 版本編號\n  --task <id>: task id / 任務編號\n  --integration-ref <ref>: integration ref, full refs/heads/ form / 整合參照（完整 refs/heads/ 形式）\n  --batch <id>: batch id / 批次編號\n  --expect-tip <oid>: expected tip oid / 預期頂端編號\n  --no-check-reason <text>: skip reason text / 略過原因說明\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review promote --task task-7 --project demo --integration-ref refs/heads/wefton/demo/worker-1 --expect-main <main-oid> --actor human:you\nNext: Verify the review submission / 下一步：驗證審查提交\n  wefton review verify --task task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "error: Invalid review ref options / 審查參照選項無效 (reason=review_ref_usage)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: Invalid review ref options / 審查參照選項無效 (reason=review_ref_usage)\n",
+    "stdout": ""
+  }
+}

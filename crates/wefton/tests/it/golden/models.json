@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmodels list [--runtime <id>] [--json] [--data-dir <path>] / list each runtime's models and efforts / 列出各工具提供的模型與思考強度\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton models list [--runtime <id>] [--json] (reading the list again: wefton maintenance) / 用法：wefton models list [--runtime <id>] [--json]（重新讀取清單：wefton maintenance）\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton models list [--runtime <id>] [--json] (reading the list again: wefton maintenance) / 用法：wefton models list [--runtime <id>] [--json]（重新讀取清單：wefton maintenance）\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nskill route [--data-dir <path>] --project <id> --task <text> [--top <count>] [--json] / show which skills a task's text finds / 顯示任務文字會找到哪些技能\nPurpose / 用途: show which skills a task's text finds / 顯示任務文字會找到哪些技能\nOptions / 選項:\n  --data-dir <path>: data directory / 資料目錄\n  --project <id> (required / 必要): project id / 專案編號\n  --task <text> (required / 必要): task id / 任務編號\n  --top <count>: top match count / 配對前幾名\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton skill route --project demo --task \"summarize weekly usage\" --top 3\nNext: Create the task / 下一步：建立工作\n  wefton task create --project demo --actor human:you --brief-file brief.md\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option --golden-unknown-option; accepted flags: --data-dir, --project, --task, --top, --json / 未知的選項 --golden-unknown-option；可接受的旗標：--data-dir, --project, --task, --top, --json\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--task",
+      "Golden test"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found / 找不到專案 (reason=project_not_found)\n",
+    "stdout": ""
+  }
+}

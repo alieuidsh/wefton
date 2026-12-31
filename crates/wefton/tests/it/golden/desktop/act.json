@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndesktop act [<target>] <action> [<value>] [--append] [--replace] [--json] [--data-dir <path>] / act on a control, point or front window / 操作控制項、座標或前景視窗\nPurpose / 用途: act on a control, point or front window / 操作控制項、座標或前景視窗\nOptions / 選項:\n  [<target>] <action> [<value>] (positional / 位置參數)\n  --append: append to field / 追加文字\n  --replace: replace field contents / 取代欄位內容\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton desktop act e1@4 type \"hello world\"\nNext: Take a screenshot / 下一步：擷取螢幕畫面\n  wefton desktop shot --out /tmp/shot.png\nMore / 更多:\n  Use e2, e2@4, 40,60 or the front window. Actions include click, double-click, right-click, drag to, scroll, type, key (press), set, select and menu. Each reply includes changes and a picture. / 可用參照、座標或前景視窗。每次回覆都有變更與截圖。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: desktop act [ref|x,y] click, double-click, right-click, drag to X,Y, scroll up|down [N], type TEXT, key KEY, press KEY, set NUMBER, select NAME, menu 'File > Save as' / 請選擇桌面動作\n",
+    "stdout": ""
+  }
+}

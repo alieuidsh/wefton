@@ -1,0 +1,115 @@
+# Release archive: built, checked and attested, then offered as a DRAFT release.
+# A person reviews the draft and publishes it; nothing here publishes.
+#
+# Privilege split:
+#   build    read-only   builds and packages with repository code
+#   attest   OIDC        first-party actions and coreutils only
+#   draft    write       creates the draft from sha-checked files only
+#
+# Every value that reaches a `run:` step comes through `env:`, never inline.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ !github.event.repository.private }}
+    # glibc 2.35, below the promised 2.36 floor, so the binary fits every system the README names.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      sums_sha256: ${{ steps.package.outputs.sums_sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: A tag must be a commit of main
+        if: github.ref_type == 'tag'
+        run: git merge-base --is-ancestor HEAD origin/main
+      - name: Fetch the pinned V8 inputs
+        run: |
+          sh scripts/fetch-v8-inputs.sh vendor-v8 > fetch.log
+          grep -c '^export RUSTY_V8_' fetch.log | grep -q '^2$'
+          grep '^export RUSTY_V8_' fetch.log | sed -e 's/^export //' -e "s/='\(.*\)'$/=\1/" >> "$GITHUB_ENV"
+      - name: Build and package
+        id: package
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            scripts/build-release.sh "$SHA" dist "$REF_NAME"
+          else
+            scripts/build-release.sh "$SHA" dist
+          fi
+          sums_sha256=$(sha256sum dist/SHA256SUMS)
+          echo "sums_sha256=${sums_sha256%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
+  attest:
+    needs: build
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - name: Attest only the files the build listed
+        env:
+          EXPECTED: ${{ needs.build.outputs.sums_sha256 }}
+        run: |
+          cd dist
+          echo "${EXPECTED}  SHA256SUMS" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*
+
+  draft:
+    needs: [build, attest]
+    if: ${{ !github.event.repository.private && github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - name: Create the draft release
+        env:
+          EXPECTED: ${{ needs.build.outputs.sums_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          echo "${EXPECTED}  SHA256SUMS" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "See CHANGELOG.md. / 請見 CHANGELOG.md。" -- *

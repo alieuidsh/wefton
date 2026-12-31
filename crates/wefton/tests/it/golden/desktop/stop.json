@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndesktop stop [--json] [--data-dir <path>] / stop the private display session / 停止私人顯示工作階段\nPurpose / 用途: stop the private display session / 停止私人顯示工作階段\nOptions / 選項:\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton desktop stop\nNext: Start a new session / 下一步：啟動新的工作階段\n  wefton desktop start\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: Desktop is not available for this space / 此空間無法使用桌面 (reason=desktop_not_enabled)\n",
+    "stdout": ""
+  }
+}

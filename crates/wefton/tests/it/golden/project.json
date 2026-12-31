@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject open [--actor <actor>] [--name <name>] [--repo <path>] [--main-branch <name>] [--worktree <path>] [--evidence-dir <path>] [--owner-agent <id>] [--sandbox-checks <path>] [--data-dir <path>]\nproject set-main-branch <name> [--project <id>] [--actor <actor>] [--data-dir <path>] / set the project's main branch / 設定專案的主分支\nproject move [--project <id>] --repo <path> [--actor <actor>] [--data-dir <path>] / link a moved repository to its project again / 將搬移後的儲存庫重新連結到專案\nproject limits set <key>=<value> [...] [--project <id>] [--actor <actor>] [--data-dir <path>] / set project limits: build cache caps in GB (all projects 8-200, one project 4-50 by free disk, 5-50 stay free); kept build entry cap in entries (retention.build_cache_project_entries, default 100000); memory floor in MB under which no agent starts (a tenth of memory, 512-4096, 0 off); review.start_retry_s is the delay after a failed reviewer start (default 60 seconds) / 設定專案限制。retention.build_cache_project_gb、build_cache_total_gb：建置快取上限 GB（預設依可用磁碟空間：全部 8 至 200、單一專案 4 至 50，並保留 5 至 50 GB）；retention.build_cache_project_entries：保留建置項目數上限（預設 100000）；runner.memory_floor_mb：可用記憶體低於此值不啟動新代理（預設總量十分之一，512 至 4096 MB，0 關閉）；review.start_retry_s：審查代理啟動失敗後的重試延遲（預設 60 秒）\nproject limits show [--project <id>] [--data-dir <path>] / show project limits / 顯示專案限制\nproject limits spaces [--project <id>] [--space <id>] [--json] [--data-dir <path>] / list each space's quota, effective values and live usage / 列出每個空間的限額、已生效值與即時用量\nproject memory add [<text>] [--project <id>] [--text <text>] [--json] [--data-dir <path>] / add shared project memory / 新增專案共用記憶體\nproject memory list [--project <id>] [--offset <bytes>] [--max-bytes <bytes>] [--json] [--data-dir <path>] / list shared project memory / 列出專案共用記憶體\nproject memory remove [<entry-id>] [--project <id>] [--id <id>] [--json] [--data-dir <path>] / remove shared project memory / 移除專案共用記憶體\nproject checks refresh [--project <id>] [--check <name>] [--actor <actor>] [--data-dir <path>] / run the required checks on main / 在主分支上執行必要檢查\nproject checks require [--project <id>] --check <name> [--actor <actor>] [--data-dir <path>] / require a trialed check / 將試過的檢查列為必要\nproject checks set [--project <id>] --file <path> [--actor <actor>] [--data-dir <path>] / replace the sandbox check definitions from a file / 以檔案取代沙箱檢查定義\nproject checks show [--project <id>] [--actor <actor>] [--data-dir <path>] / show the required checks with their definitions / 顯示必要檢查與其定義\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown or missing project subcommand\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: unknown or missing project subcommand\n",
+    "stdout": ""
+  }
+}

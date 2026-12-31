@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nskill add <folder> --project <id> [--for <role>] [--actor <actor>] [--data-dir <path>] [--json] / approve a skill's folder (SKILL.md and its files) as it is now, for the project's agents or one role / 以目前內容核准技能資料夾（SKILL.md 與其檔案），供專案的代理或單一角色使用\nskill list --project <id> [--data-dir <path>] [--json] / list the project's skills and whether their folders changed / 列出專案的技能及資料夾是否已變更\nskill remove <name> --project <id> [--actor <actor>] [--data-dir <path>] [--json] / take an approval back; the folder stays / 收回核准；資料夾保留\nskill route [--data-dir <path>] --project <id> --task <text> [--top <count>] [--json] / show which skills a task's text finds / 顯示任務文字會找到哪些技能\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown skill subcommand: --golden-unknown-option; use add, list, remove or route / 未知的技能子命令：--golden-unknown-option；可用 add、list、remove、route\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: unknown skill subcommand: (none); use add, list, remove or route / 未知的技能子命令：(none)；可用 add、list、remove、route\n",
+    "stdout": ""
+  }
+}

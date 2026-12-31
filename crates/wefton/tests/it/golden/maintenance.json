@@ -1,0 +1,30 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmaintenance [--actor <actor>] [--project <id>] [--only <only>] [--kind <kind>] [--agent <id>] [--apply-models] [--no-apply-models] [--force] [--dry-run] [--if-due] [--json] [--data-dir <path>] / run a maintenance pass, or only when due with --if-due / 執行維護，或以 --if-due 僅在到期時執行\nPurpose / 用途: run a maintenance pass, or only when due with --if-due / 執行維護，或以 --if-due 僅在到期時執行\nOptions / 選項:\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --only <only>: only this item / 僅處理此項\n  --kind <kind>: which kind / 哪一種\n  --agent <id>: agent id or name / 代理編號或名稱\n  --apply-models: apply model updates / 套用模型更新\n  --no-apply-models: skip model updates / 略過模型更新\n  --force: remove dirty worktrees too, kept first under refs/wefton/kept/ / 有未提交變更的工作樹也移除，但先保存在 refs/wefton/kept/ 下\n  --dry-run: preview only / 僅預覽\n  --if-due: run only when due / 僅到期時執行\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton maintenance --project demo --actor human:you --if-due\nNext: Preview without changing / 下一步：預覽而不變更\n  wefton maintenance --project demo --actor human:you --dry-run\nMore / 更多:\n  --force also removes retired worktrees with uncommitted changes, after keeping them under refs/wefton/kept/ in the project repository; the report and the audit record name the kept ref / --force 也會移除有未提交變更的退役工作樹，但會先將其保存在專案儲存庫的 refs/wefton/kept/ 下；報告與稽核紀錄會列出保存的參照\n\nHow the CLIs stay up to date on Linux. The resident runner checks the signed list and installs eligible updates to wefton-fetched copies. User-installed CLIs are never written. Set `runtimes.auto_update` to false to disable background CLI updates for a project. Run `wefton maintenance` for a manual pass. / Linux 上的 CLI 更新方式。常駐執行器會檢查簽署清單，並更新 wefton 下載的副本。使用者自裝的 CLI 絕不寫入。將專案的 `runtimes.auto_update` 設為 false 可停用該專案的 CLI 背景更新。手動更新請執行 `wefton maintenance`。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--dry-run",
+      "--only",
+      "review-packets",
+      "--actor",
+      "human:golden"
+    ],
+    "exit": 0,
+    "stderr": "notice: no project given, project parts skipped (add --project) / 注意：未指定專案，已略過需要專案的部分（請加 --project）\nnotice: dry run, nothing was changed (the counts show what a real pass would change) / 注意：試運行，未變更任何內容（數字顯示正式執行時的預期變更）\n",
+    "stdout": "{\"dryRun\":true,\"ok\":true,\"part\":\"review-packets\",\"skipped\":\"no_project\"}\n{\"dryRun\":true,\"ok\":true,\"parts\":[{\"ok\":true,\"part\":\"review-packets\"}]}\n"
+  }
+}

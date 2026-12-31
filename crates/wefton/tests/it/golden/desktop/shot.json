@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndesktop shot [--out <path>] [--area <x,y,w,h>] [--json] [--data-dir <path>] / save a screenshot of the private display to a file / 將私人顯示的螢幕截圖存檔\nPurpose / 用途: save a screenshot of the private display to a file / 將私人顯示的螢幕截圖存檔\nOptions / 選項:\n  --out <path>: picture path / 截圖路徑\n  --area <x,y,w,h>: full-screen x,y,width,height / 全圖的 x,y,寬,高\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton desktop shot --out /tmp/shot.png\nNext: Stop the session / 下一步：停止工作階段\n  wefton desktop stop\nMore / 更多:\n  Use --area x,y,w,h for an enlarged crop in full-screen coordinates. The default is PNG. Choose an .xwd path for the native X11 format. / 預設為 PNG。使用 .xwd 副檔名可儲存原生 X11 格式。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: Desktop is not available for this space / 此空間無法使用桌面 (reason=desktop_not_enabled)\n",
+    "stdout": ""
+  }
+}

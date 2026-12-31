@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nWho decides what is run? On Linux, wefton finds tests and tries them offline. Tests that pass run on every report. The leader can add run: lines to a task. Without either, only a reviewer can check the work.\n\nproject checks refresh [--project <id>] [--check <name>] [--actor <actor>] [--data-dir <path>] / run the required checks on main / 在主分支上執行必要檢查\nproject checks require [--project <id>] --check <name> [--actor <actor>] [--data-dir <path>] / require a trialed check / 將試過的檢查列為必要\nproject checks set [--project <id>] --file <path> [--actor <actor>] [--data-dir <path>] / replace the sandbox check definitions from a file / 以檔案取代沙箱檢查定義\nproject checks show [--project <id>] [--actor <actor>] [--data-dir <path>] / show the required checks with their definitions / 顯示必要檢查與其定義\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: project checks refresh [--project <id>] [--check <name>] [--actor <actor>] [--data-dir <path>] | project checks require --project <id> --check <name> [--actor <actor>] [--data-dir <path>] | project checks set --project <id> --file <path> [--actor <actor>] [--data-dir <path>] | project checks show [--project <id>] [--actor <actor>] [--data-dir <path>] / 用法：project checks refresh [--project <id>] [--check <name>] [--actor <actor>] [--data-dir <path>]，或 project checks require --project <id> --check <name> [--actor <actor>] [--data-dir <path>]，或 project checks set --project <id> --file <path> [--actor <actor>] [--data-dir <path>]，或 project checks show [--project <id>] [--actor <actor>] [--data-dir <path>]\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: project checks refresh [--project <id>] [--check <name>] [--actor <actor>] [--data-dir <path>] | project checks require --project <id> --check <name> [--actor <actor>] [--data-dir <path>] | project checks set --project <id> --file <path> [--actor <actor>] [--data-dir <path>] | project checks show [--project <id>] [--actor <actor>] [--data-dir <path>] / 用法：project checks refresh [--project <id>] [--check <name>] [--actor <actor>] [--data-dir <path>]，或 project checks require --project <id> --check <name> [--actor <actor>] [--data-dir <path>]，或 project checks set --project <id> --file <path> [--actor <actor>] [--data-dir <path>]，或 project checks show [--project <id>] [--actor <actor>] [--data-dir <path>]\n",
+    "stdout": ""
+  }
+}

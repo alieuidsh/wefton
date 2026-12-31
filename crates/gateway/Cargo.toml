@@ -1,0 +1,28 @@
+[package]
+name = "wefton-gateway"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+tokio = { version = "=1.54.1", features = ["full"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+httpdate = "=1.0.3"
+reqwest = { version = "=0.12.28", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
+thiserror = "=2.0.21"
+tracing = "=0.1.44"
+rand = "=0.9.5"
+axum = { version = "=0.8.9", features = ["http1", "json", "matched-path"] }
+bytes = "=1.12.1"
+futures-util = "=0.3.34"
+http-body = "=1.1.0"
+hyper-util = { version = "=0.1.21", default-features = false, features = ["client-proxy"] }
+wefton-foundation = { path = "../foundation" }
+
+[dev-dependencies]
+toml = "=0.8.23"
+regex.workspace = true
+wefton-process = { path = "../process", features = ["test-door"] }

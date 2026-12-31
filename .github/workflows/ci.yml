@@ -1,0 +1,69 @@
+# Checks for every change. Needs no secret and no machine of the maintainers,
+# so it also runs in a fork.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime-freshness:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 tools/runtime-list/freshness.py
+  check:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Install bubblewrap and allow it on this disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Leak scan and release tools
+        run: |
+          python3 tools/release/leak_scan.py --root .
+          python3 -m unittest discover -s tools/release/tests
+      - name: Fetch the locked dependencies
+        run: cargo fetch --locked
+      - name: Verify the engine lock file
+        run: cd engine && cargo metadata --locked --format-version 1 > /dev/null
+      - name: Format, lint, tests and repository checks
+        run: cargo xtask check --frozen
+  deny:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked --version 0.20.2
+      - name: Licences, sources and banned crates
+        run: cargo deny check bans licenses sources
+      - name: Engine lock file is checked too
+        run: cd engine && cargo deny check bans licenses sources
+      - name: Every shipped crate is listed with its licence text
+        run: |
+          cargo fetch --locked
+          cargo xtask check-notice
+          cargo xtask check-notice --texts "$RUNNER_TEMP/licences.txt"

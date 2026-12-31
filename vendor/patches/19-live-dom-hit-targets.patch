@@ -1,0 +1,79 @@
+diff --git a/crates/obscura-js/js/bootstrap.js b/crates/obscura-js/js/bootstrap.js
+index bf20f591e7..dbbb67e6fb 100644
+--- a/crates/obscura-js/js/bootstrap.js
++++ b/crates/obscura-js/js/bootstrap.js
+@@ -2085,6 +2085,11 @@ function _shallowCloneNode(node) {
+ // DOM node.  This is also what makes `new EventTarget()` and subclasses used by
+ // framework schedulers work: those targets deliberately have no native node id.
+ const _eventTargetListeners = new WeakMap();
++// Let the page inspector query the live registrations (including once,
++// removeEventListener and AbortSignal) without exposing callbacks.
++Object.defineProperty(globalThis, '__obscura_hasListener', {
++  value(target, type) { return !!_eventTargetListeners.get(target)?.get(type)?.length; },
++});
+ const _eventTargetListenerChanged = new WeakMap();
+ const _eventComposedPaths = new WeakMap();
+ function _demoteAuthorEvent(event) {
+@@ -15605,7 +15610,9 @@ class SVGPolygonElement extends SVGGeometryElement {}
+ class SVGTextElement extends SVGTextPositioningElement {}
+ class SVGTSpanElement extends SVGTextPositioningElement {}
+ class SVGTextPathElement extends SVGTextContentElement {}
+-class SVGSVGElement extends SVGGraphicsElement {}
++class SVGSVGElement extends SVGGraphicsElement {
++  createSVGMatrix() { return new DOMMatrix(); }
++}
+ class SVGGElement extends SVGGraphicsElement {}
+ class SVGDefsElement extends SVGGraphicsElement {}
+ class SVGSymbolElement extends SVGGraphicsElement {}
+diff --git a/crates/obscura-render/src/dom.rs b/crates/obscura-render/src/dom.rs
+index 6c7d15b4b4..e275a781c5 100644
+--- a/crates/obscura-render/src/dom.rs
++++ b/crates/obscura-render/src/dom.rs
+@@ -7914,6 +7914,23 @@ fn layout_dom_once(
+                 &mut generated_rects,
+             );
+             inline_fragments = synthesize_ordinary_inline_fragments(&mut rects, &styles, &engine);
++            // Mixed text and controls flatten plain inline wrappers into
++            // word leaves. Preserve the painted words' hit area for a link
++            // or listener on the wrapper, without changing line breaking.
++            for (&text, runs) in &text_runs {
++                let Some(bounds) = runs.iter().map(|(r, _)| *r).reduce(|a, b| a.union(&b)) else {
++                    continue;
++                };
++                let mut child = text;
++                for _ in 0..256 {
++                    let Some(parent) = rendered_parent(tree, child) else { break; };
++                    if !is_flattenable_inline(tree, parent, &styles) || inline_fragments.contains_key(&parent) {
++                        break;
++                    }
++                    rects.entry(parent).and_modify(|r| *r = r.union(&bounds)).or_insert(bounds);
++                    child = parent;
++                }
++            }
+             synthesize_row_rects(tree, &styles, &mut rects);
+         }
+     }
+@@ -13406,6 +13423,23 @@ fn build(
+         }
+     }
+ 
++    // CSS icon buttons on non-image elements have no intrinsic image
++    // metadata here. Give a one-axis icon a square fallback hit box
++    // without requesting its source or overriding an authored ratio.
++    if style.content_image.is_some() && style.aspect_ratio.is_none()
++        && !matches!(_name.local.as_ref(), "img" | "video")
++    {
++        match (style.width, style.height) {
++            (crate::Dimension::Auto, crate::Dimension::Px(h)) => {
++                taffy_style.size.width = taffy::Dimension::length(h);
++            }
++            (crate::Dimension::Px(w), crate::Dimension::Auto) => {
++                taffy_style.size.height = taffy::Dimension::length(w);
++            }
++            _ => {}
++        }
++    }
++
+     // An inline SVG is an atomic replaced box in the surrounding formatting
+     // context. Its descendants paint inside its SVG viewport; they must not
+     // become CSS layout children. In particular, a viewBox supplies an

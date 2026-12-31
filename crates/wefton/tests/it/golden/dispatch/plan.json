@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndispatch plan [--tier <T0|T1|T2|T3>] [--project <id>] [--actor <actor>] [--goal <text>] [--task <task-id>] [--file <path>] [--est-lines <n>] [--part <spec>] [--inflight-file <path>] [--no-cross-vendor] [--json] [--data-dir <path>]\nPurpose / 用途: Plan, launch, and track dispatched work with telemetry. / 規劃、啟動並以遙測追蹤派工。\nOptions / 選項:\n  --tier <T0|T1|T2|T3>: difficulty tier / 難度層級\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --goal <text>: goal text / 目標文字\n  --task <task-id>: task id / 任務編號\n  --file <path>: input file / 輸入檔案\n  --est-lines <n>: estimated lines / 預估行數\n  --part <spec>: part spec / 部分規格\n  --inflight-file <path>: in-flight file / 進行中檔案\n  --no-cross-vendor: forbid cross-vendor / 禁止跨廠商\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton dispatch plan --project demo --actor human:you --task task-7 --tier T2 --est-lines 400\nNext: Show the saved plan / 下一步：顯示儲存的計畫\n  wefton dispatch show --plan p1\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton dispatch plan --project <id> --actor <principal> (--goal <text> | --task <task-id>) [--file <path>]... [--tier T0|T1|T2|T3] [--est-lines <n>] [--part <id|title|file1,file2|dep1,dep2>]... [--inflight-file <path>]... [--no-cross-vendor] [--json] / 用法：wefton dispatch plan --project <id> --actor <principal> (--goal <文字> | --task <任務編號>) [--file <路徑>]... [--tier T0|T1|T2|T3] [--est-lines <n>] [--part <規格>]... [--inflight-file <路徑>]... [--no-cross-vendor] [--json]\n",
+    "stdout": ""
+  }
+}

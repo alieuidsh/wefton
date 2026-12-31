@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject limits spaces [--project <id>] [--space <id>] [--json] [--data-dir <path>] / list each space's quota, effective values and live usage / 列出每個空間的限額、已生效值與即時用量\nPurpose / 用途: list each space's quota, effective values and live usage / 列出每個空間的限額、已生效值與即時用量\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --space <id>: space id / 空間編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton project limits spaces --project demo\nNext: Show the project limits / 下一步：顯示專案限制\n  wefton project limits show --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing input: project (--project); run `wefton project open` in your project folder first\n",
+    "stdout": ""
+  }
+}

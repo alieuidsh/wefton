@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmcp-server replay --project <id> --actor <principal> [--lang <language>] [--data-dir <path>] [--json] / finish decisions that were interrupted (experimental) / 完成中斷的決定（實驗中）\nPurpose / 用途: finish decisions that were interrupted (experimental) / 完成中斷的決定（實驗中）\nOptions / 選項:\n  --project <id> (required / 必要): project id / 專案編號\n  --actor <principal> (required / 必要): acting principal / 執行身分\n  --lang <language>: output language / 輸出語言\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton mcp-server replay --project demo --actor human:owner\nNext: List proposals / 下一步：列出提案\n  wefton mcp-server list --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option --golden-unknown-option; accepted flags: --data-dir, --project, --actor, --lang / 未知選項 --golden-unknown-option；可接受的旗標：--data-dir, --project, --actor, --lang\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: mcp-server replay needs --project and --actor human:<name>|agent:<leader>\n",
+    "stdout": ""
+  }
+}

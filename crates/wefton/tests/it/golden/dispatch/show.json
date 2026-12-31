@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndispatch show [--plan <plan-id>] [--json] [--data-dir <path>]\nPurpose / 用途: Plan, launch, and track dispatched work with telemetry. / 規劃、啟動並以遙測追蹤派工。\nOptions / 選項:\n  --plan <plan-id>: plan id / 計畫編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton dispatch show --plan p1\nNext: Launch a worker for the plan / 下一步：為計畫啟動工作者\n  wefton dispatch launch --project demo --actor human:you --plan p1 --role worker\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton dispatch show --plan <plan-id> [--json] / 用法：wefton dispatch show --plan <plan-id> [--json]\n",
+    "stdout": ""
+  }
+}

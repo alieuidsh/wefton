@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask create [--tier <T0|T1|T2|T3>] --brief-file <path> [--example] [--depends-on <task-id>] [--request-id <id>] [--due <when>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json]\nPurpose / 用途: Create, show, report, waive, and close tasks. / 建立、查看、回報、豁免與關閉工作。\nOptions / 選項:\n  --tier <T0|T1|T2|T3>: difficulty tier / 難度層級\n  --brief-file <path> (required / 必要): brief file / 簡報檔路徑\n  --example: show brief example / 顯示簡報範例\n  --depends-on <task-id>: dependency task id / 相依工作編號\n  --request-id <id>: idempotency key / 請求編號\n  --due <when>: ISO date and time with a UTC offset, or +90m, +4h, +2d / 含 UTC 時差的 ISO 日期與時間，或 +90m、+4h、+2d\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton task create --project demo --actor human:you --brief-file brief.md --tier T1\nNext: Show the new task / 下一步：查看新工作\n  wefton task show task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Invalid task arguments / 任務參數無效 (reason=usage_error)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: task requires --actor / 請提供 --actor (reason=usage_error)\n",
+    "stdout": ""
+  }
+}

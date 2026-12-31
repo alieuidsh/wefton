@@ -1,0 +1,65 @@
+{
+  "clis": [
+    {
+      "min_version": "1.0.0",
+      "npm_package": "pkg",
+      "protocol_id": "test.v1",
+      "runtime_id": "test",
+      "vendor_evidence_kind": "npm-registry-signature",
+      "versions": [
+        {
+          "admission": "signed",
+          "platforms": [
+            {
+              "arch": "x86_64",
+              "archive_sri": "sha512-example",
+              "executable": {
+                "relpath": "bin/app",
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              "helpers": [],
+              "npm_platform_version": "1.0.0-linux-x64",
+              "os": "linux",
+              "package_root": "package/vendor"
+            }
+          ],
+          "version": "1.0.0"
+        },
+        {
+          "admission": "signed",
+          "platforms": [
+            {
+              "arch": "x86_64",
+              "archive_sri": "sha512-stmGuNvf7oP5oL79ld6a7zju/aERp3Oqr8xIXcAIaojj3GAZNIr8fvGzEFRw6vWywUr9ux9j9289D+jLIIt02g==",
+              "download": {
+                "size": 139,
+                "url": "http://stub/package.tgz"
+              },
+              "executable": {
+                "relpath": "bin/app",
+                "sha256": "a172cedcae47474b615c54d510a5d84a8dea3032e958587430b413538be3f333"
+              },
+              "helpers": [
+                {
+                  "gates_nested_sandbox_off": true,
+                  "name": "helper",
+                  "relpath": "bin/helper",
+                  "sha256": "e81d3b0e9d82feaaf5f6e55bdff24731d7eee08632ffa63801e6397290c5d20a"
+                }
+              ],
+              "npm_platform_version": "1.1.0-linux-x64",
+              "os": "linux",
+              "package_root": "package/vendor"
+            }
+          ],
+          "version": "1.1.0"
+        }
+      ]
+    }
+  ],
+  "deny": [],
+  "expires_at": "golden",
+  "issued_at": "golden",
+  "schema": 1,
+  "sequence": 1
+}

@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmessage send <agent> <text> [--actor <actor>] [--project <id>] [--task <id>] [--wait <seconds>] [--json] [--data-dir <path>] / Tell a working agent something: into the running turn for Codex (and ACP programs that announce steering), or the next turn for other vendors / 傳話給工作中的代理：Codex（及有宣告 steering 的 ACP 程式）送進進行中的回合，其他廠商等下一回合\nPurpose / 用途: Tell a working agent something: into the running turn for Codex (and ACP programs that announce steering), or the next turn for other vendors / 傳話給工作中的代理：Codex（及有宣告 steering 的 ACP 程式）送進進行中的回合，其他廠商等下一回合\nOptions / 選項:\n  <agent> <text> (positional / 位置參數)\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --task <id>: task id / 任務編號\n  --wait <seconds>: wait seconds / 等待秒數\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton message send worker-1 \"hold the deploy\" --project demo --actor human:you\nNext: Withdraw a mis-sent note / 下一步：撤回誤傳訊息\n  wefton message withdraw msg-001 --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton message send <agent> <text> --actor <actor> / 用法：wefton message send <代理> <文字> --actor <操作者>\n",
+    "stdout": ""
+  }
+}

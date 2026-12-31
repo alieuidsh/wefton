@@ -1,0 +1,30 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nusage status [--project <id>] [--actor <actor>] [--zone <zone>] [--json] [--data-dir <path>] / show usage status / 顯示用量狀態\nPurpose / 用途: show usage status / 顯示用量狀態\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --zone <zone>: time zone / 時區\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton usage status --project demo --actor human:you\nNext: Pull the detailed report / 下一步：拉取詳細報告\n  wefton usage report --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden",
+      "--json"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": "{\"code\":\"failed\",\"message\":\"project not found\",\"messageZh\":\"指令被拒絕（原因代碼：failed）；英文說明見 message\",\"ok\":false,\"reason\":\"failed\"}\n"
+  }
+}

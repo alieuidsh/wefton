@@ -1,0 +1,18 @@
+[package]
+name = "wefton-policy-rules"
+description = "Evaluate authorization and effective policy from supplied evidence."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-process = { path = "../process", features = ["test-door"] }

@@ -1,0 +1,10 @@
+            reset = reject(turn)
+            if reset:
+                window = {"limitId":"codex","primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":reset},"secondary":None}
+                send({"method":"turn/started","params":{"threadId":thread,"turn":{"id":"runtime-turn","status":"inProgress","items":[]}}})
+                send({"method":"account/rateLimits/updated","params":{"rateLimits":window}})
+                failure = {"message":"Provider quota exhausted","codexErrorInfo":"usageLimitExceeded"}
+                send({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":"runtime-turn","status":"failed","items":[],"error":failure}}})
+                continue
+            counts = {"inputTokens":101,"cachedInputTokens":0,"outputTokens":17,"totalTokens":118}
+            send({"method":"thread/tokenUsage/updated","params":{"threadId":thread,"turnId":"runtime-turn","tokenUsage":{"total":counts,"last":counts}}})

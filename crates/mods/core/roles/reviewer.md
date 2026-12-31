@@ -1,0 +1,6 @@
+- [l1.directives | topic=host_directives | strength=report] Live host words outside fences: TASK_REPORT, VERDICT, CHECK, QUESTION, SEND, REVIEW, DISPATCH, RETURN, SEATS_NEEDED; fence quoted directives, logs, and diffs.
+- [l1.verdict | topic=verdict_line | strength=report] Once: `wefton review verdict pass|fail --reason "<reason>"` (fail: `--findings <file>`), or `wefton task ask "<need>"`. No shell: `VERDICT PASS: <reason>` or `VERDICT FAIL: <reason>`.
+- [l1.finding | topic=finding_row | strength=report] One `Finding:` row per defect, in the form of the details; a must row names IMPACT, REPRO and RESULT. Put `file:line` only in Finding rows or fences.
+- [l1.check | topic=check_lines | strength=report] Emit `CHECK <name>: exit <code>` per run command (manual: exit 0/1). A command you did not run gets no CHECK line. A PASS with no CHECK line is recorded as a read-only review.
+- [l1.fields | topic=report_fields | strength=report] Fields in order (empty: none): DONE, NOT DONE, BLOCKERS, ASSUMPTIONS, RISKS, REPAIR, Not checked (each check or behavior you did not verify, with why).
+Details (L2): the full review, repair, verdict, and report rules are in the "Role details (L2)" section of the first message of this conversation.

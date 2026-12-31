@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nfind text <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--regex] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / search repository text via trigram prefilter / 使用三元組前篩搜尋文字\nPurpose / 用途: search repository text via trigram prefilter / 使用三元組前篩搜尋文字\nOptions / 選項:\n  <query> (positional / 位置參數)\n  --repo <id>: repository id / 倉庫編號\n  --repo-root <path>: repo root path / 倉庫根路徑\n  --worktree <path>: worktree path / 工作樹路徑\n  --index-dir <path>: index directory / 索引目錄\n  --space <id>: space id / 空間編號\n  --regex: regex search / 正則搜尋\n  --path <path>: file path / 檔案路徑\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --cursor <token>: paging cursor / 分頁游標\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton find text --repo demo \"TODO\"\nNext: Rank related code / 下一步：排序相關程式碼\n  wefton find related --repo demo \"login error\"\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown find option `--golden-unknown-option` / 未知的 find 選項 `--golden-unknown-option`\",\"messageZh\":\"未知的 find 選項 `--golden-unknown-option`\",\"ok\":false,\"reason\":\"find_unknown_option\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"find text requires a query argument / find text 需要查詢參數\",\"messageZh\":\"find text 需要查詢參數\",\"ok\":false,\"reason\":\"find_missing_query\"}\n"
+  }
+}

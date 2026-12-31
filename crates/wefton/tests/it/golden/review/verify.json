@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview verify --task <id> [--project <id>] [--actor <actor>] [--data-dir <path>] / verify a review submission / 驗證審查提交\nPurpose / 用途: verify a review submission / 驗證審查提交\nOptions / 選項:\n  --task <id> (required / 必要): task id / 任務編號\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review verify --task task-7 --project demo --actor human:you\nNext: Read the task and its report / 下一步：查看任務和回報\n  wefton task show task-7 --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: review verify requires --task <id> / review verify 需要 --task <id>\n",
+    "stdout": ""
+  }
+}

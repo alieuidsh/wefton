@@ -1,0 +1,32 @@
+[package]
+name = "wefton-testkit"
+description = "Shared dev-only configurable test fakes for port traits."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["test-runtime"]
+test-runtime = []
+
+[dependencies]
+tempfile = "=3.27.0"
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-execution-ports = { path = "../execution-ports" }
+wefton-feature-ports = { path = "../feature-ports" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+# Unit tests seed the real store behind the injected opener.
+wefton-storage = { path = "../storage" }
+
+wefton-process = { path = "../process", features = ["test-door"] }
+[lints]
+workspace = true

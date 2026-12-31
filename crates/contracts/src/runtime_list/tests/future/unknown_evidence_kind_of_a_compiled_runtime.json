@@ -1,0 +1,12 @@
+{
+  "what": "The compiled rows stay, and the higher minimum of the dropped block still counts.",
+  "expect": {"skipped": ["example.tool"], "rows": ["example.tool 1.0.0 a", "example.other 2.0.0 c"], "minimums": {"example.tool": "1.1.0", "example.other": "2.0.0", "example.compiled": "3.0.0"}, "policies": ["example.compiled"], "client": null},
+  "list": {
+    "schema": 1,
+    "sequence": 7,
+    "issued_at": "2026-11-22T00:00:00Z",
+    "expires_at": "2027-01-01T00:00:00Z",
+    "deny": [],
+    "clis": [{"runtime_id": "example.tool", "protocol_id": "example.tool.v1", "min_version": "1.1.0", "vendor_evidence_kind": "transparency-log", "versions": [{"version": "1.0.0", "admission": "signed", "platforms": [{"os": "linux", "arch": "x86_64", "executable": {"relpath": "bin/tool", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "helpers": []}]}, {"version": "1.1.0", "admission": "signed", "platforms": [{"os": "linux", "arch": "x86_64", "executable": {"relpath": "bin/tool", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, "helpers": []}]}]}, {"runtime_id": "example.other", "protocol_id": "example.other.v1", "min_version": "2.0.0", "vendor_evidence_kind": "none", "versions": [{"version": "2.0.0", "admission": "signed", "platforms": [{"os": "linux", "arch": "x86_64", "executable": {"relpath": "bin/tool", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}, "helpers": []}]}]}]
+  }
+}

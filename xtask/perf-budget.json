@@ -1,0 +1,89 @@
+{
+  "_note": "Generous perf budgets: twice the post-fix median, widened to 1.2x the pooled max over 3 runs where repeats exceeded it (shared-host noise). Wall/cpu in ms, rss in MiB. measured_not_judged: scenarios the harness measures but the release check does not judge (with reasons); `perf check --full` still judges every budgeted row. A scenario in neither fails the release check. / 寬鬆效能預算：後修中位數兩倍，重跑超出者放寬至三次最大值 1.2 倍。measured_not_judged 為量測但發行檢查不評之項目；無預算又無列名者，發行檢查失敗。",
+  "measured_not_judged": {
+    "task-list": "library probe only, no CLI; judged by perf check --full",
+    "inbox": "library probe only, no CLI; judged by perf check --full",
+    "agent-spawn": "needs the debug stand-in runtime; judged by perf check --full",
+    "session-start": "needs the debug stand-in runtime; judged by perf check --full",
+    "review-assign": "needs review fixtures; judged by perf check --full",
+    "promote": "one-shot ref move, needs review fixtures; judged by perf check --full",
+    "find-symbol-ours": "needs fixture repos; judged by perf check --full",
+    "find-text-ours": "needs fixture repos; judged by perf check --full",
+    "find-symbol-big": "needs fixture repos; judged by perf check --full",
+    "find-text-big": "needs fixture repos; judged by perf check --full",
+    "index-first-ours": "needs fixture repos; cold judged by perf check --full (warm row not yet measured: skipped until budgeted)",
+    "index-first-big": "needs fixture repos; cold judged by perf check --full (warm row not yet measured: skipped until budgeted)",
+    "index-incr": "needs fixture repos; judged by perf check --full"
+  },
+  "scenarios": {
+    "status": {
+      "cold": {"wall_ms": 276, "cpu_ms": 60, "rss_mb": 46},
+      "warm": {"wall_ms": 168, "cpu_ms": 40, "rss_mb": 38}
+    },
+    "task-create": {
+      "cold": {"wall_ms": 372, "cpu_ms": 20, "rss_mb": 33},
+      "warm": {"wall_ms": 156, "cpu_ms": 20, "rss_mb": 33}
+    },
+    "task-list": {
+      "cold": {"wall_ms": 3300, "cpu_ms": 670, "rss_mb": 37},
+      "warm": {"wall_ms": 2712, "cpu_ms": 720, "rss_mb": 37}
+    },
+    "inbox": {
+      "cold": {"wall_ms": 192, "cpu_ms": 40, "rss_mb": 31},
+      "warm": {"wall_ms": 192, "cpu_ms": 20, "rss_mb": 31}
+    },
+    "agent-spawn": {
+      "cold": {"wall_ms": 2016, "cpu_ms": 390, "rss_mb": 52},
+      "warm": {"wall_ms": 2364, "cpu_ms": 400, "rss_mb": 52}
+    },
+    "session-start": {
+      "cold": {"wall_ms": 19764, "cpu_ms": 3830, "rss_mb": 101},
+      "warm": {"wall_ms": 21680, "cpu_ms": 3820, "rss_mb": 101}
+    },
+    "review-assign": {
+      "cold": {"wall_ms": 2868, "cpu_ms": 710, "rss_mb": 64},
+      "warm": {"wall_ms": 2052, "cpu_ms": 380, "rss_mb": 54}
+    },
+    "promote": {
+      "cold": {"wall_ms": 3850, "cpu_ms": 1580, "rss_mb": 60}
+    },
+    "find-symbol-ours": {
+      "cold": {"wall_ms": 564, "cpu_ms": 210, "rss_mb": 44},
+      "warm": {"wall_ms": 696, "cpu_ms": 180, "rss_mb": 44}
+    },
+    "find-text-ours": {
+      "cold": {"wall_ms": 660, "cpu_ms": 180, "rss_mb": 44},
+      "warm": {"wall_ms": 660, "cpu_ms": 180, "rss_mb": 44}
+    },
+    "find-symbol-big": {
+      "cold": {"wall_ms": 708, "cpu_ms": 220, "rss_mb": 44},
+      "warm": {"wall_ms": 696, "cpu_ms": 200, "rss_mb": 44}
+    },
+    "find-text-big": {
+      "cold": {"wall_ms": 624, "cpu_ms": 260, "rss_mb": 44},
+      "warm": {"wall_ms": 1224, "cpu_ms": 270, "rss_mb": 44}
+    },
+    "index-first-ours": {
+      "cold": {"wall_ms": 308436, "cpu_ms": 106660, "rss_mb": 990}
+    },
+    "index-first-big": {
+      "cold": {"wall_ms": 204480, "cpu_ms": 94940, "rss_mb": 730}
+    },
+    "index-incr": {
+      "cold": {"wall_ms": 559670, "cpu_ms": 137160, "rss_mb": 990},
+      "warm": {"wall_ms": 540000, "cpu_ms": 139240, "rss_mb": 990}
+    },
+    "mcp-call": {
+      "cold": {"wall_ms": 750, "cpu_ms": 120, "rss_mb": 46},
+      "warm": {"wall_ms": 324, "cpu_ms": 70, "rss_mb": 38}
+    },
+    "doctor": {
+      "cold": {"wall_ms": 4970, "cpu_ms": 1030, "rss_mb": 72},
+      "warm": {"wall_ms": 4060, "cpu_ms": 950, "rss_mb": 72}
+    },
+    "models-list": {
+      "cold": {"wall_ms": 230, "cpu_ms": 40, "rss_mb": 43},
+      "warm": {"wall_ms": 240, "cpu_ms": 40, "rss_mb": 43}
+    }
+  }
+}

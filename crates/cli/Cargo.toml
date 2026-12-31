@@ -1,0 +1,29 @@
+[package]
+name = "wefton-cli"
+description = "Parse, dispatch, help and render the registered command groups of the single installed command."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-execution-ports = { path = "../execution-ports" }
+wefton-feature-ports = { path = "../feature-ports" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+libc = "=0.2.191"
+
+[dev-dependencies]
+wefton-host-state = { path = "../host-state" }
+wefton-testkit = { path = "../testkit" }
+
+wefton-process = { path = "../process", features = ["test-door"] }
+[lints]
+workspace = true

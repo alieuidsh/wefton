@@ -1,0 +1,91 @@
+{
+  "companions": [
+    {
+      "hash": "9bfdaf2e6b076332cef23bc463e7546688400a5cb2ea9ccce45d31c0be907012",
+      "name": "codex-code-mode-host",
+      "rel": "sibling"
+    },
+    {
+      "hash": "91a245ea678a7ae642f383a22576c3c476d0d6d3e2321a553f3ed8d4d487ed74",
+      "name": "codex-resources/bwrap",
+      "rel": "npm-bundle"
+    },
+    {
+      "hash": "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613",
+      "name": "codex-path/rg",
+      "rel": "npm-bundle"
+    }
+  ],
+  "executable_template": "install:codex",
+  "guest_executable_path": "/opt/wefton/codex",
+  "mode": "app-server",
+  "refusals": [
+    {
+      "case": "unreviewed-binary",
+      "class": "Unconfirmed",
+      "reason": "linux_executable_digest_unconfirmed"
+    },
+    {
+      "case": "missing-binary",
+      "class": "Unconfirmed",
+      "reason": "linux_executable_identity_unconfirmed"
+    },
+    {
+      "case": "expired-evidence",
+      "class": "Unconfirmed",
+      "reason": "linux_executable_binding_unconfirmed"
+    },
+    {
+      "case": "tampered-binary",
+      "class": "Unconfirmed",
+      "reason": "linux_executable_digest_unconfirmed"
+    },
+    {
+      "case": "wrong-mode",
+      "class": "Unconfirmed",
+      "reason": "linux_executable_binding_unconfirmed"
+    },
+    {
+      "case": "wrong-executable-template",
+      "class": "Unconfirmed",
+      "reason": "linux_executable_binding_unconfirmed"
+    },
+    {
+      "case": "expired-deadline",
+      "class": "Deadline",
+      "reason": "linux_executable_deadline"
+    }
+  ],
+  "retained": {
+    "bubblewrap_host_executable": "<STAGE>/bwrap-host",
+    "installation_mounts": [
+      {
+        "access": "read-only",
+        "destination": "/opt/wefton/codex",
+        "source": "<STAGE>/pkg/bin/codex",
+        "source_identity": "<STAGE>/pkg/bin/codex"
+      },
+      {
+        "access": "read-only",
+        "destination": "/opt/wefton/codex-code-mode-host",
+        "source": "<STAGE>/pkg/bin/codex-code-mode-host",
+        "source_identity": "<STAGE>/pkg/bin/codex-code-mode-host"
+      },
+      {
+        "access": "read-only",
+        "destination": "/opt/wefton/codex-resources/bwrap",
+        "source": "<STAGE>/pkg/codex-resources/bwrap",
+        "source_identity": "<STAGE>/pkg/codex-resources/bwrap"
+      },
+      {
+        "access": "read-only",
+        "destination": "/opt/wefton/codex-path/rg",
+        "source": "<STAGE>/pkg/codex-path/rg",
+        "source_identity": "<STAGE>/pkg/codex-path/rg"
+      }
+    ],
+    "runtime_executable_identity": "<STAGE>/pkg/bin/codex",
+    "runtime_guest_executable": "/opt/wefton/codex"
+  },
+  "runtime_id": "openai.codex"
+}

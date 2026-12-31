@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "sequence": 0,
+  "issued_at": "2026-01-01T00:00:00Z",
+  "expires_at": "2099-01-01T00:00:00Z",
+  "deny": [],
+  "clis": [
+    {
+      "runtime_id": "github.copilot",
+      "protocol_id": "github.copilot.acp.v1",
+      "min_version": "1.0.0",
+      "vendor_evidence_kind": "none",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "admission": "signed",
+          "platforms": [
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "executable": {
+                "relpath": "runtime.exe",
+                "sha256": "e64eb759ab64ca37c7f9d4fa0ebddbbfda4ea01a53c3f2767460d37da708be38"
+              },
+              "helpers": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "runtime_id": "xai.grok",
+      "protocol_id": "xai.grok.acp.v1",
+      "min_version": "1.0.0",
+      "vendor_evidence_kind": "none",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "admission": "signed",
+          "platforms": [
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "executable": {
+                "relpath": "runtime.exe",
+                "sha256": "d16d870b51d152654fbc0daf1d6c28755a7338960c0c1a03cb26b0d792550a09"
+              },
+              "helpers": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

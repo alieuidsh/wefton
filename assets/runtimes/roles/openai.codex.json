@@ -1,0 +1,1 @@
+{"platforms":{"linux":{"roles":["dispatcher","engineer","integrator","leader","researcher","reviewer","worker"],"write_modes":["read","write"]},"windows":{"roles":["dispatcher","engineer","integrator","leader","researcher","reviewer","worker"],"write_modes":["read","write"]}},"runtime_id":"openai.codex"}

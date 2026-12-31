@@ -1,0 +1,28 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ncontext set [--agent <id>] [--context <policy>] [--actor <actor>] [--project <id>] [--json] [--data-dir <path>]\nPurpose / 用途: Inspect and manage per-agent context policies. / 檢視與管理各代理的上下文政策。\nOptions / 選項:\n  --agent <id>: agent id or name / 代理編號或名稱\n  --context <policy>: continue resumes, compact shortens before resuming, fresh starts a new conversation and requests a worktree reset / continue 接續對話，compact 縮短後接續對話，fresh 開始新對話並要求重設工作樹\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton context set --agent worker-1 --context fresh\nNext: Show the assembled context / 下一步：顯示組裝後的上下文\n  wefton context show --agent worker-1\n"
+  },
+  "invalid": {
+    "args": [
+      "--data-dir"
+    ],
+    "exit": 2,
+    "stderr": "error: option --data-dir needs a value\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--actor",
+      "human:golden"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton context set --context <policy> [--agent <id>]\n",
+    "stdout": ""
+  },
+  "volatile": "udb"
+}

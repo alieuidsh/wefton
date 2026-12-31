@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlibrary list [--scope <scope>] [--project <id>] [--data-dir <path>] [--json]\nPurpose / 用途: Index project docs and search them back. / 為專案文件建索引並搜尋。\nOptions / 選項:\n  --scope <scope>: limit scope / 限定範圍\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton library list --project demo\nNext: Check one library / 下一步：查看單一知識庫\n  wefton library status docs --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"option needs a value / 選項需要值\",\"reason\":\"option_value_required\"},\"message\":\"option needs a value / 選項需要值\",\"messageZh\":\"選項需要值\",\"ok\":false,\"reason\":\"option_value_required\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"libraries\":[]}\n"
+  },
+  "volatile": "udb"
+}

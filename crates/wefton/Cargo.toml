@@ -1,0 +1,135 @@
+[package]
+name = "wefton"
+description = "Compose registered services and run the single installed command."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wefton"
+path = "src/main.rs"
+
+[[bin]]
+name = "wefton-fake-acp"
+path = "src/bin/wefton_fake_acp.rs"
+required-features = ["test-runtime"]
+
+[[bin]]
+name = "wefton-test-stub"
+path = "src/bin/wefton_test_stub.rs"
+required-features = ["test-runtime"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[features]
+soak-full = []
+stall-zero-a = ["wefton-agents/stall-zero-a"]
+stall-zero-b = ["wefton-agents/stall-zero-b"]
+stall-zero-c = ["wefton-agents/stall-zero-c", "wefton-messages/stall-zero-c", "wefton-review/stall-zero-c"]
+test-runtime = ["wefton-agents/test-runtime", "wefton-contracts/test-runtime", "wefton-desktop/test-runtime", "wefton-isolation-backends/test-runtime", "wefton-library/test-runtime", "wefton-process/test-runtime", "wefton-review/test-runtime", "wefton-sessions/test-runtime", "wefton-transports/test-runtime"]
+pdf = ["wefton-library/pdf"]
+
+[dependencies]
+shlex = "=2.0.1"
+base64.workspace = true
+flate2.workspace = true
+globset.workspace = true
+rand = "=0.9.5"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread"] }
+reqwest.workspace = true
+zip.workspace = true
+url.workspace = true
+htmd.workspace = true
+getrandom.workspace = true
+rustls.workspace = true
+regex.workspace = true
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-execution-ports = { path = "../execution-ports" }
+wefton-feature-ports = { path = "../feature-ports" }
+wefton-policy-rules = { path = "../policy-rules" }
+wefton-model-rules = { path = "../model-rules" }
+wefton-plugin-rules = { path = "../plugin-rules" }
+wefton-task-rules = { path = "../task-rules" }
+wefton-dispatcher-rules = { path = "../dispatcher-rules" }
+wefton-session-rules = { path = "../session-rules" }
+wefton-usage-rules = { path = "../usage-rules" }
+wefton-skill-rules = { path = "../skill-rules" }
+wefton-isolation-rules = { path = "../isolation-rules" }
+wefton-review-rules = { path = "../review-rules" }
+wefton-mods = { path = "../mods" }
+wefton-setup-rules = { path = "../setup-rules" }
+wefton-environment-rules = { path = "../environment-rules" }
+wefton-library = { path = "../library" }
+wefton-code-index = { path = "../code-index" }
+wefton-context-index = { path = "../context-index" }
+wefton-setup = { path = "../setup" }
+wefton-sign-in = { path = "../sign-in" }
+wefton-sessions = { path = "../sessions" }
+wefton-messages = { path = "../messages" }
+wefton-review = { path = "../review" }
+wefton-agents = { path = "../agents" }
+wefton-projects = { path = "../projects" }
+wefton-usage = { path = "../usage" }
+wefton-skills = { path = "../skills" }
+wefton-models = { path = "../models" }
+wefton-plugins = { path = "../plugins" }
+wefton-artifacts = { path = "../artifacts" }
+wefton-maintenance = { path = "../maintenance" }
+wefton-lifecycle = { path = "../lifecycle" }
+wefton-isolation = { path = "../isolation" }
+wefton-service = { path = "../service" }
+wefton-storage = { path = "../storage" }
+wefton-host-state = { path = "../host-state" }
+wefton-process = { path = "../process" }
+wefton-encoding = { path = "../encoding" }
+wefton-transports = { path = "../transports" }
+wefton-isolation-backends = { path = "../isolation-backends" }
+wefton-cli = { path = "../cli" }
+wefton-desktop = { path = "../desktop" }
+wefton-gateway = { path = "../gateway" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-state-ports = { path = "../state-ports", features = ["test-setup-write"] }
+# Shot-pixel assertions for the SVG file-policy tests:
+# decode the capture and count colors. Locked already (wefton-library).
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+wefton-host-state = { path = "../host-state", features = ["test-key-end"] }
+wefton-transports = { path = "../transports", features = ["test-runtime"] }
+wefton-review = { path = "../review", features = ["test-runtime"] }
+ring.workspace = true
+rusqlite.workspace = true
+hmac.workspace = true
+toml = "=0.8.23"
+wefton-testkit = { path = "../testkit" }
+
+wefton-process = { path = "../process", features = ["test-door"] }
+[target.'cfg(windows)'.dependencies]
+ring.workspace = true
+winapi-util = "=0.1.11"
+windows.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+same-file = "=1.0.6"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["event", "fs", "net", "param", "process", "std", "stdio", "termios"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"

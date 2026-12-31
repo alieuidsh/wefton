@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmcp-server revoke <id> --principal <principal> [--rationale <text>] [--lang <language>] [--data-dir <path>] [--json] / take back the approval of a tool server (experimental) / 撤回工具伺服器的核准（實驗中）\nPurpose / 用途: take back the approval of a tool server (experimental) / 撤回工具伺服器的核准（實驗中）\nOptions / 選項:\n  <id> (positional / 位置參數)\n  --principal <principal> (required / 必要): deciding principal / 裁決身分\n  --rationale <text>: decision rationale / 裁決理由\n  --lang <language>: output language / 輸出語言\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton mcp-server revoke --principal human:owner\nNext: List proposals / 下一步：列出提案\n  wefton mcp-server list --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option --golden-unknown-option; accepted flags: --data-dir, --principal, --rationale, --lang / 未知選項 --golden-unknown-option；可接受的旗標：--data-dir, --principal, --rationale, --lang\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: missing argument: mcp-server revoke <id>\n",
+    "stdout": ""
+  }
+}

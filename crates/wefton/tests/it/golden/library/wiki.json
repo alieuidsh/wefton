@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlibrary wiki <status|init|apply|find|lint|save|eval> [--wiki-id <id>] [--source-id <id>] [--topic <text>] [--batch-file <path>] [--answer-file <path>] [--query <text>] [--intent <intent>] [--k <count>] [--byte-budget <bytes>] [--project <id>] [--data-dir <path>] [--json] / manage and search library wikis (experimental) / 管理及搜尋知識庫維基（實驗中）\nPurpose / 用途: manage and search library wikis (experimental) / 管理及搜尋知識庫維基（實驗中）\nOptions / 選項:\n  <status|init|apply|find|lint|save|eval> (positional / 位置參數)\n  --wiki-id <id>: wiki id / 維基編號\n  --source-id <id>: wiki source id / 維基來源編號\n  --topic <text>: wiki topic / 維基主題\n  --batch-file <path>: batch input file / 批次輸入檔\n  --answer-file <path>: answers file / 答案檔\n  --query <text>: search text / 搜尋文字\n  --intent <intent>: query intent / 查詢意圖\n  --k <count>: top-k hits / 前幾筆命中\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton library wiki status --project demo\nNext: Search the wiki / 下一步：搜尋維基\n  wefton library wiki find --project demo --query \"deploy checklist\"\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"unknown wiki subcommand (expected status|init|apply|find|lint|save|eval) / 未知的 wiki 子命令（應為 status|init|apply|find|lint|save|eval）\",\"reason\":\"wiki_subcommand_unknown\"},\"message\":\"unknown wiki subcommand (expected status|init|apply|find|lint|save|eval) / 未知的 wiki 子命令（應為 status|init|apply|find|lint|save|eval）\",\"messageZh\":\"未知的 wiki 子命令（應為 status|init|apply|find|lint|save|eval）\",\"ok\":false,\"reason\":\"wiki_subcommand_unknown\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"unknown wiki subcommand (expected status|init|apply|find|lint|save|eval) / 未知的 wiki 子命令（應為 status|init|apply|find|lint|save|eval）\",\"reason\":\"wiki_subcommand_unknown\"},\"message\":\"unknown wiki subcommand (expected status|init|apply|find|lint|save|eval) / 未知的 wiki 子命令（應為 status|init|apply|find|lint|save|eval）\",\"messageZh\":\"未知的 wiki 子命令（應為 status|init|apply|find|lint|save|eval）\",\"ok\":false,\"reason\":\"wiki_subcommand_unknown\"}\n"
+  },
+  "volatile": "udb"
+}

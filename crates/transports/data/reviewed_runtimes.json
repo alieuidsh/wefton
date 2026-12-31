@@ -1,0 +1,50 @@
+[
+  {
+    "arch": "x86_64",
+    "binary_hash": "096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc",
+    "os": "linux",
+    "protocol_id": "xai.grok.acp.v1",
+    "runtime_id": "xai.grok",
+    "runtime_version": "2.0.31"
+  },
+  {
+    "arch": "x86_64",
+    "binary_hash": "cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af",
+    "os": "linux",
+    "protocol_id": "meta.muse.one-shot.v1",
+    "runtime_id": "meta.muse",
+    "runtime_version": "1.5.5-R11585.1"
+  },
+  {
+    "arch": "x86_64",
+    "binary_hash": "d1eadd609a339dfd7131a677b375885dee1eeedf27fffe93c06a40d1db0a5bb3",
+    "os": "linux",
+    "protocol_id": "github.copilot.acp.v1",
+    "runtime_id": "github.copilot",
+    "runtime_version": "1.0.129"
+  },
+  {
+    "arch": "x86_64",
+    "binary_hash": "6fbee884af6adbca811a089e1a450b00c6d20829dfe8d378e94157bda6068ed9",
+    "os": "windows",
+    "protocol_id": "github.copilot.acp.v1",
+    "runtime_id": "github.copilot",
+    "runtime_version": "1.0.129"
+  },
+  {
+    "runtime_id": "google.agy",
+    "os": "linux",
+    "arch": "x86_64",
+    "binary_hash": "aecc6f5f38c7b8176a3b8ce4e5bf43f400a07a23d81cd892cb24cfcf73ab2eb6",
+    "protocol_id": "google.agy.print.v1",
+    "runtime_version": "1.6.7"
+  },
+  {
+    "runtime_id": "pi.pi",
+    "os": "linux",
+    "arch": "x86_64",
+    "binary_hash": "2d007aff676b071f630ec3e4f9aa8a2cff265a284cc83eac3a421e041bac6dbe",
+    "protocol_id": "pi.pi.one-shot.v1",
+    "runtime_version": "1.12.0"
+  }
+]

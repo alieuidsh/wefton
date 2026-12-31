@@ -1,0 +1,22 @@
+[package]
+name = "wefton-skills"
+description = "Coordinate approved skill versions, indexes and distribution."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-skill-rules = { path = "../skill-rules" }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+wefton-setup = { path = "../setup" }
+
+wefton-process = { path = "../process", features = ["test-door"] }
+[lints]
+workspace = true

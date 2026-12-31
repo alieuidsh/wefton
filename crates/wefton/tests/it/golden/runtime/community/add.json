@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nruntime community add --manifest <path> --runtime-binary <path> --pin-sha256 <sha256> --accept-unverified --actor <actor> [--data-dir <path>] / add a program that wefton has not checked (experimental) / 加入 wefton 沒有檢查過的程式（實驗中）\nPurpose / 用途: add a program that wefton has not checked (experimental) / 加入 wefton 沒有檢查過的程式（實驗中）\nOptions / 選項:\n  --manifest <path> (required / 必要): manifest path / 資訊清單路徑\n  --runtime-binary <path> (required / 必要): runtime binary path / 執行環境二進位路徑\n  --pin-sha256 <sha256> (required / 必要): pinned binary digest / 鎖定的二進位雜湊\n  --accept-unverified (required / 必要): accept without verification / 未經驗證仍接受\n  --actor <actor> (required / 必要): acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton runtime community add --manifest ./demo-acp.json --runtime-binary /usr/local/bin/demo-acp --pin-sha256 9f2c4a1b7e3d5f60816293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8 --accept-unverified --actor human:ann\nNext: List community runtimes / 下一步：列出社群執行環境\n  wefton runtime community list\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: --manifest is required / 需要 --manifest\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: --manifest is required / 需要 --manifest\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,11 @@
+[
+  {"method":"turn/started","params":{"threadId":"runtime-thread","turn":{"id":"runtime-turn","status":"inProgress","items":[]}}},
+  {"method":"item/agentMessage/delta","params":{"threadId":"runtime-thread","turnId":"runtime-turn","itemId":"first","delta":"msg"}},
+  {"method":"item/agentMessage/delta","params":{"threadId":"runtime-thread","turnId":"runtime-turn","itemId":"first","delta":"1"}},
+  {"method":"item/completed","params":{"threadId":"runtime-thread","turnId":"runtime-turn","item":{"type":"agentMessage","id":"first","text":"msg1"}}},
+  {"method":"item/completed","params":{"threadId":"runtime-thread","turnId":"runtime-turn","item":{"type":"commandExecution","id":"check"}}},
+  {"method":"item/agentMessage/delta","params":{"threadId":"runtime-thread","turnId":"runtime-turn","itemId":"second","delta":"VERDICT FAIL:"}},
+  {"method":"item/agentMessage/delta","params":{"threadId":"runtime-thread","turnId":"runtime-turn","itemId":"second","delta":" msg2"}},
+  {"method":"item/completed","params":{"threadId":"runtime-thread","turnId":"runtime-turn","item":{"type":"agentMessage","id":"second","text":"VERDICT FAIL: msg2"}}},
+  {"method":"turn/completed","params":{"threadId":"runtime-thread","turn":{"id":"runtime-turn","status":"completed","items":[{"type":"agentMessage","id":"second","text":"VERDICT FAIL: msg2"}]}}}
+]

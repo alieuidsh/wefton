@@ -1,0 +1,26 @@
+[package]
+name = "wefton-setup"
+description = "Coordinate confirmed setup and installation through owner services."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-execution-ports = { path = "../execution-ports" }
+wefton-feature-ports = { path = "../feature-ports" }
+wefton-setup-rules = { path = "../setup-rules" }
+wefton-skill-rules = { path = "../skill-rules" }
+sha2.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+wefton-process = { path = "../process", features = ["test-door"] }
+wefton-testkit = { path = "../testkit" }

@@ -1,0 +1,63 @@
+diff --git a/crates/obscura-browser/Cargo.toml b/crates/obscura-browser/Cargo.toml
+--- a/crates/obscura-browser/Cargo.toml
++++ b/crates/obscura-browser/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
++publish = false
+ name = "obscura-browser"
+ version.workspace = true
+ edition.workspace = true
+diff --git a/crates/obscura-cdp/Cargo.toml b/crates/obscura-cdp/Cargo.toml
+--- a/crates/obscura-cdp/Cargo.toml
++++ b/crates/obscura-cdp/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
++publish = false
+ name = "obscura-cdp"
+ version.workspace = true
+ edition.workspace = true
+diff --git a/crates/obscura-dom/Cargo.toml b/crates/obscura-dom/Cargo.toml
+--- a/crates/obscura-dom/Cargo.toml
++++ b/crates/obscura-dom/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
++publish = false
+ name = "obscura-dom"
+ version.workspace = true
+ edition.workspace = true
+diff --git a/crates/obscura-js/Cargo.toml b/crates/obscura-js/Cargo.toml
+--- a/crates/obscura-js/Cargo.toml
++++ b/crates/obscura-js/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
++publish = false
+ name = "obscura-js"
+ version.workspace = true
+ edition.workspace = true
+diff --git a/crates/obscura-net/Cargo.toml b/crates/obscura-net/Cargo.toml
+--- a/crates/obscura-net/Cargo.toml
++++ b/crates/obscura-net/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
++publish = false
+ name = "obscura-net"
+ version.workspace = true
+ edition.workspace = true
+diff --git a/crates/obscura-render/Cargo.toml b/crates/obscura-render/Cargo.toml
+--- a/crates/obscura-render/Cargo.toml
++++ b/crates/obscura-render/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
++publish = false
+ name = "obscura-render"
+ version.workspace = true
+ edition.workspace = true
+diff --git a/crates/obscura-ssrf/Cargo.toml b/crates/obscura-ssrf/Cargo.toml
+--- a/crates/obscura-ssrf/Cargo.toml
++++ b/crates/obscura-ssrf/Cargo.toml
+@@ -1,4 +1,5 @@
+ [package]
++publish = false
+ name = "obscura-ssrf"
+ version.workspace = true
+ edition.workspace = true

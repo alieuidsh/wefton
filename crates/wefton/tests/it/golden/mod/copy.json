@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmod copy <source> <folder> [--id <id>] [--json] [--data-dir <path>] / copy the built-in mod as a starting point for your own / 複製內建 mod 作為自訂起點\nPurpose / 用途: copy the built-in mod as a starting point for your own / 複製內建 mod 作為自訂起點\nOptions / 選項:\n  <source> <folder> (positional / 位置參數)\n  --id <id>: id / 編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton mod copy builtin ./mymod\nNext: Check the new folder / 下一步：檢查新資料夾\n  wefton mod check ./mymod\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: mod copy builtin <folder> [--id <id>] [--json] / 用法：mod copy builtin <資料夾>\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlibrary status [<library-id>] [--library <id>] [--id <id>] [--project <id>] [--show-skipped] [--data-dir <path>] [--json]\nPurpose / 用途: Index project docs and search them back. / 為專案文件建索引並搜尋。\nOptions / 選項:\n  [<library-id>] (positional / 位置參數)\n  --library <id>: library id / 知識庫編號\n  --id <id>: id / 編號\n  --project <id>: project id / 專案編號\n  --show-skipped: list skipped file names / 列出略過的檔名\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton library status docs --project demo\nNext: Rebuild a stale index / 下一步：重建過期索引\n  wefton library index docs --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"option needs a value / 選項需要值\",\"reason\":\"option_value_required\"},\"message\":\"option needs a value / 選項需要值\",\"messageZh\":\"選項需要值\",\"ok\":false,\"reason\":\"option_value_required\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"libraries\":[]}\n"
+  },
+  "volatile": "udb"
+}

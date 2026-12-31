@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\noutline <path> [...] [--kind <kind>] [--byte-budget <bytes>] [--response-format <concise|detailed>] [--repo <id>] [--index-dir <path>] [--space <id>] [--worktree <path>] [--data-dir <path>] [--json] / line ranges and signatures for 1-5 files / 列出 1 至 5 個檔案的行號範圍與簽名\nPurpose / 用途: line ranges and signatures for 1-5 files / 列出 1 至 5 個檔案的行號範圍與簽名\nOptions / 選項:\n  <path> [...] (positional / 位置參數)\n  --kind <kind>: which kind / 哪一種\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --response-format <concise|detailed>: concise or detailed / 簡潔或詳細\n  --repo <id>: repository id / 倉庫編號\n  --index-dir <path>: index directory / 索引目錄\n  --space <id>: space id / 空間編號\n  --worktree <path>: worktree path / 工作樹路徑\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton outline src/main.rs --repo demo\nNext: Outline more files / 下一步：列出更多檔案\n  wefton outline src/main.rs src/lib.rs --repo demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "outline_missing_path: outline requires at least one file path / outline 需要至少一個檔案路徑\nnext_step: fix the named argument and retry\n"
+  }
+}

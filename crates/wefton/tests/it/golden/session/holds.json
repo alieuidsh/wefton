@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsession holds [--project <id>] [--json] [--data-dir <path>] / list held work / 列出暫停的工作\nPurpose / 用途: list held work / 列出暫停的工作\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton session holds --project demo\nNext: Resolve one held item / 下一步：解除一項暫停\n  wefton session release --project demo --work task-7 --outcome settled --reason \"work finished\"\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 6,
+    "stderr": "",
+    "stdout": "recovery_arguments_invalid Refused: check the project and session arguments. / 已拒絕：請檢查專案與工作階段參數。\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 6,
+    "stderr": "",
+    "stdout": "recovery_arguments_invalid Refused: check the project and session arguments. / 已拒絕：請檢查專案與工作階段參數。\n"
+  }
+}

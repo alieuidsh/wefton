@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbrowser act <ref> <action> [value] [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / act on an element of the page / 操作網頁上的元素\nPurpose / 用途: act on an element of the page / 操作網頁上的元素\nOptions / 選項:\n  <ref> <action> [value] (positional / 位置參數)\n  --json: JSON output / JSON 輸出\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton browser act --project demo --actor human:you e3 click\nNext: Re-snapshot after acting / 下一步：操作後重新快照\n  wefton browser snap --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (unknown flag: --golden-unknown-option)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (act needs a reference)\n",
+    "stdout": ""
+  }
+}

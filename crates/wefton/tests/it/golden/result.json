@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nresult ack [--project <id>] [--actor <actor>] --result <result> --disposition <disposition> --reason <reason> [--data-dir <path>] / Result acknowledgement is unavailable in the standard release. Read the task instead. / 標準版無法確認結果，請查看任務。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton result ack --project P --actor A --result ID --disposition reviewed|deferred --reason TEXT\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton result ack --project P --actor A --result ID --disposition reviewed|deferred --reason TEXT\n",
+    "stdout": ""
+  }
+}

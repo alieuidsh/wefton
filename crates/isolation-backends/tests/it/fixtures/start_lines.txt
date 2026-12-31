@@ -1,0 +1,28 @@
+codex app-server: CODEX_HOME=/var/lib/wefton-state /opt/wefton/codex -c cli_auth_credentials_store=file app-server
+meta.muse linux, model and level: MUSE_NO_AUTO_UPDATE=1 XDG_CONFIG_HOME=/auth XDG_DATA_HOME=/home/agent/.local/share /bin/sh -ec umask 077; /usr/bin/cat > <prompt file>; test -s <prompt file>; set +e; "$@"; code=$?; rm -f <prompt file>; exit $code wefton-muse /opt/wefton/muse exec --json --yolo --trust-workspace --prompt-file <prompt file> --model muse-spark-1.3 --reasoning-effort xhigh --contributor-mode off
+meta.muse linux, model: MUSE_NO_AUTO_UPDATE=1 XDG_CONFIG_HOME=/auth XDG_DATA_HOME=/home/agent/.local/share /bin/sh -ec umask 077; /usr/bin/cat > <prompt file>; test -s <prompt file>; set +e; "$@"; code=$?; rm -f <prompt file>; exit $code wefton-muse /opt/wefton/muse exec --json --yolo --trust-workspace --prompt-file <prompt file> --model muse-spark-1.3 --contributor-mode off
+meta.muse linux, none: MUSE_NO_AUTO_UPDATE=1 XDG_CONFIG_HOME=/auth XDG_DATA_HOME=/home/agent/.local/share /bin/sh -ec umask 077; /usr/bin/cat > <prompt file>; test -s <prompt file>; set +e; "$@"; code=$?; rm -f <prompt file>; exit $code wefton-muse /opt/wefton/muse exec --json --yolo --trust-workspace --prompt-file <prompt file> --contributor-mode off
+google.agy linux, model and level: /bin/sh -ec prompt=$(cat); exec "$@" "$prompt" wefton-antigravity /opt/wefton/antigravity --mode auto --model gemini-4-neon --effort xhigh --disable-slash-commands --dangerously-skip-permissions --output-format json --print
+google.agy linux, model: /bin/sh -ec prompt=$(cat); exec "$@" "$prompt" wefton-antigravity /opt/wefton/antigravity --mode auto --model gemini-4-neon --disable-slash-commands --dangerously-skip-permissions --output-format json --print
+google.agy linux, none: /bin/sh -ec prompt=$(cat); exec "$@" "$prompt" wefton-antigravity /opt/wefton/antigravity --mode auto --disable-slash-commands --dangerously-skip-permissions --output-format json --print
+pi.pi linux, model and level: /bin/sh -ec prompt=$(cat); exec "$@" -- "$prompt" wefton-pi <wefton> --wefton-relay-forward /var/lib/wefton-state/relay.sock 41351 -- /opt/wefton/pi/pi -p --mode json --provider wefton --tools +read,+bash,+edit,+write,+grep,+find,+ls --no-context-files --session-dir /var/lib/wefton-state/sessions --session-id wefton --no-extensions --no-skills --skill /opt/wefton/skills --no-prompt-templates --no-themes --model wefton
+pi.pi linux, model: /bin/sh -ec prompt=$(cat); exec "$@" -- "$prompt" wefton-pi <wefton> --wefton-relay-forward /var/lib/wefton-state/relay.sock 41351 -- /opt/wefton/pi/pi -p --mode json --provider wefton --tools +read,+bash,+edit,+write,+grep,+find,+ls --no-context-files --session-dir /var/lib/wefton-state/sessions --session-id wefton --no-extensions --no-skills --skill /opt/wefton/skills --no-prompt-templates --no-themes --model wefton
+pi.pi linux, none: /bin/sh -ec prompt=$(cat); exec "$@" -- "$prompt" wefton-pi <wefton> --wefton-relay-forward /var/lib/wefton-state/relay.sock 41351 -- /opt/wefton/pi/pi -p --mode json --provider wefton --tools +read,+bash,+edit,+write,+grep,+find,+ls --no-context-files --session-dir /var/lib/wefton-state/sessions --session-id wefton --no-extensions --no-skills --skill /opt/wefton/skills --no-prompt-templates --no-themes --model wefton
+openai.codex acp: CODEX_PATH=<codex_path> codex-acp
+  outside a sandbox: codex-acp
+meta.muse acp: muse acp --disable-sandbox -c=reasoning_effort=high
+  outside a sandbox: muse acp --disable-sandbox -c=reasoning_effort=high
+github.copilot acp: COPILOT_HOME=/var/lib/wefton-state/.copilot copilot --acp --allow-all --no-auto-update --disable-builtin-mcps --log-dir /var/lib/wefton-state --no-custom-instructions
+  outside a sandbox: copilot --acp --no-auto-update --disable-builtin-mcps --log-dir /var/lib/wefton-state --no-custom-instructions
+google.agy acp: AGY_ACP_FORCE_FILE_STORAGE=1 GEMINI_HOME=/auth agy_acp_server --uid=<uid>
+  outside a sandbox: agy_acp_server --uid=<uid>
+xai.grok acp: GROK_DISABLE_AUTOUPDATER=1 GROK_HOME=/var/lib/wefton-state/.grok grok agent --always-approve --no-leader stdio
+  outside a sandbox: grok agent --no-leader stdio
+pi.pi acp: PI_ACP_PI_COMMAND=<pi_wrapper> pi-acp
+  outside a sandbox: pi-acp
+meta.muse spawned, read: muse exec --json --disable-approval --trust-workspace <prompt> --model m --reasoning-effort high --contributor-mode off
+meta.muse spawned, write: muse exec --json --yolo --trust-workspace <prompt> --model m --reasoning-effort high --contributor-mode off
+meta.muse spawned, none: muse exec --json --yolo --trust-workspace <prompt> --contributor-mode off
+xai.grok spawned, read: grok -m m --effort high -p <prompt> --output-format streaming-json --always-approve
+xai.grok spawned, write: grok -m m --effort high -p <prompt> --output-format streaming-json --always-approve
+xai.grok spawned, none: grok -p <prompt> --output-format streaming-json --always-approve

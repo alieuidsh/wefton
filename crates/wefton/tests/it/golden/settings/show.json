@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsettings show [--project <id>] [--json] [--data-dir <path>] / list each setting, its value and source / 列出每項設定、目前值與來源\nPurpose / 用途: list each setting, its value and source / 列出每項設定、目前值與來源\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton settings show --project demo\nNext: Change one setting / 下一步：變更一項設定\n  wefton settings set --project demo --actor human:you heartbeat_s 60\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "data_dir = <DATA>/data  [environment; --data-dir, WEFTON_DATA_DIR, wefton setup; read only]  Folder containing wefton state\nlanguage = en  [environment; environment variable; read only]  WEFTON_LANG\nskills_dir = per runtime  [default; environment variable; read only]  WEFTON_SKILLS_DIR\ngateway_key = not set  [default; environment variable; read only]  WEFTON_API_KEY\nsearch.meaning = off  [default; on|off; person or leader]  Search the library by meaning\nrunner.start_at_login = true  [default; true|false; person or leader]  Resume runners at login\nProject settings: name a project with --project <id>. / 專案設定：請用 --project <id> 指定專案。\n"
+  }
+}

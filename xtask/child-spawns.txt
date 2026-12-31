@@ -1,0 +1,10 @@
+# S8 of check-src: bare `.spawn()` of a child process outside crates/process, `<path> <count> <who waits>`.
+# Start new ones with wefton_process::reap::Waited::spawn. This list may only shrink.
+crates/desktop/src/linux/lifecycle.rs 3 the display of an agent outlives the command that starts it; that command ends at once and the first process of the sandbox reaps
+crates/isolation-backends/src/mxc_mode_child.rs 1 Windows only, where no ended child stays
+crates/library/src/media/mod.rs 1 kill_and_reap and shutdown wait
+crates/wefton/src/runner_soak_leak.rs 1 leaks on purpose, in builds for tests only
+crates/wefton/src/browser_session.rs 4 the watchdog process itself: the browser is waited for there or the watchdog ends; the holder starts through setsid and is waited for; without setsid it outlives a command that ends at once; the embedded browser serves one snap and outlives its command, reparented to init which reaps (a mid-command exit leaves only a transient entry until the command ends)
+crates/wefton/src/app_entry/host_service_ipc_supervise.rs 1 SupervisedChildGuard waits
+crates/wefton/src/turn_supervisor.rs 4 the desktop starter exits after replying and reap_any_child collects it and its adopted children. The worker's handle is forgotten and the worker is reaped by reap_child on a startup failure and by the reap_any_child loop while the turn runs; the reaper is reaped by the same loop or, past the supervisor, by init; the agent is reaped by the loop and its status is the turn's status
+crates/wefton/src/worker_copy.rs 1 intentionally detached copy worker (own group, stdio away from the command): reparented to init at the command's end, which reaps; completion is tracked through the status file, never the handle

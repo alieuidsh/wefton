@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview bisect --project <id> --base <oid> --members <oids> --integration-ref <ref> [--actor <actor>] [--data-dir <path>] / bisect a batch failure / 二分定位批次失敗\nPurpose / 用途: bisect a batch failure / 二分定位批次失敗\nOptions / 選項:\n  --project <id> (required / 必要): project id / 專案編號\n  --base <oid> (required / 必要): base commit oid / 基準提交編號\n  --members <oids> (required / 必要): member commit oids / 成員提交編號\n  --integration-ref <ref> (required / 必要): integration ref, full refs/heads/ form / 整合參照（完整 refs/heads/ 形式）\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review bisect --project demo --base <oid> --members <oid>,<oid> --integration-ref refs/integration/batch-9 --actor human:you\nNext: Promote the good batch / 下一步：推進良好的批次\n  wefton review promote --task task-7 --project demo --integration-ref refs/heads/wefton/demo/worker-1 --expect-main <main-oid> --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "error: Invalid review ref options / 審查參照選項無效 (reason=review_ref_usage)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: Invalid review ref options / 審查參照選項無效 (reason=review_ref_usage)\n",
+    "stdout": ""
+  }
+}

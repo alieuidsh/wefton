@@ -1,0 +1,27 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbatch [-] [--file <path>] [--best-effort] [--request-id <id>] [--json] [--data-dir <path>] / run commands or JSON Lines in order from stdin (-) or a file / 依序執行標準輸入（-）或檔案中的指令或 JSON Lines\nPurpose / 用途: run commands or JSON Lines in order from stdin (-) or a file / 依序執行標準輸入（-）或檔案中的指令或 JSON Lines\nOptions / 選項:\n  [-] (positional / 位置參數)\n  --file <path>: input file / 輸入檔案\n  --best-effort: continue after failures / 失敗後繼續\n  --request-id <id>: idempotency key / 請求編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton batch -\nNext: Use a saved list, continuing after failures / 下一步：使用已儲存的清單，失敗後繼續\n  wefton batch --file ops.jsonl --best-effort\nMore / 更多:\n  One command per line. Quotes and # comments work. No pipes or shell variables. / 每行一個指令，可用引號及 # 註解，不支援管線或殼層變數。\n  wefton batch - <<'END'\nversion\nstatus\nEND\n  wefton batch - <<'END'\ntask create --brief-file 'my brief.md'\ntask show @1.taskId\nEND\n  @1.taskId uses line 1's JSON field. JSON Lines also work, e.g. {\"cmd\":[\"version\"]}. / @1.taskId 引用第 1 行的 JSON 欄位，也可用 JSON Lines。\n"
+  },
+  "invalid": {
+    "args": [
+      "--data-dir"
+    ],
+    "exit": 2,
+    "stderr": "error: option --data-dir needs a value\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--file",
+      "<DATA>/batch.json"
+    ],
+    "exit": 2,
+    "stderr": "error: batch file must be a readable regular file / 批次檔必須是可讀取的一般檔案 (reason=batch_file_not_regular)\n",
+    "stdout": ""
+  }
+}

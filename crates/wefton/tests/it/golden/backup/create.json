@@ -1,0 +1,29 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbackup create --output <path> --key-file <path> [--data-dir <path>]\nPurpose / 用途: Back up and restore the data directory. / 備份與還原資料目錄。\nOptions / 選項:\n  --output <path> (required / 必要): backup output path / 備份輸出路徑\n  --key-file <path> (required / 必要): encryption key file / 加密金鑰檔\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton backup create --output /tmp/demo-backup --key-file /tmp/demo.key\nNext: Restore elsewhere to verify / 下一步：還原到他處以驗證\n  wefton backup restore /tmp/demo-backup --data-dir /tmp/demo-check --key-file /tmp/demo.key\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown backup option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--output",
+      "<DATA>/backup",
+      "--key-file",
+      "<DATA>/key"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "created backup: <DATA>/backup (3 files, 94385 bytes)\n"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask close <task-id> [--actor <actor>] [--project <id>] [--reason <text>] [--waive-review <text>] [--data-dir <path>] [--force] [--drop] [--answered]\ntask precheck [<task-id>] [--project <id>] [--actor <actor>] [--tip <sha>] [--version <n>] [--key <key>] [--json] [--data-dir <path>] / run the assigned task’s checks as its agent / 由負責代理執行任務檢查\ntask report <task-id> [--actor <actor>] [--project <id>] [--data-dir <path>] [--json] [--summary <text>] [--artifact <text>] [--check <text>] [--owner-epoch <epoch>] / submit the worker’s result and check evidence / 提交工作者結果與檢查證據\ntask create [--tier <T0|T1|T2|T3>] --brief-file <path> [--example] [--depends-on <task-id>] [--request-id <id>] [--due <when>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json]\ntask show <task-id> [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] [--brief-raw]\ntask reply <turn-id> [--project <id>] [--actor <actor>] [--data-dir <path>]\ntask waive-checks <task-id> [--actor <actor>] [--project <id>] --reason <text> [--data-dir <path>]\ntask return <task-id> [--project <id>] [--actor <actor>] --reason <text> [--data-dir <path>]\ntask list [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / list the tasks of a project / 列出專案的任務\ntask hand-over <task-id> [--project <id>] [--actor <actor>] --agent <id> [--data-dir <path>] [--json] [--without-work] / give a task to another seat / 將任務移交給另一席位\ntask set-due <task-id> [<when>] [--due <when>] [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / set the task deadline / 設定任務到期時間\ntask waive-dependency <task-id> [--project <id>] [--actor <actor>] --depends-on <task-id> [--data-dir <path>]\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown or missing task subcommand: --golden-unknown-option; valid subcommands: close, create, hand-over, list, precheck, reply, report, return, set-due, show, waive-checks, waive-dependency\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: unknown or missing task subcommand: (none); valid subcommands: close, create, hand-over, list, precheck, reply, report, return, set-due, show, waive-checks, waive-dependency\n",
+    "stdout": ""
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbackup restore <backup-dir> --data-dir <path> --key-file <path> [--secret-key-file <path>] [--accept-unverified] [--actor <actor>]\nPurpose / 用途: Back up and restore the data directory. / 備份與還原資料目錄。\nOptions / 選項:\n  <backup-dir> (positional / 位置參數)\n  --data-dir <path> (required / 必要): data directory / 資料目錄\n  --key-file <path> (required / 必要): encryption key file / 加密金鑰檔\n  --secret-key-file <path>: secret key file / 機密金鑰檔\n  --accept-unverified: accept without verification / 未經驗證仍接受\n  --actor <actor>: acting principal / 執行身分\nExample / 例如:\n  wefton backup restore /tmp/demo-backup --data-dir /tmp/demo-data --key-file /tmp/demo.key\nNext: Check the restored directory / 下一步：檢查還原後的目錄\n  wefton doctor --data-dir /tmp/demo-data\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: backup restore <backup-dir> --data-dir <dir> --key-file <file>: Backup restore failed / 備份還原失敗\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "<DATA>/backup",
+      "--data-dir",
+      "<DATA>/data",
+      "--key-file",
+      "<DATA>/key"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": ""
+  }
+}

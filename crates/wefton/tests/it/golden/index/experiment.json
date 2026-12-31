@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nindex experiment --task-set <path> --out-json <path> --out-table <path> [--usage-records <path>] [--offline-smoke] [--data-dir <path>] [--json] / run paired A/B code index savings experiment and emit JSON + table / 執行程式碼索引配對節省實驗並輸出 JSON 與表格\nPurpose / 用途: run paired A/B code index savings experiment and emit JSON + table / 執行程式碼索引配對節省實驗並輸出 JSON 與表格\nOptions / 選項:\n  --task-set <path> (required / 必要): task set file / 任務集檔案\n  --out-json <path> (required / 必要): JSON output file / JSON 輸出檔\n  --out-table <path> (required / 必要): table output file / 表格輸出檔\n  --usage-records <path>: usage records file / 用量紀錄檔\n  --offline-smoke: offline smoke test / 離線冒煙測試\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton index experiment --task-set tasks.json --out-json out.json --out-table out.md\nNext: Show index status / 下一步：顯示索引狀態\n  wefton index status --repo demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown index option `--golden-unknown-option` / 未知的 index 選項 `--golden-unknown-option`\",\"messageZh\":\"未知的 index 選項 `--golden-unknown-option`\",\"ok\":false,\"reason\":\"index_unknown_option\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"--task-set <path> is required / 需要 --task-set <path> 參數\",\"messageZh\":\"需要 --task-set <path> 參數\",\"ok\":false,\"reason\":\"experiment_missing_task_set\"}\n"
+  }
+}

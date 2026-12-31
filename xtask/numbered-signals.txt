@@ -1,0 +1,4 @@
+# S9 of check-src: signals to or waits for a process number outside reap.rs and proc_ref.rs, `<path> <count> <why the number is still right>`.
+# This list may only shrink.
+crates/process/src/process_group.rs 1 looks only, never signals: the answer is compared with the recorded start
+crates/wefton/src/turn_supervisor.rs 5 the supervisor's own spawns only, every number checked above 1: reap_child and reap_any_child wait without signalling (waitpid(-1) reports own ended children only); end_tree skips 0, 1 and self; the stop forwards check agent_pid above 1 and a natural exit races to ESRCH while the same loop reaps promptly

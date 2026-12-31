@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmcp-server list --project <id> [--data-dir <path>] [--json] / list the tool servers of a project (experimental) / 列出專案的工具伺服器（實驗中）\nPurpose / 用途: list the tool servers of a project (experimental) / 列出專案的工具伺服器（實驗中）\nOptions / 選項:\n  --project <id> (required / 必要): project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton mcp-server list --project demo\nNext: Decide a proposal / 下一步：裁決提案\n  wefton mcp-server decide <id> --principal human:owner --approve\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option --golden-unknown-option; accepted flags: --data-dir, --project / 未知選項 --golden-unknown-option；可接受的旗標：--data-dir, --project\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: mcp-server list needs --project\n",
+    "stdout": ""
+  }
+}

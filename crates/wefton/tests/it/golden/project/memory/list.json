@@ -1,0 +1,27 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject memory list [--project <id>] [--offset <bytes>] [--max-bytes <bytes>] [--json] [--data-dir <path>] / list shared project memory / 列出專案共用記憶體\nPurpose / 用途: list shared project memory / 列出專案共用記憶體\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --offset <bytes>: read offset / 讀取位移\n  --max-bytes <bytes>: max bytes / 位元組上限\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton project memory list --project demo\nNext: Add one more note / 下一步：再新增一筆\n  wefton project memory add \"uses pnpm\" --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option for project memory / project memory 有未知的選項\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden"
+    ],
+    "exit": 1,
+    "stderr": "error: project `golden` was not found / 找不到專案 `golden` (reason=project_not_found)\n",
+    "stdout": ""
+  }
+}

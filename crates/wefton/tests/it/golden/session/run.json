@@ -1,0 +1,31 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsession run --agent <agentId> [--project <id>] [--actor <actor>] [--model <model>] [--effort <effort>] [--poll-ms <ms>] [--max-hops <n>] [--instructions <path>] [--no-instructions] [--context <policy>] [--run-id <id>] [--data-dir <path>] [--write] [--once] [--fresh] [--ignore-quota] / run an agent session / 執行代理工作階段\nPurpose / 用途: run an agent session / 執行代理工作階段\nOptions / 選項:\n  --agent <agentId> (required / 必要): agent id or name / 代理編號或名稱\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --model <model>: model name / 模型名稱\n  --effort <effort>: reasoning effort / 推理強度\n  --poll-ms <ms>: poll interval in ms / 輪詢間隔毫秒\n  --max-hops <n>: max session hops / 最大接續次數\n  --instructions <path>: instructions file / 指示檔路徑\n  --no-instructions: skip instructions file / 略過指示檔\n  --context <policy>: continue resumes, compact shortens before resuming, fresh starts a new conversation and requests a worktree reset / continue 接續對話，compact 縮短後接續對話，fresh 開始新對話並要求重設工作樹\n  --run-id <id>: run id / 執行編號\n  --data-dir <path>: data directory / 資料目錄\n  --write: allow writes / 允許寫入\n  --once: run once / 僅執行一次\n  --fresh: fresh session / 全新工作階段\n  --ignore-quota: person on the host only, bypass quota checks / 僅限主機上的本人略過配額檢查\nExample / 例如:\n  wefton session run --agent worker-1 --project demo --actor human:you --write\nNext: Inspect held work / 下一步：查看暫停的工作\n  wefton session holds --project demo\n\nReviewer sessions launch with write access to the review workspace even without --write. / 即使沒有 --write，審查員工作階段仍以可寫入權限啟動於審查工作區。\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "error: unknown option --golden-unknown-option / 未知選項 --golden-unknown-option (reason=unknown_flag)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden",
+      "--agent",
+      "golden"
+    ],
+    "exit": 1,
+    "stderr": "error: session run identity cannot be resolved (reason=project_not_found)\n",
+    "stdout": ""
+  }
+}

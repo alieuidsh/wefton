@@ -1,0 +1,166 @@
+[
+  {
+    "id": "codex",
+    "command": "codex-acp",
+    "args": [],
+    "env": {
+      "CODEX_PATH": "<installed codex path>"
+    },
+    "second_prompt": "queue",
+    "steer": "_session/steering",
+    "effort": {
+      "kind": "set_config_option",
+      "key": "reasoning_effort"
+    },
+    "model_switch": {
+      "kind": "set_config_option",
+      "key": "model"
+    },
+    "mcp": "stdio",
+    "usage_fields": [
+      "result.usage",
+      "_meta.quota"
+    ],
+    "notes": "ACP adapter. Windows AppContainer ACE on login dir; never copied.",
+    "login_linux": "in_place",
+    "login_windows": "in_place"
+  },
+  {
+    "id": "muse",
+    "command": "muse",
+    "args": [
+      "acp",
+      "--disable-sandbox",
+      "-c=reasoning_effort=<tier>"
+    ],
+    "env": {},
+    "second_prompt": "queue",
+    "steer": "serve-only",
+    "effort": {
+      "kind": "restart_arg",
+      "key": null
+    },
+    "model_switch": {
+      "kind": "set_config_option",
+      "key": "model"
+    },
+    "mcp": "http",
+    "usage_fields": [],
+    "notes": "Restart for effort changes. Windows only: login uses the META_API_KEY environment variable. On Linux wefton ignores it and uses `muse login`. Steer: turn/steer exists in 'muse serve' since 1.4.28, but wefton starts 'muse exec', which has no way in, so wefton gives words for Muse in its next turn; the serve path is post-release work.",
+    "login_linux": "in_place",
+    "login_windows": "env_key"
+  },
+  {
+    "id": "copilot",
+    "command": "copilot",
+    "args": [
+      "--acp",
+      "--no-auto-update",
+      "--disable-builtin-mcps",
+      "--log-dir",
+      "{state_dir}",
+      "--no-custom-instructions"
+    ],
+    "env": {},
+    "second_prompt": "replace",
+    "steer": "_session/steering",
+    "effort": {
+      "kind": "set_config_option",
+      "key": "reasoning_effort"
+    },
+    "model_switch": {
+      "kind": "set_config_option",
+      "key": "model"
+    },
+    "mcp": "stdio",
+    "usage_fields": [
+      "usage_update"
+    ],
+    "notes": "Config link only (config.json).",
+    "login_linux": "in_place",
+    "login_windows": "hands_on_host"
+  },
+  {
+    "id": "agy",
+    "command": "agy_acp_server",
+    "args": [
+      "--uid=<uid>"
+    ],
+    "env": {
+      "GEMINI_HOME": "<login dir>",
+      "AGY_ACP_FORCE_FILE_STORAGE": "1"
+    },
+    "second_prompt": "merge",
+    "steer": "none",
+    "effort": {
+      "kind": "set_config_option",
+      "key": "thinking_level"
+    },
+    "model_switch": {
+      "kind": "set_config_option",
+      "key": "model"
+    },
+    "mcp": "stdio",
+    "usage_fields": [
+      "result.usage"
+    ],
+    "notes": "Hands mode: session/new _meta.antigravity.enabledTools=[]; thinking levels low, medium, high, xhigh; carbon has no xhigh. ACP login lives under GEMINI_HOME.",
+    "login_linux": "in_place",
+    "login_windows": "hands_on_host"
+  },
+  {
+    "id": "grok",
+    "command": "grok",
+    "args": [
+      "agent",
+      "--no-leader",
+      "stdio"
+    ],
+    "env": {
+      "GROK_DISABLE_AUTOUPDATER": "1"
+    },
+    "second_prompt": "queue",
+    "steer": "none",
+    "effort": {
+      "kind": "model_setting",
+      "key": "reasoning_effort"
+    },
+    "model_switch": {
+      "kind": "set_config_option",
+      "key": "model"
+    },
+    "mcp": "stdio",
+    "usage_fields": [
+      "result._meta.usage"
+    ],
+    "notes": "Verified adapter: drives the installed Grok CLI via ACP.",
+    "login_linux": "in_place",
+    "login_windows": "hands_on_host"
+  },
+  {
+    "id": "pi",
+    "command": "pi-acp",
+    "args": [],
+    "env": {
+      "PI_ACP_PI_COMMAND": "<our pi wrapper>"
+    },
+    "second_prompt": "queue",
+    "steer": "/steering",
+    "effort": {
+      "kind": "mode",
+      "key": null
+    },
+    "model_switch": {
+      "kind": "set_config_option",
+      "key": "model"
+    },
+    "mcp": "none",
+    "usage_fields": [
+      "usage_update",
+      "pi session file"
+    ],
+    "notes": "MCP uses extension route. Provider key environment variable name from host config: <provider_key_env>. Steering uses /steering mode.",
+    "login_linux": "env_key",
+    "login_windows": "env_key"
+  }
+]

@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"01a20148-bafa-76c1-af85-ddab99a170f8","timestamp":"2026-11-22T03:24:33.404Z","cwd":"/work/project/.probe-pi"}
+No API key found for the selected model.
+
+Use /login to log into a provider via OAuth or API key. See:
+  /work/project/.probe-pi/node_modules/@earendil-works/pi-coding-agent/docs/providers.md
+  /work/project/.probe-pi/node_modules/@earendil-works/pi-coding-agent/docs/models.md

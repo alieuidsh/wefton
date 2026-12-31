@@ -1,0 +1,28 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndoctor [--no-canary] [--clean] [--data-dir <path>] / check the host and data directory without changing anything unless --clean (--fix on Windows) / 檢查主機與資料目錄，不變更任何狀態，除非 --clean（Windows 上為 --fix）\nPurpose / 用途: check the host and data directory without changing anything unless --clean (--fix on Windows) / 檢查主機與資料目錄，不變更任何狀態，除非 --clean（Windows 上為 --fix）\nOptions / 選項:\n  --no-canary: skip canary check / 略過金絲雀檢查\n  --clean: remove unused run slices / 移除未使用的執行切片\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton doctor --no-canary\nNext: Back up the healthy directory / 下一步：備份健康的目錄\n  wefton backup create --output /tmp/demo-backup --key-file /tmp/demo.key\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option for doctor: --golden-unknown-option / 未知的 doctor 選項：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--no-canary",
+      "--data-dir",
+      "<DATA>/missing"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"browser\":{\"message\":\"This wefton was built without its browser. Install the published wefton program to get the built-in browser.\",\"ready\":false,\"reason\":\"browser_not_built_in\"},\"canary\":{\"checks\":[],\"elapsed_ms\":0,\"ran\":false,\"skipped\":true},\"desktop\":\"<machine>\",\"dns\":{\"host\":\"127.0.0.1\",\"message\":\"DNS resolves the runtime-list host.\",\"message_zh_tw\":\"DNS 可解析執行階段清單主機。\",\"outcome\":\"dns_ok\"},\"homeTools\":{\"leftOut\":[],\"missing\":[],\"openingRefusals\":[],\"rows\":[{\"absent\":[],\"doc\":\"rustup.rs and doc.rust-lang.org/cargo: ~/.rustup/toolchains plus the public sparse index and crate archives only (see linux_rust_toolchain.rs)\",\"found\":[],\"id\":\"rust\",\"reason\":\"not_used_by_project\",\"skippedCaches\":[],\"usedByProject\":false}],\"scope\":\"Home tools for the project at the current directory: installed rows only, brought_in at /opt/wefton/tools in sandboxes, read-only, with the private bin folder on PATH after wefton's own commands. not_used_by_project means no marker, check or script asks for the row. red_listed and not_checked folders stay out. Opened folders appear under /host.\"},\"human_steps\":[{\"cause\":{\"en\":\"No vendor sign-in was found for the runtime.\",\"zh-TW\":\"找不到執行環境的供應商登入。\"},\"code\":\"vendor_sign_in\",\"detail\":\"no runtime login found\",\"fix\":{\"en\":\"Run `wefton setup --data-dir '<DATA>/missing'`.\",\"zh-TW\":\"請執行 `wefton setup --data-dir '<DATA>/missing'`。\"},\"next\":\"wefton setup --data-dir '<DATA>/missing'\"}],\"next\":\"wefton setup --data-dir '<DATA>/missing'\",\"ok\":true,\"parts\":{\"npu\":{\"message\":\"NPU: not supported by this version; search by meaning runs on the CPU.\",\"message_zh_tw\":\"NPU：這個版本不支援；語意搜尋使用 CPU。\",\"status\":\"not_supported\"},\"scans\":{\"message\":\"This build does not read PDF files.\",\"message_zh_tw\":\"這個版本不讀取 PDF。\",\"status\":\"off\"},\"searchByMeaning\":{\"message\":\"Search by meaning is off; words are searched. Its parts are about 360 MB.\",\"message_zh_tw\":\"語意搜尋沒有開啟，目前比對字詞。元件約 360 MB。\",\"repair\":\"wefton settings set search.meaning on --actor human:<name>\",\"status\":\"off\"}},\"platform_faults\":[],\"projectNetworks\":{\"projects\":{},\"truncated\":false},\"ready\":false,\"runnerConcurrency\":\"runner.maxConcurrent = <count> [machine]\",\"runnerSupervision\":\"<host>\",\"runtime_list\":{\"expiresAt\":\"9999-12-31T23:59:59Z\",\"sequence\":0,\"source\":\"floor\"},\"rustToolchain\":{\"available\":true,\"message\":\"Host Rust toolchain available.\",\"projectable\":null,\"publicCacheProjected\":null,\"reason\":\"rust_toolchain_available\",\"scope\":\"Projection plan for a Cargo.toml workspace at the current directory. Cargo runs offline. Cached crates may be incomplete. Null means unchecked.\"},\"sharedNetwork\":{\"abstractSocketScope\":true,\"message\":\"Full-network turns reach loopback servers; abstract-socket services outside the turn such as desktop, session bus and other services of the same user are cut off.\",\"message_zh_tw\":\"完整網路的回合可連上 loopback 伺服器；回合外的抽象 socket 服務（例如桌面、工作階段匯流排及同一使用者的其他服務）已被隔離。\"},\"turn\":{\"modelCalled\":false,\"registered\":[],\"scope\":\"Host and sandbox checks only. Launch rechecks the runtime list, executable digest, login mounts and process tree. A login file does not confirm a live session.\"}}\n"
+  }
+}

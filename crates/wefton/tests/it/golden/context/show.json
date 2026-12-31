@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ncontext show [--agent <id>] [--task <id>] [--context <policy>] [--role <role>] [--memory] [--offset <bytes>] [--max-bytes <bytes>] [--actor <actor>] [--project <id>] [--json] [--data-dir <path>]\nPurpose / 用途: Inspect and manage per-agent context policies. / 檢視與管理各代理的上下文政策。\nOptions / 選項:\n  --agent <id>: agent id or name / 代理編號或名稱\n  --task <id>: task id / 任務編號\n  --context <policy>: continue resumes, compact shortens before resuming, fresh starts a new conversation and requests a worktree reset / continue 接續對話，compact 縮短後接續對話，fresh 開始新對話並要求重設工作樹\n  --role <role>: agent role / 代理角色\n  --memory: include memory / 包含記憶\n  --offset <bytes>: read offset / 讀取位移\n  --max-bytes <bytes>: max bytes / 位元組上限\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton context show --project demo --actor human:you --agent worker-1 --memory\nNext: Store a fresh policy / 下一步：儲存全新政策\n  wefton context set --agent worker-1 --context fresh\n"
+  },
+  "invalid": {
+    "args": [
+      "--data-dir"
+    ],
+    "exit": 2,
+    "stderr": "error: option --data-dir needs a value\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"actor\":{\"source\":\"none\",\"value\":null},\"agent\":\"default\",\"data_dir\":\"<DATA>/data\",\"data_source\":\"env\",\"decidedBy\":\"host\",\"hint\":null,\"hintZh\":null,\"lastDecision\":null,\"policy\":\"continue\",\"priorTaskId\":null,\"priorTurnCount\":0,\"project\":{\"source\":\"none\",\"value\":null},\"reason\":\"default-continue\",\"state\":\"continue\"}\n"
+  },
+  "volatile": "udb"
+}

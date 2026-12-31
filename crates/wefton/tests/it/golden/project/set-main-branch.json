@@ -1,0 +1,30 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nproject set-main-branch <name> [--project <id>] [--actor <actor>] [--data-dir <path>] / set the project's main branch / 設定專案的主分支\nPurpose / 用途: set the project's main branch / 設定專案的主分支\nOptions / 選項:\n  <name> (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton project set-main-branch master --project demo --actor human:you\nNext: Run the required checks on the main branch / 下一步：在主分支上執行必要檢查\n  wefton project checks refresh --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "master",
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": ""
+  }
+}

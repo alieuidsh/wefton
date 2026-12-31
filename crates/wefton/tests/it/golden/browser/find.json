@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbrowser find <text> [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / find elements by their text / 依文字尋找元素\nPurpose / 用途: find elements by their text / 依文字尋找元素\nOptions / 選項:\n  <text> (positional / 位置參數)\n  --json: JSON output / JSON 輸出\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton browser find --project demo --actor human:you \"Sign in\"\nNext: Click the matched element / 下一步：點擊符合的元素\n  wefton browser act --project demo --actor human:you e3 click\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (unknown flag: --golden-unknown-option)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (find needs text)\n",
+    "stdout": ""
+  }
+}

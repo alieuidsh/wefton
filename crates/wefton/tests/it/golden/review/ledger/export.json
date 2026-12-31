@@ -1,0 +1,31 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nreview ledger export --task <id> [--project <id>] [--actor <actor>] --out <path> [--json] [--data-dir <path>] / export a run as a verifiable bundle / 匯出可驗證的執行包\nPurpose / 用途: export a run as a verifiable bundle / 匯出可驗證的執行包\nOptions / 選項:\n  --task <id> (required / 必要): task id / 任務編號\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --out <path> (required / 必要): bundle output path / 執行包輸出路徑\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton review ledger export --task task-7 --project demo --actor human:you --out /tmp/demo-run-9.bundle\nNext: Verify the exported bundle / 下一步：驗證匯出的執行包\n  wefton review ledger verify --bundle /tmp/demo-run-9.bundle --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--task",
+      "golden",
+      "--out",
+      "<DATA>/bundle.json"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": ""
+  }
+}

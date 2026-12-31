@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ninbox [--project <id>] [--actor <actor>] [--data-dir <path>] [--json] / show what waits for the leader, each with its next command / 顯示等待負責人的事項與下一步\nPurpose / 用途: show what waits for the leader, each with its next command / 顯示等待負責人的事項與下一步\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton inbox --project demo --actor human:you\nNext: Answer a waiting worker / 下一步：回覆等待中的工作者\n  wefton message send worker-1 \"hold the deploy\" --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton inbox --project <id> --actor <actor> [--json] / 用法：wefton inbox --project <id> --actor <actor> [--json]\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton inbox --project <id> --actor <actor> [--json] / 用法：wefton inbox --project <id> --actor <actor> [--json]\n",
+    "stdout": ""
+  }
+}

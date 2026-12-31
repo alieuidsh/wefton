@@ -1,0 +1,30 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nusage report [--actor <actor>] [--project <id>] [--from <time>] [--to <time>] [--group-by <group-by>] [--agent <id>] [--task <id>] [--run <run>] [--runtime <id>] [--model <model>] [--cost-basis <cost-basis>] [--offset <count>] [--limit <count>] [--json] [--strict] [--data-dir <path>]\nPurpose / 用途: Show usage, quotas, alerts, and reports. / 顯示用量、配額、提醒與報告。\nOptions / 選項:\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --from <time>: sender or start / 寄件者或起點\n  --to <time>: target or range end / 目標或範圍終點\n  --group-by <group-by>: group by: project|agent|task|run|turn|runtime|model|day / 分組欄位：project|agent|task|run|turn|runtime|model|day\n  --agent <id>: agent id or name / 代理編號或名稱\n  --task <id>: task id / 任務編號\n  --run <run>: run inline, or filter by run / 在線執行，或按執行篩選\n  --runtime <id>: runtime id / 執行環境編號\n  --model <model>: model name / 模型名稱\n  --cost-basis <cost-basis>: cost basis / 成本基準\n  --offset <count>: read offset / 讀取位移\n  --limit <count>: max results / 結果上限\n  --json: JSON output / JSON 輸出\n  --strict: strict accounting / 嚴格結算\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton usage report --project demo --actor human:you --group-by day\nNext: Check active alerts / 下一步：查看使用提醒\n  wefton usage alerts --project demo --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden",
+      "--json"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found\n",
+    "stdout": "{\"code\":\"failed\",\"message\":\"project not found\",\"messageZh\":\"指令被拒絕（原因代碼：failed）；英文說明見 message\",\"ok\":false,\"reason\":\"failed\"}\n"
+  }
+}

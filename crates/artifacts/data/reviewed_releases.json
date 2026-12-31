@@ -1,0 +1,193 @@
+[
+  {
+    "runtime_id": "openai.codex",
+    "channel": "stable",
+    "version": "0.180.0",
+    "source_kind": "npm_tarball",
+    "artifacts": [
+      {
+        "os": "linux",
+        "arch": "x86_64",
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-x64.tgz",
+        "sri": "sha512-J4NDVus5omTCK+onN+a8KFUcXmP2ddc3FB/FPikrGQfIU5eJyMZ/5gu5bvp49+9pbbvx2YwO6VDMqmT+arcyQg==",
+        "triple": "x86_64-unknown-linux-musl",
+        "windows": false,
+        "max_bytes": 163577856,
+        "entry": "vendor/x86_64-unknown-linux-musl/bin/codex"
+      },
+      {
+        "os": "linux",
+        "arch": "aarch64",
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-arm64.tgz",
+        "sri": "sha512-8biBqj5XLrjfB1PKB5/WlZjKUGhQ8koRBVi5CIRwg97ZXlcd039vizJ3gOfr/3z/0sUaI+9Rx8GVEtS+fsQ5sA==",
+        "triple": "aarch64-unknown-linux-musl",
+        "windows": false,
+        "max_bytes": 268435456,
+        "entry": "vendor/aarch64-unknown-linux-musl/bin/codex"
+      },
+      {
+        "os": "windows",
+        "arch": "x86_64",
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-win32-x64.tgz",
+        "sri": "sha512-d2lvL89PG2IqUOoF66EeGOUP9swhXcXDrjcEUqf0oEwa6jUWbGGpi6pnZWugr4UsqsHNcPgMlA5JnHINRH6g0Q==",
+        "triple": "x86_64-pc-windows-msvc",
+        "windows": true,
+        "max_bytes": 268435456,
+        "entry": "vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+      },
+      {
+        "os": "windows",
+        "arch": "aarch64",
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-win32-arm64.tgz",
+        "sri": "sha512-Xgm/yL/aXoyP3AGMPKCGf7n0MK6svAjEr9KZCjodbGnhESTLEpxgw13Qotc4swycbqmRVLOTMvArq/jrVOFbcw==",
+        "triple": "aarch64-pc-windows-msvc",
+        "windows": true,
+        "max_bytes": 268435456,
+        "entry": "vendor/aarch64-pc-windows-msvc/bin/codex.exe"
+      }
+    ]
+  },
+  {
+    "runtime_id": "github.copilot",
+    "channel": "stable",
+    "version": "1.0.129",
+    "source_kind": "npm_tarball",
+    "artifacts": [
+      {
+        "os": "linux",
+        "arch": "x86_64",
+        "url": "https://registry.npmjs.org/@github/copilot-linux-x64/-/copilot-linux-x64-1.0.129.tgz",
+        "sri": "sha512-1LcDFLzfkcIRhGK4nyaPLaASjb28THwld+Q1ZLLihVL1ok1AjRk0y7BRzvVvaefQnd1nDTAybAuq/6/XGqw8Rw==",
+        "triple": "x86_64-unknown-linux-gnu",
+        "windows": false,
+        "max_bytes": 190840832,
+        "entry": "copilot"
+      },
+      {
+        "os": "windows",
+        "arch": "x86_64",
+        "url": "https://registry.npmjs.org/@github/copilot-win32-x64/-/copilot-win32-x64-1.0.129.tgz",
+        "sri": "sha512-j+84j4psMS030DJeciojt59YB3XfERP17F9yfBHocqYgEZoamKf8acMeLFVUe3+G3Dzixd+YJ7iFpS+LzcL96w==",
+        "triple": "x86_64-pc-windows-msvc",
+        "windows": true,
+        "max_bytes": 161480704,
+        "entry": "copilot.exe"
+      }
+    ]
+  },
+  {
+    "runtime_id": "xai.grok",
+    "channel": "stable",
+    "version": "2.0.31",
+    "source_kind": "https_binary",
+    "artifacts": [
+      {
+        "os": "linux",
+        "arch": "x86_64",
+        "url": "https://x.ai/cli/unified/agent-host-2.0.31-linux-x86_64",
+        "sri": "sha512-8rSe1nVkC0xYdCWVIVqYdROjxX2wbxuTmv1z+bIxekFMTzu5mAcUhd1A0XN9JrTbAXWDlSx7r6Up57u4Qfw8NQ==",
+        "triple": "x86_64-unknown-linux-gnu",
+        "windows": false,
+        "max_bytes": 368050176,
+        "entry": "grok"
+      },
+      {
+        "os": "windows",
+        "arch": "x86_64",
+        "url": "https://x.ai/cli/unified/agent-host-2.0.31-windows-x86_64.exe",
+        "sri": "sha512-07a0+9H2/5HA68/qRauZe0h5Zbnhna4AzpjR/2sGXaOA44jC5JS2FCZ092QWgEfE2ZTg2qdw5M8Mpm22ND8YQQ==",
+        "triple": "x86_64-pc-windows-msvc",
+        "windows": true,
+        "max_bytes": 333447168,
+        "entry": "grok.exe"
+      }
+    ]
+  },
+  {
+    "runtime_id": "meta.muse",
+    "channel": "stable",
+    "version": "1.5.5-R11585.1",
+    "source_kind": "https_binary",
+    "artifacts": [
+      {
+        "os": "linux",
+        "arch": "x86_64",
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-linux",
+        "sri": "sha512-I0TnC1hmqmu3VwHOXou7rggzxi6Dj5hf78KBeK0emTZgXeyCHzWQxeeANmAQ1M9qk6B7+t5JaEr1BaNT4hLRfg==",
+        "triple": "x86_64-unknown-linux-gnu",
+        "windows": false,
+        "max_bytes": 563085312,
+        "entry": "muse"
+      },
+      {
+        "os": "windows",
+        "arch": "x86_64",
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-windows.exe",
+        "sri": "sha512-CezmJnmRnAgNtBvf2yLRVgW2pQDTlyr3LVDqo5VMxsxO03mkRKW4ZBJ62Wwlc+hxa12mmIFk6/iJMklzcxGZYQ==",
+        "triple": "x86_64-pc-windows-msvc",
+        "windows": true,
+        "max_bytes": 425721856,
+        "entry": "muse.exe"
+      }
+    ]
+  },
+  {
+    "runtime_id": "pi.pi",
+    "channel": "stable",
+    "version": "1.12.0",
+    "source_kind": "https_archive",
+    "redirect_host": "release-assets.githubusercontent.com",
+    "artifacts": [
+      {
+        "os": "linux",
+        "arch": "x86_64",
+        "url": "https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-linux-x64.tar.gz",
+        "sri": "sha512-ckpA3LrcgIFKQsv3pFoJ2pmbrz7IBJy9nqk+gbyUvluUClz3Pdl8WDHUFUiOBJhdM+WnSRrVzhFKhUl06VHYsg==",
+        "triple": "x86_64-unknown-linux-gnu",
+        "windows": false,
+        "max_bytes": 59768832,
+        "entry": "pi/pi"
+      },
+      {
+        "os": "windows",
+        "arch": "x86_64",
+        "url": "https://github.com/earendil-works/pi/releases/download/v1.12.0/pi-windows-x64.zip",
+        "sri": "sha512-IjwWkO/TLFYjzvS5eyZnG+sOj0J/osO3pU6zuv1COc0swruj6BcColfr1eHaYNSt1pI65ajgH6mb6gp6E6ngXg==",
+        "triple": "x86_64-pc-windows-msvc",
+        "windows": true,
+        "max_bytes": 62914560,
+        "entry": "pi.exe",
+        "kind": "zip"
+      }
+    ]
+  },
+  {
+    "runtime_id": "google.agy",
+    "channel": "stable",
+    "version": "1.6.7",
+    "source_kind": "https_archive",
+    "artifacts": [
+      {
+        "os": "linux",
+        "arch": "x86_64",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz",
+        "sri": "sha512-LeIVUNjuv5iyHnxbu0MNrezj3GahrgIcqz/uqy/kK3b8Vyn0RvTXFY9kUiUDS3hGXcvbzaS3yrIFAHRN5Y+6aw==",
+        "triple": "x86_64-unknown-linux-gnu",
+        "windows": false,
+        "max_bytes": 135266304,
+        "entry": "antigravity"
+      },
+      {
+        "os": "windows",
+        "arch": "x86_64",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/windows-x64/cli_windows_x64.exe",
+        "sri": "sha512-WbzVWBe4jipJnnCe5Fqv6PzXnin1+BwWDM8pLhIp4CfiWSPnFbe1OsBFOxuFgKXn6nMSulxkVaMBjNBy1+nxGg==",
+        "triple": "x86_64-pc-windows-msvc",
+        "windows": true,
+        "max_bytes": 337641472,
+        "entry": "agy.exe",
+        "kind": "https_binary"
+      }
+    ]
+  }
+]

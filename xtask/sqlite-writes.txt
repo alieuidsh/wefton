@@ -1,0 +1,8 @@
+# S8: read/write SQLite opens in production code. <path> <count> <reason>.
+# The writer gate, one query_only-enforced live-read open, plus scratch opens
+# of temp files only; a live database file is written only through
+# sqlite_engine::open_inner.
+crates/code-index/src/schema.rs 2 temp generation databases, published by atomic rename; rollback journal, never WAL
+crates/storage/src/st_backup/create_snapshot.rs 1 backup snapshot destination in the scratch folder
+crates/storage/src/st_sqlite_engine.rs 2 the live writer open plus the live-read open, which SQLite itself keeps from writing via query_only
+crates/storage/src/st_sqlite_migrate.rs 1 pre-upgrade copy destination beside the store, integrity-checked before the step

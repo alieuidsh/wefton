@@ -1,0 +1,32 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nwait [--project <id>] [--actor <actor>] [--agent <id>] [--for <for>] [--since <cursor>] [--timeout <seconds>] [--timeout-min <minutes>] [--json] [--data-dir <path>] / wait for events by cursor and print the next cursor / 依游標等待事件並列印下一個游標\nPurpose / 用途: wait for events by cursor and print the next cursor / 依游標等待事件並列印下一個游標\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --agent <id>: agent id or name / 代理編號或名稱\n  --for <for>: which events to wait for / 要等待的事件\n  --since <cursor>: start point / 起始點\n  --timeout <seconds>: timeout seconds / 逾時秒數\n  --timeout-min <minutes>: timeout minutes / 逾時分鐘\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton wait --project demo --actor human:you --timeout 540\nNext: Wait for one agent's events / 下一步：等待單一代理的事件\n  wefton wait --project demo --actor human:you --agent worker-1 --timeout 540\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: usage: wefton wait --project <id> --actor <actor> [--agent <id>] [--for message|run|any] [--since <cursor>] [--timeout <seconds 1-3600> | --timeout-min <minutes 1-60>] [--json] / 用法：wefton wait --project <id> --actor <actor> [--agent <id>] [--for message|run|any] [--since <cursor>] [--timeout <秒數 1-3600> | --timeout-min <分鐘數 1-60>] [--json]\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden",
+      "--timeout",
+      "1",
+      "--json"
+    ],
+    "exit": 1,
+    "stderr": "error: project not found / 找不到專案 (reason=project_not_found)\n",
+    "stdout": "{\"code\":\"failed\",\"message\":\"project not found / 找不到專案 (reason=project_not_found)\",\"messageZh\":\"找不到專案 (reason=project_not_found)\",\"ok\":false,\"reason\":\"project_not_found\"}\n"
+  }
+}

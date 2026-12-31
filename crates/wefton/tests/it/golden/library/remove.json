@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlibrary remove <library-id> [--project <id>] [--data-dir <path>] [--json]\nPurpose / 用途: Index project docs and search them back. / 為專案文件建索引並搜尋。\nOptions / 選項:\n  <library-id> (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton library remove docs --project demo\nNext: List what remains / 下一步：列出剩餘知識庫\n  wefton library list --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"option needs a value / 選項需要值\",\"reason\":\"option_value_required\"},\"message\":\"option needs a value / 選項需要值\",\"messageZh\":\"選項需要值\",\"ok\":false,\"reason\":\"option_value_required\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"library id is required / 需要資料庫編號\",\"reason\":\"library_id_required\"},\"message\":\"library id is required / 需要資料庫編號\",\"messageZh\":\"需要資料庫編號\",\"ok\":false,\"reason\":\"library_id_required\"}\n"
+  },
+  "volatile": "udb"
+}

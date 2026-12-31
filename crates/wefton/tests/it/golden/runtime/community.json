@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nruntime community add --manifest <path> --runtime-binary <path> --pin-sha256 <sha256> --accept-unverified --actor <actor> [--data-dir <path>] / add a program that wefton has not checked (experimental) / 加入 wefton 沒有檢查過的程式（實驗中）\nruntime community list [--data-dir <path>] / list the added programs (experimental) / 列出加入的程式（實驗中）\nruntime community login --runtime <id> [--import <path>] --actor <actor> [--data-dir <path>] / sign in to an added program (experimental) / 登入加入的程式（實驗中）\nruntime community remove --runtime <id> --actor <actor> [--data-dir <path>] / remove an added program (experimental) / 移除加入的程式（實驗中）\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Use runtime community add|list|login|remove / 請使用 runtime community add|list|login|remove\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "no community (unverified) runtimes / 沒有社群（未驗證）執行環境\n"
+  }
+}

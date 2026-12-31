@@ -1,0 +1,328 @@
+{
+  "schema": 1,
+  "sequence": 0,
+  "expires_at": "9999-12-31T23:59:59Z",
+  "deny": [],
+  "issued_at": "2026-12-23T00:00:00Z",
+  "clis": [{
+    "runtime_id": "openai.codex",
+    "protocol_id": "openai.codex.app-server.v2",
+    "min_version": "0.163.0",
+    "vendor_evidence_kind": "npm-registry-signature",
+    "npm_package": "@openai/codex",
+    "versions": [{
+      "version": "0.163.0",
+      "admission": "signed",
+      "platforms": [{
+        "os": "linux", "arch": "x86_64",
+        "npm_platform_version": "0.163.0-linux-x64",
+        "archive_sri": "sha512-uwRaOsrYogLQhcxAM/GoeWrw0QIWEMRo7c9gM8sKAviVkZQHlu9kRLJ5PkufbV+ABGjyZgIwiFdJ0LCJ0N6e8w==",
+        "package_root": "package/vendor/x86_64-unknown-linux-musl",
+        "executable": {"relpath": "bin/codex", "sha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215"},
+        "helpers": [
+          {"name": "codex-code-mode-host", "relpath": "bin/codex-code-mode-host", "sha256": "8724d73ec190536233ab4628d24a071bfbcf27e5124f08fe35129f26fe48b916", "gates_nested_sandbox_off": true},
+          {"name": "bwrap", "relpath": "codex-resources/bwrap", "sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c", "gates_nested_sandbox_off": true},
+          {"name": "rg", "relpath": "codex-path/rg", "sha256": "e62198eb19b136b88c330af83647b5a962cb99b6b1f066758568f12de1974849", "gates_nested_sandbox_off": false}
+        ]
+      }, {
+        "os": "windows", "arch": "x86_64",
+        "npm_platform_version": "0.163.0-win32-x64",
+        "archive_sri": "sha512-QQGQ/q9dCJ5C5jqhgFrwycpWG3szIyFNThMiKl6hYtu6N/eM3Qd7StesgnCFAfzVED8IkE3N3oH71szzcludqw==",
+        "package_root": "package/vendor/x86_64-pc-windows-msvc",
+        "executable": {"relpath": "bin/codex.exe", "sha256": "2692c8c7bb2cf8b0aefe638741fc90236f4b824c59578ce84994f9de58200993"},
+        "helpers": [
+          {"name": "codex-code-mode-host", "relpath": "bin/codex-code-mode-host.exe", "sha256": "07f3869f0849cd54b31cec1f86ec796f004501bd3a215135c1facc883a2b9988", "gates_nested_sandbox_off": true},
+          {"name": "rg", "relpath": "codex-path/rg.exe", "sha256": "14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680", "gates_nested_sandbox_off": false}
+        ]
+      }]
+    }, {
+      "version": "0.180.0",
+      "admission": "signed",
+      "platforms": [{
+        "os": "linux", "arch": "x86_64",
+        "npm_platform_version": "0.180.0-linux-x64",
+        "archive_sri": "sha512-J4NDVus5omTCK+onN+a8KFUcXmP2ddc3FB/FPikrGQfIU5eJyMZ/5gu5bvp49+9pbbvx2YwO6VDMqmT+arcyQg==",
+        "package_root": "package/vendor/x86_64-unknown-linux-musl",
+        "executable": {"relpath": "bin/codex", "sha256": "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b"},
+        "helpers": [
+          {"name": "codex-code-mode-host", "relpath": "bin/codex-code-mode-host", "sha256": "9bfdaf2e6b076332cef23bc463e7546688400a5cb2ea9ccce45d31c0be907012", "gates_nested_sandbox_off": true},
+          {"name": "bwrap", "relpath": "codex-resources/bwrap", "sha256": "91a245ea678a7ae642f383a22576c3c476d0d6d3e2321a553f3ed8d4d487ed74", "gates_nested_sandbox_off": true},
+          {"name": "rg", "relpath": "codex-path/rg", "sha256": "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613", "gates_nested_sandbox_off": false}
+        ]
+      }, {
+        "os": "windows",
+        "arch": "x86_64",
+        "npm_platform_version": "0.180.0-win32-x64",
+        "archive_sri": "sha512-d2lvL89PG2IqUOoF66EeGOUP9swhXcXDrjcEUqf0oEwa6jUWbGGpi6pnZWugr4UsqsHNcPgMlA5JnHINRH6g0Q==",
+        "package_root": "package/vendor/x86_64-pc-windows-msvc",
+        "executable": {
+          "relpath": "bin/codex.exe",
+          "sha256": "1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2"
+        },
+        "helpers": [
+          {
+            "name": "codex-code-mode-host",
+            "relpath": "bin/codex-code-mode-host.exe",
+            "gates_nested_sandbox_off": true,
+            "sha256": "117cfe4509a3f0510c40962d47e8032203caf97e3406a9d516306e92118e8936"
+          },
+          {
+            "name": "rg",
+            "relpath": "codex-path/rg.exe",
+            "gates_nested_sandbox_off": false,
+            "sha256": "a140ac0ec5346e6aa59e13bdb09f001237632bafcede54c13b885e08efcecf64"
+          }
+        ]
+      }]
+    }]
+  },
+  {
+    "runtime_id": "github.copilot",
+    "protocol_id": "github.copilot.acp.v1",
+    "min_version": "1.0.104",
+    "vendor_evidence_kind": "npm-registry-signature",
+    "npm_package": "@github/copilot",
+    "versions": [
+      {
+        "version": "1.0.104",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "npm_platform_version": "1.0.104-linux-x64",
+            "archive_sri": "sha512-HGxTAkwrlzIAoQRQ25uWoKToujHzmO1sKC0qGP/yQTv8UhWufHYGHKkHj4sjEbHhRqwXfZvcUzKL9t/vUtklFg==",
+            "package_root": "package",
+            "executable": {
+              "relpath": "copilot",
+              "sha256": "c90a6829edd5d6f9aea4928489e8686a8190c2fd3f1b77e6cc7369bd3f3def64"
+            },
+            "helpers": []
+          },
+          {
+            "os": "windows",
+            "arch": "x86_64",
+            "npm_platform_version": "1.0.104-win32-x64",
+            "archive_sri": "sha512-FbuPZK5CP+9oJlv7+gYiOOUbtwtO4AxcRfuzv9amYqfCbynkjVLdwhCdlY5++m37JAhjetix0sbVAtWHPlw42g==",
+            "package_root": "package",
+            "executable": {
+              "relpath": "copilot.exe",
+              "sha256": "9164c999c36e12cc95881d7f366696f8ca38d5e6fc3da0353f9e6b27c9981b26"
+            },
+            "helpers": []
+          }
+        ]
+      },
+      {
+        "version": "1.0.129",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "npm_platform_version": "1.0.129-linux-x64",
+            "archive_sri": "sha512-1LcDFLzfkcIRhGK4nyaPLaASjb28THwld+Q1ZLLihVL1ok1AjRk0y7BRzvVvaefQnd1nDTAybAuq/6/XGqw8Rw==",
+            "package_root": "package",
+            "executable": {
+              "relpath": "copilot",
+              "sha256": "d1eadd609a339dfd7131a677b375885dee1eeedf27fffe93c06a40d1db0a5bb3"
+            },
+            "helpers": [],
+            "npm_package": "@github/copilot-linux-x64"
+          },
+          {
+            "os": "windows",
+            "arch": "x86_64",
+            "npm_platform_version": "1.0.129-win32-x64",
+            "archive_sri": "sha512-j+84j4psMS030DJeciojt59YB3XfERP17F9yfBHocqYgEZoamKf8acMeLFVUe3+G3Dzixd+YJ7iFpS+LzcL96w==",
+            "package_root": "package",
+            "executable": {
+              "relpath": "copilot.exe",
+              "sha256": "6fbee884af6adbca811a089e1a450b00c6d20829dfe8d378e94157bda6068ed9"
+            },
+            "helpers": [],
+            "npm_package": "@github/copilot-win32-x64"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "runtime_id": "meta.muse",
+    "protocol_id": "meta.muse.one-shot.v1",
+    "min_version": "1.4.14-R7309.1",
+    "vendor_evidence_kind": "meta-manifest-sha256",
+    "versions": [
+      {
+        "version": "1.4.14-R7309.1",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "manifest_sha256": "0809aac7cb58d18f5022b6d05e02aa1974683c0ec430e5f04d25b60ed17de2da",
+            "manifest_url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.14-R7309.1&file=manifest.json",
+            "helpers": [],
+            "executable": {
+              "relpath": "muse",
+              "sha256": "0809aac7cb58d18f5022b6d05e02aa1974683c0ec430e5f04d25b60ed17de2da"
+            }
+          }
+        ]
+      },
+      {
+        "version": "1.4.28-R10562.1",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "manifest_sha256": "987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202",
+            "manifest_url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=manifest.json",
+            "helpers": [],
+            "executable": {
+              "relpath": "muse",
+              "sha256": "987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202"
+            }
+          }
+        ]
+      },
+      {
+        "version": "1.5.5-R11585.1",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "executable": {
+              "relpath": "muse",
+              "sha256": "cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af"
+            },
+            "helpers": [],
+            "manifest_sha256": "cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af",
+            "manifest_url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=manifest.json",
+            "archive_sri": "sha512-I0TnC1hmqmu3VwHOXou7rggzxi6Dj5hf78KBeK0emTZgXeyCHzWQxeeANmAQ1M9qk6B7+t5JaEr1BaNT4hLRfg=="
+          },
+          {
+            "os": "windows",
+            "arch": "x86_64",
+            "executable": {
+              "relpath": "bin/muse.exe",
+              "sha256": "99312f8592c9cc94ff487e289b81b4828487a3832cbc926ccb214e3dec9445a4"
+            },
+            "helpers": [],
+            "manifest_sha256": "99312f8592c9cc94ff487e289b81b4828487a3832cbc926ccb214e3dec9445a4",
+            "manifest_url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=manifest.json",
+            "archive_sri": "sha512-CezmJnmRnAgNtBvf2yLRVgW2pQDTlyr3LVDqo5VMxsxO03mkRKW4ZBJ62Wwlc+hxa12mmIFk6/iJMklzcxGZYQ=="
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "runtime_id": "google.agy",
+    "protocol_id": "google.agy.print.v1",
+    "min_version": "1.5.30",
+    "vendor_evidence_kind": "https-archive-sha512",
+    "versions": [
+      {
+        "version": "1.5.30",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "archive_sri": "sha512-3lKllDd3gQBc+W4oc24V+eGYq+xsRzo2ato8lgcnmNN6YyfIr05il+m62l86FBnGhliNhdCaxZo4M1Ul2Z3IaA==",
+            "helpers": [],
+            "executable": {
+              "relpath": "antigravity",
+              "sha256": "54665b3dac7445b08a0c2807e6db12de03ff5872e3d3adb59f8a0a8b1ead9c78"
+            }
+          }
+        ]
+      },
+      {
+        "version": "1.6.7",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "archive_sri": "sha512-LeIVUNjuv5iyHnxbu0MNrezj3GahrgIcqz/uqy/kK3b8Vyn0RvTXFY9kUiUDS3hGXcvbzaS3yrIFAHRN5Y+6aw==",
+            "executable": {
+              "relpath": "antigravity",
+              "sha256": "aecc6f5f38c7b8176a3b8ce4e5bf43f400a07a23d81cd892cb24cfcf73ab2eb6"
+            },
+            "helpers": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "runtime_id": "xai.grok",
+    "protocol_id": "xai.grok.acp.v1",
+    "min_version": "2.0.21",
+    "vendor_evidence_kind": "https-binary-sha512",
+    "versions": [
+      {
+        "version": "2.0.21",
+        "admission": "signed",
+        "platforms": []
+      },
+      {
+        "version": "2.0.31",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "archive_sri": "sha512-8rSe1nVkC0xYdCWVIVqYdROjxX2wbxuTmv1z+bIxekFMTzu5mAcUhd1A0XN9JrTbAXWDlSx7r6Up57u4Qfw8NQ==",
+            "executable": {
+              "relpath": "grok",
+              "sha256": "096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc"
+            },
+            "helpers": []
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "runtime_id": "pi.pi",
+    "protocol_id": "pi.pi.one-shot.v1",
+    "min_version": "1.10.0",
+    "vendor_evidence_kind": "https-archive-sha512",
+    "versions": [
+      {
+        "version": "1.10.0",
+        "admission": "signed",
+        "platforms": []
+      },
+      {
+        "version": "1.12.0",
+        "admission": "signed",
+        "platforms": [
+          {
+            "os": "linux",
+            "arch": "x86_64",
+            "archive_sri": "sha512-ckpA3LrcgIFKQsv3pFoJ2pmbrz7IBJy9nqk+gbyUvluUClz3Pdl8WDHUFUiOBJhdM+WnSRrVzhFKhUl06VHYsg==",
+            "executable": {
+              "relpath": "pi/pi",
+              "sha256": "2d007aff676b071f630ec3e4f9aa8a2cff265a284cc83eac3a421e041bac6dbe"
+            },
+            "helpers": [
+              {
+                "name": "package.json",
+                "relpath": "pi/package.json",
+                "gates_nested_sandbox_off": false,
+                "sha256": "a6fd11b09c565d411230d339989661b3e7a86c9bd7f1cdf1399ebff3d1c4325d"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+  ]
+}

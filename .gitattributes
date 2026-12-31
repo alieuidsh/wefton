@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# CLI snapshots preserve whitespace in empty stdout and stderr fields.
+crates/wefton/tests/it/data/commands_table_*/*.txt whitespace=-blank-at-eol,-blank-at-eof

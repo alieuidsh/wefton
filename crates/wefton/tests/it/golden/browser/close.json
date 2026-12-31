@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nbrowser close [--json] [--project <id>] [--actor <actor>] [--data-dir <path>] / close the browser / 關閉瀏覽器\nPurpose / 用途: close the browser / 關閉瀏覽器\nOptions / 選項:\n  --json: JSON output / JSON 輸出\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton browser close --project demo --actor human:you\nNext: Open a new page / 下一步：開啟新頁面\n  wefton browser open --project demo --actor human:you https://example.com\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: Usage: wefton browser open|snap|find|act|shot|close|batch (unknown flag: --golden-unknown-option)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"closed\":false,\"ok\":true}\n"
+  }
+}

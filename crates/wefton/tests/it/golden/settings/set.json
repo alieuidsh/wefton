@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsettings set <key> <value> [--project <id>] [--actor <actor>] [--data-dir <path>] / change one setting / 變更一項設定\nPurpose / 用途: change one setting / 變更一項設定\nOptions / 選項:\n  <key> <value> (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton settings set --project demo --actor human:you heartbeat_s 60\nNext: Verify the new value / 下一步：確認新值\n  wefton settings show --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: usage: wefton settings show [--project <id>] [--json] | wefton settings set <key> <value> [--project <id>] [--actor <actor>] / 用法：wefton settings show 或 wefton settings set <鍵> <值>\n",
+    "stdout": ""
+  }
+}

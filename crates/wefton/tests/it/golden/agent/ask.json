@@ -1,0 +1,35 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nagent ask [--project <id>] [--actor <actor>] --agent <agentId> --task <id> [--task-text <text>] [--request-id <id>] [--from <sender>] [--data-dir <path>] [--model <model>] [--effort <effort>] [--context <policy>] [--run] [--require-resource <resource>] [--tier <T0..T3>] / Give an agent the stored task brief. Use --task-text to supply a missing brief. --run also runs the session inline. --require-resource works only in builds that support resource requests. / 將已儲存的任務簡報交給代理。若尚無簡報，請用 --task-text 提供。--run 會一併在線執行工作階段。--require-resource 僅適用於支援資源請求的建置。\nPurpose / 用途: Give an agent the stored task brief. Use --task-text to supply a missing brief. --run also runs the session inline. --require-resource works only in builds that support resource requests. / 將已儲存的任務簡報交給代理。若尚無簡報，請用 --task-text 提供。--run 會一併在線執行工作階段。--require-resource 僅適用於支援資源請求的建置。\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --agent <agentId> (required / 必要): agent id or name / 代理編號或名稱\n  --task <id> (required / 必要): task id / 任務編號\n  --task-text <text>: task brief text / 任務簡報文字\n  --request-id <id>: idempotency key / 請求編號\n  --from <sender>: sender or start / 寄件者或起點\n  --data-dir <path>: data directory / 資料目錄\n  --model <model>: model name / 模型名稱\n  --effort <effort>: reasoning effort / 推理強度\n  --context <policy>: continue resumes, compact shortens before resuming, fresh starts a new conversation and requests a worktree reset / continue 接續對話，compact 縮短後接續對話，fresh 開始新對話並要求重設工作樹\n  --run: run inline, or filter by run / 在線執行，或按執行篩選\n  --require-resource <resource>: windows-build only in stall-zero-a builds. Omit in standard builds / 僅限 stall-zero-a 建置的 windows-build，標準版請省略\n  --tier <T0..T3>: difficulty tier / 難度層級\nExample / 例如:\n  wefton agent ask --project demo --actor human:you --agent worker-1 --task task-7 --run\nNext: Wait for the answer / 下一步：等待回覆\n  wefton wait --project demo --actor human:you --timeout 540\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden",
+      "--agent",
+      "golden",
+      "--task",
+      "golden",
+      "--task-text",
+      "Golden test"
+    ],
+    "exit": 1,
+    "stderr": "error: agent not found\n",
+    "stdout": ""
+  }
+}

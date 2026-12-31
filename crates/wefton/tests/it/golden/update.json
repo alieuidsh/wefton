@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nupdate [--check] [--json] [--actor <actor>] / check for or install the newest wefton release / 檢查或安裝最新版 wefton\nPurpose / 用途: check for or install the newest wefton release / 檢查或安裝最新版 wefton\nOptions / 選項:\n  --check: show both versions without installing / 顯示兩個版本，不執行安裝\n  --json: JSON output / JSON 輸出\n  --actor <actor>: acting principal / 執行身分\nExample / 例如:\n  wefton update --check\nNext: Install the latest release / 下一步：安裝最新發行版本\n  wefton update --actor human:<name>\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "error: This program has no matching install.sh record. Use the README installation steps or update it with the tool you installed it with. / 找不到符合此程式的 install.sh 紀錄。請依 README 安裝，或用原本的安裝工具更新。 (reason=update_not_installed)\n",
+    "stdout": ""
+  }
+}

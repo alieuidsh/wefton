@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nmcp-server propose --project <id> --actor <principal> --name <name> --purpose <text> --transport <stdio|http|sse> [--command <program>] [--arg <value>] [--url <address>] [--env <variable>] [--tool <name>] [--network <full|none>] [--project-access <none|read|write>] [--lang <language>] [--data-dir <path>] [--json] / propose a tool server; network full shares this machine's network: internet and local services (experimental) / 提議一個工具伺服器；network full 共用這台機器的網路：網際網路和本地服務（實驗中）\nmcp-server decide <id> --principal <principal> [--approve] [--deny] [--rationale <text>] [--lang <language>] [--data-dir <path>] [--json] / approve or deny a proposed tool server (experimental) / 核准或拒絕提議的工具伺服器（實驗中）\nmcp-server revoke <id> --principal <principal> [--rationale <text>] [--lang <language>] [--data-dir <path>] [--json] / take back the approval of a tool server (experimental) / 撤回工具伺服器的核准（實驗中）\nmcp-server list --project <id> [--data-dir <path>] [--json] / list the tool servers of a project (experimental) / 列出專案的工具伺服器（實驗中）\nmcp-server replay --project <id> --actor <principal> [--lang <language>] [--data-dir <path>] [--json] / finish decisions that were interrupted (experimental) / 完成中斷的決定（實驗中）\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown mcp-server subcommand: --golden-unknown-option; valid subcommands: propose, decide, revoke, replay, list; closest spelling: decide\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: unknown mcp-server subcommand: (none); valid subcommands: propose, decide, revoke, replay, list\n",
+    "stdout": ""
+  }
+}

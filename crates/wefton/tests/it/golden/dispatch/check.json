@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ndispatch check [--project <id>] [--actor <actor>] [--tier <tier>] [--elapsed-minutes <minutes>] [--json] [--data-dir <path>]\nPurpose / 用途: Plan, launch, and track dispatched work with telemetry. / 規劃、啟動並以遙測追蹤派工。\nOptions / 選項:\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --tier <tier>: difficulty tier / 難度層級\n  --elapsed-minutes <minutes>: elapsed minutes / 經過分鐘數\n  --json: JSON output / JSON 輸出\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton dispatch check --project demo --actor human:you --tier T1 --elapsed-minutes 20\nNext: Plan the next goal / 下一步：規劃下一個目標\n  wefton dispatch plan --project demo --actor human:you --task task-7\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: dispatch check needs --tier and --elapsed-minutes / dispatch check 需要 --tier 與 --elapsed-minutes\n",
+    "stdout": ""
+  }
+}

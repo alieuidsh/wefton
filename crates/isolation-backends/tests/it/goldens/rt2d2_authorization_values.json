@@ -1,0 +1,33 @@
+{
+  "credential": {
+    "destination": "/var/lib/wefton-state",
+    "link_target": "/var/lib/wefton-state/auth.json",
+    "state_link": "/var/lib/wefton-state/auth.json",
+    "store_access_ref": "<ROOT>/logins/auth.json"
+  },
+  "host_cwd": "<ROOT>/work",
+  "launcher_environment": {},
+  "mounts": [
+    {
+      "access": "read-write",
+      "destination": "/var/lib/wefton-state",
+      "source": "<ROOT>/agent-state/agent-fixture/codex",
+      "source_identity": "<ROOT>/agent-state/agent-fixture/codex"
+    },
+    {
+      "access": "read-only",
+      "destination": "/var/lib/wefton-state/auth.json",
+      "source": "<ROOT>/logins/auth.json",
+      "source_identity": "<ROOT>/logins/auth.json"
+    }
+  ],
+  "outside_logins_refusal": {
+    "class": "Unconfirmed",
+    "reason": "agent_credential_outside_logins"
+  },
+  "runtime_cwd": "/work",
+  "runtime_environment": {
+    "CODEX_HOME": "/var/lib/wefton-state"
+  },
+  "state_identity": "<ROOT>/agent-state/agent-fixture/codex"
+}

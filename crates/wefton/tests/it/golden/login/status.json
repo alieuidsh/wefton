@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlogin status [--data-dir <path>] [--json] / Show who is signed in (Windows: Codex approval) / 顯示登入狀態（Windows：Codex 核准狀態）\nPurpose / 用途: Show who is signed in (Windows: Codex approval) / 顯示登入狀態（Windows：Codex 核准狀態）\nOptions / 選項:\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton login status\nNext: Sign in to Muse / 下一步：登入 Muse\n  wefton login muse\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "\"signed in\" means a sign-in file is present in wefton's data folder; it is not checked with the vendor.\n"
+  }
+}

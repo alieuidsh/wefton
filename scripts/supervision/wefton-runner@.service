@@ -1,0 +1,26 @@
+[Unit]
+Description=Wefton runner for %I
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Never harden this unit with NoNewPrivileges=yes together with
+# SystemCallFilter=: wefton reads that combination as kernel
+# confinement and refuses person commands inside it (`wefton doctor`
+# reports the confinement). Either setting alone is fine.
+EnvironmentFile=/etc/wefton/projects/%i.env
+ExecStart=/usr/local/bin/wefton runner start --no-restart --daemon --project %I --actor ${WEFTON_ACTOR} --data-dir ${WEFTON_DATA_DIR}
+ExecStop=/usr/local/bin/wefton runner stop --keep-auto-start --project %I --actor ${WEFTON_ACTOR} --data-dir ${WEFTON_DATA_DIR}
+# ExecStop releases the current runner while preserving the project's
+# wanted state across a restart or upgrade.
+# A clean exit (status 0) is the expected idle exit after the idle window:
+# on-failure leaves the unit inactive instead of restarting it, and the next
+# command that queues runner work starts the runner again itself. Supervised
+# projects that must stay always-on set runner.stay_resident=true so the
+# daemon never idle-exits.
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

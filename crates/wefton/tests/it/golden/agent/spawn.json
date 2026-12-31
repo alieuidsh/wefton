@@ -1,0 +1,33 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nagent spawn --name <name> [--task-title <title>] [--project <id>] [--actor <actor>] [--role <role>] [--runtime <runtime>] [--model <model>] [--effort <effort>] [--task-text <text>] [--from <sender>] [--request-id <id>] [--seat] [--data-dir <path>] [--author-runtime <runtime>] [--tier <T0..T3>] / first spawn the leader itself (agent spawn --role leader takes the lead; add --seat for no first turn) or elect one (leader acquire, or project open takes the lead), or pass --from, then spawn; --task-title is required except for reviewer and --seat; --seat creates the seat and queues no turn / 第一次請先建立 leader 本人（agent spawn --role leader 會自行接手領導，不排首回合就加 --seat）或選出 leader（leader acquire，或以 project open 接手領導），或指定 --from，再 spawn；--task-title 除 reviewer 與 --seat 外皆必填；--seat 只建席位不排回合\nPurpose / 用途: first spawn the leader itself (agent spawn --role leader takes the lead; add --seat for no first turn) or elect one (leader acquire, or project open takes the lead), or pass --from, then spawn; --task-title is required except for reviewer and --seat; --seat creates the seat and queues no turn / 第一次請先建立 leader 本人（agent spawn --role leader 會自行接手領導，不排首回合就加 --seat）或選出 leader（leader acquire，或以 project open 接手領導），或指定 --from，再 spawn；--task-title 除 reviewer 與 --seat 外皆必填；--seat 只建席位不排回合\nOptions / 選項:\n  --name <name> (required / 必要): agent name / 代理名稱\n  --task-title <title>: first task title / 首件任務標題\n  --project <id>: project id / 專案編號\n  --actor <actor>: acting principal / 執行身分\n  --role <role>: agent role / 代理角色\n  --runtime <runtime>: runtime id / 執行環境編號\n  --model <model>: model name / 模型名稱\n  --effort <effort>: reasoning effort / 推理強度\n  --task-text <text>: task brief text / 任務簡報文字\n  --from <sender>: sender or start / 寄件者或起點\n  --request-id <id>: idempotency key / 請求編號\n  --seat: seat only, queue no turn / 僅就座，不排入回合\n  --data-dir <path>: data directory / 資料目錄\n  --author-runtime <runtime>: author runtime / 作者執行環境\n  --tier <T0..T3>: difficulty tier / 難度層級\nExample / 例如:\n  wefton agent spawn --project demo --actor human:you --name worker-1 --task-title \"fix login\" --task-text \"fix the login bug\"\nNext: Brief the new agent / 下一步：向新代理交辦\n  wefton agent ask --project demo --actor human:you --agent worker-1 --task task-7\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "error: unknown flag: --golden-unknown-option / 未知旗標：--golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--project",
+      "golden",
+      "--actor",
+      "human:golden",
+      "--name",
+      "golden",
+      "--task-title",
+      "Golden test"
+    ],
+    "exit": 1,
+    "stderr": "error: command failed / 指令執行失敗\n| launch_blocked: 2 launch condition(s) failed; nothing was changed / 2 項啟動條件未通過；未變更任何狀態\n| - [runtime_admitted] dispatch_no_runtime: no runtime is READY [dispatch_no_runtime: no READY runtime to dispatch to; run setup to make one ready]. Fix: run `wefton setup` with --runtime <id> --runtime-binary <path> --actor agent:<leader>|human:<name> to admit a runtime. / 原因：沒有處於 READY 的執行環境。修正：請執行 `wefton setup` 並加上 --runtime <id> --runtime-binary <path> --actor agent:<負責人>|human:<名稱> 以接納一個執行環境。\n| - [scope_in_data_root] project_not_found: the project or agent is not inside the selected data directory [unknown project]. Fix: use the --data-dir that holds the project, or open the project here. / 原因：專案或代理不在所選的資料目錄內。修正：請使用存放該專案的 --data-dir，或在此開啟專案。\n| - [endpoints_verified] not_applicable: not applicable on this platform / 此條件不適用於這個平台。 (reason=launch_blocked)\n",
+    "stdout": ""
+  }
+}

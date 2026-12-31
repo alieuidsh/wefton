@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nfind related <query> [--repo <id>] [--repo-root <path>] [--worktree <path>] [--index-dir <path>] [--space <id>] [--path <path>] [--byte-budget <bytes>] [--cursor <token>] [--data-dir <path>] [--json] / rank related code hits by identifier and symbol fusion / 綜合識別碼與符號查詢相關程式碼\nPurpose / 用途: rank related code hits by identifier and symbol fusion / 綜合識別碼與符號查詢相關程式碼\nOptions / 選項:\n  <query> (positional / 位置參數)\n  --repo <id>: repository id / 倉庫編號\n  --repo-root <path>: repo root path / 倉庫根路徑\n  --worktree <path>: worktree path / 工作樹路徑\n  --index-dir <path>: index directory / 索引目錄\n  --space <id>: space id / 空間編號\n  --path <path>: file path / 檔案路徑\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --cursor <token>: paging cursor / 分頁游標\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton find related --repo demo \"login error\"\nNext: List matching files / 下一步：列出符合的檔案\n  wefton find files --repo demo \"src/*.rs\"\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown find option `--golden-unknown-option` / 未知的 find 選項 `--golden-unknown-option`\",\"messageZh\":\"未知的 find 選項 `--golden-unknown-option`\",\"ok\":false,\"reason\":\"find_unknown_option\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"find related requires a query argument / find related 需要查詢參數\",\"messageZh\":\"find related 需要查詢參數\",\"ok\":false,\"reason\":\"find_missing_query\"}\n"
+  }
+}

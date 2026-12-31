@@ -1,0 +1,222 @@
+# S6 of check-src: files with direct writes, how many, and why that is safe.
+# Foreign text goes through wefton_foundation::redact instead of being listed here.
+crates/artifacts/src/http_transfer/transfer.rs 4 bytes of downloaded or copied files
+crates/artifacts/src/http_transfer/transfer_io.rs 2 bytes of downloaded or copied files
+crates/artifacts/src/native_release/acquire/archive.rs 8 locks, keys and stores of secrets; not shown, mode-protected
+crates/artifacts/src/native_release/acquire_fetch.rs 6 fetch receipts, empty lock files, a bounded read-only file opener and a test-only marker
+crates/cli/src/cli_dispatch.rs 4 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/cli/src/cli_output.rs 1 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/cli/src/mcp_intake_cli.rs 1 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/cli/src/mcp_stdio.rs 3 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/code-index/src/exclusions.rs 2 fixed synthetic fixture text in tests, built by the test and never shown
+crates/code-index/src/generations.rs 2 index data and figures made from the project's own files
+crates/code-index/src/kept_index.rs 1 a file's size and time, two numbers
+crates/code-index/src/lock_lease.rs 1 locks, keys and stores of secrets; not shown, mode-protected
+crates/code-index/src/parser_child.rs 4 control data of processes and the sandbox, built by the program
+crates/code-index/src/private_fs.rs 1 index data and figures made from the project's own files
+crates/code-index/src/savings_drivers.rs 1 index data and figures made from the project's own files
+crates/code-index/src/savings_report.rs 2 index data and figures made from the project's own files
+crates/desktop/src/linux/a11y.rs 2 session state, bus config, and child log files built by the program
+crates/desktop/src/linux/activation.rs 1 binary X11 traffic on the first private client socket, never written to a file
+crates/desktop/src/linux/display.rs 1 binary X11 requests to the private Xvfb socket
+crates/desktop/src/linux/lifecycle.rs 3 session state, bus config, and child log files built by the program
+crates/desktop/src/linux/session.rs 3 session state, bus config, and child log files built by the program
+crates/execution-ports/src/bounded_run.rs 1 pipe or socket to another part of the program; nothing saved
+crates/foundation/src/durable.rs 2 settings, marks and evidence the program builds, written whole
+crates/foundation/src/fs_probe.rs 4 control data of processes and the sandbox, built by the program
+crates/foundation/src/redact/writer.rs 1 the scrubbing writer itself
+crates/foundation/src/retention_dir.rs 1 synced replacement of scrubbed journals and structured retention manifests
+crates/gateway/src/regression/routing.rs 3 the made-up answer of a provider in a test, to the socket of that test (whole, or cut mid-body)
+crates/host-state/src/agent_codex.rs 1 markers, settings and locks the program builds itself
+crates/host-state/src/agent_tokens.rs 5 locks, keys and stores of secrets; not shown, mode-protected
+crates/host-state/src/cargo_targets.rs 2 markers, settings and locks the program builds itself
+crates/host-state/src/cargo_targets/cache.rs 2 serialized cache records scrubbed before writing; the scan position, two validated hashes the program builds itself
+crates/host-state/src/cargo_targets/exclude.rs 1 markers, settings and locks the program builds itself
+crates/host-state/src/file_credential_store.rs 3 locks, keys and stores of secrets; not shown, mode-protected
+crates/host-state/src/fs_boundary/link.rs 3 bytes of downloaded or copied files
+crates/host-state/src/fs_boundary/win.rs 3 bytes of downloaded or copied files
+crates/host-state/src/fs_boundary_owned/creation.rs 2 bytes of downloaded or copied files
+crates/host-state/src/fs_boundary_owned/owned_entry.rs 1 bytes of downloaded or copied files
+crates/host-state/src/fs_identity.rs 2 control data of processes and the sandbox, built by the program
+crates/host-state/src/fs_readable.rs 1 markers, settings and locks the program builds itself
+crates/host-state/src/linux_credential.rs 2 the names of the folder's stored keys, never the keys (1); the line of a test that a host keeps no keys (1)
+crates/host-state/src/mod_store_beneath.rs 1 copies a mod's own files
+crates/host-state/src/release_tree.rs 2 fixed words and paths of the release's own files, formatted into an error
+crates/host-state/src/run_locks.rs 2 markers, settings and locks the program builds itself
+crates/host-state/src/scratch.rs 1 opens one file; the bytes go through scrub_bytes
+crates/host-state/src/setup_recorded_sandbox.rs 4 control data of processes and the sandbox, built by the program
+crates/host-state/src/skill_folder.rs 2 bytes of an approved skill, the ones that were hashed; its own test files
+crates/host-state/src/storage_report.rs 1 markers, settings and locks the program builds itself
+crates/host-state/src/windows_credential.rs 2 locks, keys and stores of secrets; not shown, mode-protected
+crates/host-state/src/windows_login_files.rs 1 markers, settings and locks the program builds itself
+crates/isolation-backends/src/bwrap_launch.rs 5 control data of processes and the sandbox, plus the turn worker pin, all built by the program; the direct test-helper entry repeats the start-pipe handshake
+crates/isolation-backends/src/bwrap_network_files.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/bwrap_scope.rs 1 the data folder a run slice belongs to, into the user's runtime dir; read back to find crash leftovers
+crates/isolation-backends/src/desktop_launch.rs 10 the host session display record and test fixtures, all built by the program
+crates/isolation-backends/src/host_red_list.rs 2 read-only opens for the key-content looks (slow-file check and harmless-name check); neither writes
+crates/isolation-backends/src/init_native.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/launch_record.rs 2 opens two files; the bytes go through scrub_bytes
+crates/isolation-backends/src/linux_exec.rs 3 creates git config, opens cgroup control and sends a one-byte gate signal
+crates/isolation-backends/src/linux_rust_toolchain.rs 6 bytes of downloaded or copied files, and fixture files its tests write
+crates/isolation-backends/src/mxc_mode_child.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/runtime_prepared.rs 5 lock holder record, trigger stdin, store marker, failures record, and verbatim binary copy of unpacked runtime payload (stderr detail scrubbed); no foreign text
+crates/process/src/sealed_filter.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/sealed_filter.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/login_holder.rs 24 wefton's own sign-in bytes copied between <data_dir>/logins/<vendor>/ and the seat's private folder (atomic seeds and one-way renewal take-backs), plus mode-protected loan records, pending renewal files, kept-beside 0600 copies, FIFO lock ticket files, and host-side seat records with liveness locks; nothing reaches output
+crates/isolation-backends/src/codex_renew.rs 4 our own asked-stamp and renew-lock files plus the app-server handshake and account/read questions, all bytes built by the program; answers are matched, never stored or shown
+crates/wefton/src/app_entry/tier2_binding.rs 1 stripped sign-in bytes written to an anonymous private file bound into the guest seat; nothing reaches output
+crates/isolation-backends/src/mxc_mode_win.rs 1 markers, settings and locks the program builds itself
+crates/isolation-backends/src/project_view.rs 3 a hash of the list already told, kept in the data folder
+crates/isolation-backends/src/red_list_rules.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/sandbox_canary.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/seat_marks.rs 3 the seat record of index paths in the data folder, never shown
+crates/isolation-backends/src/user_red_list.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_egress/relay.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_egress/relay_native.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_egress_owner.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_egress_pipe.rs 5 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_image_cache.rs 5 bytes of downloaded or copied files
+crates/isolation-backends/src/win_launch_env.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_mxc_plan_login.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_mxc_plan_space.rs 4 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_probe_os.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_red_list.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_red_list/enforce.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_red_list/ledger.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_restricted_oneshot.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_rt_acl_ops.rs 6 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_rt_acl_ops/install_setup.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_space_acl_store.rs 4 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_space_acl_store_win.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_tls_roots.rs 2 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_usage_query.rs 1 control data of processes and the sandbox, built by the program
+crates/isolation-backends/src/win_window_ledger.rs 3 control data of processes and the sandbox, built by the program
+crates/library/src/embed/artifacts.rs 2 bytes of downloaded or copied files
+crates/library/src/embed/npu/mod.rs 1 bytes of downloaded or copied files
+crates/library/src/embed/npu/rewrite.rs 2 bytes of downloaded or copied files
+crates/library/src/ingest.rs 2 copies of the user's own documents or built-in fixtures, and a test-only purge pause marker holding a fixed point name
+crates/library/src/media/mod.rs 2 copies of the user's own documents or built-in fixtures
+crates/library/src/parts/mod.rs 2 bytes of downloaded or copied files; settings errors go through the redacting writer
+crates/library/src/parts/unpack.rs 1 bytes of downloaded or copied files
+crates/library/src/tier2/runner.rs 2 copies of the user's own documents or built-in fixtures
+crates/library/src/wiki/eval.rs 3 copies of the user's own documents or built-in fixtures
+crates/library/src/wiki/paths.rs 2 the bytes go through scrub_bytes, or the line opens a lock file
+crates/process/src/bounded/stdin.rs 1 control data of processes and the sandbox, built by the program
+crates/process/src/git_drivers.rs 1 read-only bounded no-follow open of git config files; writes nothing
+crates/process/src/host_git.rs 2 read-only opens of repository pointer files and folders; writes nothing
+crates/process/src/kill_tree.rs 2 control data of processes and the sandbox, built by the program
+crates/process/src/process_group/controls.rs 1 control data of processes and the sandbox, built by the program
+crates/process/src/scope_holder.rs 1 a fixed byte reporting a memory kill to the supervisor over a private pipe
+crates/process/src/space_disk.rs 1 opens its own walk directories read-only; writes nothing
+crates/process/src/space_observe.rs 3 the figures of a run's own space (numbers, unit names) and the kill switch of its cgroup
+crates/process/src/win_process/windows_impl/launch.rs 1 control data of processes and the sandbox, built by the program
+crates/process/src/worktree_git/exclude_io.rs 7 control data of processes and the sandbox, built by the program
+crates/sessions/src/turn_progress.rs 1 writes into the stream the caller hands in, which is masked
+crates/storage/src/st_audit_history.rs 2 audit lines, already passed sanitize_audit_event
+crates/storage/src/st_audit_index.rs 1 only shortens the log (set_len) to drop a torn last line and writes no text
+crates/storage/src/st_audit_log.rs 5 audit lines, already passed sanitize_audit_event; the fifth only opens a directory to flush it (sync) and writes no text
+crates/storage/src/st_audit_segments.rs 4 audit lines, already passed sanitize_audit_event
+crates/storage/src/st_audit_writer.rs 2 audit lines, already passed sanitize_audit_event
+crates/storage/src/st_backup/key_files.rs 3 locks, keys and stores of secrets; not shown, mode-protected
+crates/storage/src/st_backup/key_files_win.rs 3 locks, keys and stores of secrets; not shown, mode-protected
+crates/storage/src/st_disk_reserve.rs 5 private reserve headers and generated random bytes, empty inode slots and test fixtures
+crates/storage/src/st_must_exist.rs 1 opens the data folder itself for reading on Windows; nothing written
+crates/storage/src/st_sqlite_engine.rs 3 database and lock files and tokens; record text is masked by those who write it, not here
+crates/storage/src/st_store/host_work.rs 1 bounded scrubbed work identifiers and timestamps for private lock slots
+crates/storage/src/st_sqlite_migrate.rs 2 pre-upgrade snapshot bytes copied verbatim between database files; never rendered
+crates/storage/src/st_store.rs 5 database and lock files and tokens; record text is masked by those who write it, not here; recovery ledger: validated task ids, two fixed kind names, review markers and counts the program builds itself
+crates/storage/src/st_store/lock_path.rs 1 locks, keys and stores of secrets; not shown, mode-protected
+crates/storage/src/st_store/object_lease.rs 5 locks, keys and stores of secrets; not shown, mode-protected; the fifth only opens a directory to flush it (sync) and writes no text
+crates/transports/src/captured_child.rs 1 control data of processes and the sandbox, built by the program
+crates/transports/src/rpc_client.rs 1 pipe or socket to another part of the program; nothing saved
+crates/wefton/src/agent_output.rs 3 keeps and replays stdout bytes already masked by its redacting constructor
+crates/wefton/src/app_entry/current_policy.rs 1 context.json re-serialized minus two keys; paths round-trip exactly, bounded
+crates/wefton/src/app_entry/current_policy_e2e.rs 18 writes of test fixtures compiled only for tests or reports
+crates/wefton/src/app_entry/host_pin.rs 2 control data of processes and the sandbox, built by the program
+crates/wefton/src/app_entry/host_service_ipc_server.rs 1 markers, settings and locks the program builds itself
+crates/wefton/src/app_entry/list_look.rs 2 markers, settings and locks the program builds itself
+crates/wefton/src/app_entry/lnx_d47_muse_plans.rs 4 writes of test fixtures compiled only for tests or reports
+crates/wefton/src/app_entry/n01_check_owner.rs 1 pipe or socket to another part of the program; nothing saved
+crates/wefton/src/app_entry/n01_process.rs 1 markers, settings and locks the program builds itself
+crates/wefton/src/app_entry/n01_project.rs 2 copies given bytes into a work space or evidence file; NOT checked for secrets
+crates/wefton/src/app_entry/n01_project_e2e.rs 10 writes of test fixtures compiled only for tests or reports
+crates/wefton/src/app_entry/n01_setup.rs 1 markers, settings and locks the program builds itself
+crates/wefton/src/app_entry/paid_models.rs 1 the setup record, built by the program from its own answers; not shown
+crates/wefton/src/app_entry/pi_launch.rs 2 the turn's token in its private config, mode 0600, scrubbed after the turn; not shown
+crates/wefton/src/app_entry/retained_plan.rs 7 writes of test fixtures compiled only for tests or reports
+crates/wefton/src/app_entry/runtime_fetch.rs 1 markers, settings and locks the program builds itself
+crates/wefton/src/app_entry/runtime_snapshot.rs 5 bytes of downloaded or copied files, the empty .in-use lock, and the copy mark (runtime id and sha256)
+crates/wefton/src/app_entry/scorecard_status.rs 1 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/wefton/src/app_entry/setup_attempts.rs 1 setup attempt records scrubbed before writing
+crates/wefton/src/app_entry/setup_real.rs 1 forwards the sign-in front's own output bytes to setup's out stream, the same bytes setup printed before
+crates/wefton/src/app_entry/setup_sandbox_init.rs 2 control data of processes and the sandbox, built by the program
+crates/wefton/src/app_entry/tier2_runtime.rs 1 a picture file, bytes not text
+crates/wefton/src/app_entry/tool_servers.rs 3 the compared copy of a program, and the agent's requests to an approved server
+crates/wefton/src/app_entry/turn_relay.rs 3 relayed bytes with the route's keys masked in every form (2); ready file of the held relay: socket path and token for the parent, test-runtime only, masking the token would corrupt it (1)
+crates/wefton/src/app_entry/usage_status.rs 1 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/wefton/src/app_entry/win_worker_cli.rs 3 control data of processes and the sandbox, built by the program
+crates/wefton/src/browser_bin.rs 2 bytes of downloaded or copied files
+crates/wefton/src/browser_cdp.rs 2 browser protocol and session files; page bytes are not text of a coding tool
+crates/wefton/src/browser_session.rs 4 browser protocol and session files, plus the sandbox worker's log; page bytes are not text of a coding tool
+crates/wefton/src/commands/mod_command.rs 2 copies a mod's own files
+crates/wefton/src/commands/runner_windows/instance.rs 1 markers, settings and locks the program builds itself
+crates/wefton/src/dispatch_command/journal.rs 1 the bytes go through scrub_bytes, or the line opens a lock file
+crates/wefton/src/dispatch_command/telemetry.rs 1 the bytes go through scrub_bytes, or the line opens a lock file
+crates/wefton/src/library_command.rs 1 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/wefton/src/n01_integrate_state.rs 1 creates an empty lease lock file; no bytes are written
+crates/wefton/src/n01_review_checkout.rs 3 opens a lock file without writing, plus two debug-only test hooks with fixed marker bytes
+crates/wefton/src/n01_review_import.rs 1 git pack bytes the program verifies with index-pack before use
+crates/wefton/src/n01_review_ledger.rs 1 the bytes go through scrub_bytes, or the line opens a lock file
+crates/wefton/src/n01_review_refs.rs 6 commands fed to git
+crates/wefton/src/n01_review_single.rs 1 program-built batch-stop report bytes to the stream the caller hands in
+crates/wefton/src/runner_command.rs 1 test-runtime-only checkpoint writes the fixed ready marker; no foreign text
+crates/wefton/src/n01_review_transaction.rs 1 fixed Git transaction protocol and validated refs and object IDs on child stdin
+crates/wefton/src/n01_review_transaction_locks.rs 1 opens an existing Git lock without writing content
+crates/wefton/src/n01_session_command.rs 1 a counter file for measurements
+crates/wefton/src/n01_session_command/windows_scope.rs 1 a counter file for measurements
+crates/wefton/src/project_checks_command.rs 2 private export lock records with the project ID, generated name, commit and filesystem identities
+crates/wefton/src/project_memory_command.rs 1 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/wefton/src/runner_soak_leak.rs 1 test-runtime only; one sparse zero-filled dummy file per turn
+crates/wefton/src/space_fs.rs 2 copies given bytes into a work space or evidence file; NOT checked for secrets
+crates/wefton/src/task_create.rs 1 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/wefton/src/turn_supervisor.rs 8 fixed desktop activation packet over a socket pair, bounded desktop request to the verified supervisor inside the same sandbox, browser door protocol bytes, the turn worker's log, and the turn lock open plus its identity
+crates/wefton/src/usage_command.rs 1 writes into the stream main hands in, which is masked (mcp audit: names and outcome only)
+crates/wefton/src/win_check/agent_state.rs 1 control data of processes and the sandbox, built by the program
+crates/wefton/src/win_check/first_run.rs 2 control data of processes and the sandbox, built by the program
+crates/wefton/src/win_sandbox_prove.rs 2 control data of processes and the sandbox, built by the program
+crates/wefton/src/winlift_report.rs 4 writes of test fixtures compiled only for tests or reports
+crates/wefton/src/worker_cli_command.rs 4 hands on the replies the host already masked, plus the bridge newline
+crates/wefton/src/worker_cli_wire.rs 2 pipe or socket to another part of the program; nothing saved
+prints:crates/code-index/src/parser_child.rs 2 protocol between two parts of the program; masking would corrupt it
+prints:crates/isolation-backends/src/win_egress/relay_native.rs 1 protocol between two parts of the program; masking would corrupt it
+prints:crates/wefton/src/main.rs 3 takes the two streams of the tool protocol; its text goes through RedactingWriter
+prints:crates/wefton/src/worker_cli_command.rs 1 hands on the replies the host already masked
+
+crates/wefton/src/login_command.rs 1 opens a lock file for exclusive login coordination; no text written
+crates/process/src/agent_written.rs 1 canonical repository paths only; refuses paths containing secrets before writing
+crates/process/src/runner_unit.rs 3 systemd login resume unit file and start-at-login flag built by the program, plus one stderr line when a start falls back to no optional properties
+crates/wefton/src/data_mark.rs 2 marker contains a canonical path checked by redaction before writing
+crates/wefton/src/docs_query_client.rs 2 framed Unix socket request to host, not persisted
+crates/wefton/src/task_close.rs 1 constant example written to redacted command output
+crates/wefton/src/task_handover_carry.rs 1 a test-only stop marker with fixed text, written only when the test hook names a step and a folder
+crates/wefton/src/app_entry/n01_login.rs 1 opens login file read-only without following links; no write
+crates/wefton/src/worker_host.rs 1 worker channel bytes pass through RedactingWriter before writing stdout
+crates/wefton/src/worker_serve.rs 3 worker channel JSON passes through RedactingWriter before the helper relays it
+
+crates/isolation-backends/src/file_digest.rs 1 numeric file identity and digest only
+crates/isolation-backends/src/home_view.rs 10 the constant sandbox home note; judged tool copies move file bytes verbatim (never rendered) plus the copy's own JSON record of fingerprint, sizes and left-out names; plus the row's remembered too-large record (fingerprint, folder, sizes, limit); plus the per-copy lock files, opened or created empty and never written; plus the judged path's O_PATH read-only pin, never written (only dev/ino compared)
+crates/isolation-backends/src/linux_exec_lifecycle.rs 2 one-byte gate signal and open of cgroup control
+crates/isolation-backends/src/usage_probe.rs 1 markers, settings and locks the program builds itself
+crates/transports/src/acp_publication.rs 1 publication rejects bytes that contain detected secrets before writing
+crates/wefton/src/app_entry/acp_discovery.rs 1 temporary executable snapshot bytes
+crates/wefton/src/app_entry/bubblewrap_config.rs 1 read-only open of sandbox configuration
+crates/wefton/src/home_openings.rs 1 refuses secret-bearing serialized paths before writing
+crates/wefton/src/runtime_community_command.rs 2 executable and pinned binary snapshots
+crates/wefton/src/runtime_community_import.rs 1 dedicated credential store import
+crates/wefton/src/n01_integrate_state.rs 1 locks and pulse files of wefton itself; no content
+crates/wefton/src/n01_review_checkout.rs 3 the promote lock (no content) and two fixed test-hook strings
+crates/wefton/src/n01_review_import.rs 1 a byte-exact pack of the repository's own objects, handed to git
+crates/wefton/src/n01_review_single.rs 1 writes into the stream main hands in, which is masked
+crates/wefton/src/runner_ensure.rs 1 writes of test fixtures compiled only for tests or reports
+crates/process/src/in_use.rs 1 the .in-use flock file the program builds itself (mode 0o600, no content)
+crates/wefton/src/update_command.rs 1 the pending-install marker (two version strings), removed once its record lands

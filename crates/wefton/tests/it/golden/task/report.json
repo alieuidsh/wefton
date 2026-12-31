@@ -1,0 +1,30 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\ntask report <task-id> [--actor <actor>] [--project <id>] [--data-dir <path>] [--json] [--summary <text>] [--artifact <text>] [--check <text>] [--owner-epoch <epoch>] / submit the worker’s result and check evidence / 提交工作者結果與檢查證據\nPurpose / 用途: submit the worker’s result and check evidence / 提交工作者結果與檢查證據\nOptions / 選項:\n  <task-id> (positional / 位置參數)\n  --actor <actor>: acting principal / 執行身分\n  --project <id>: project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\n  --summary <text>: summary / 摘要\n  --artifact <text>: artifact text / 產出說明\n  --check <text>: check name / 檢查項目\n  --owner-epoch <epoch>: owner epoch / 持有者世代\nExample / 例如:\n  wefton task report task-7 --project demo --actor agent:agent_worker --owner-epoch 1 --summary \"COMPLETE: CSV export tested\"\nNext: Close the task / 下一步：關閉工作\n  wefton task close task-7 --actor human:you\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag --golden-unknown-option / 未知旗標 --golden-unknown-option; task report accepts: --actor --project --data-dir --json --summary --artifact --check --owner-epoch (see task report --help)\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "golden",
+      "--actor",
+      "human:golden",
+      "--summary",
+      "Golden test"
+    ],
+    "exit": 1,
+    "stderr": "error: task not found\n",
+    "stdout": ""
+  }
+}

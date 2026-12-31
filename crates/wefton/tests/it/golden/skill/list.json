@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nskill list --project <id> [--data-dir <path>] [--json] / list the project's skills and whether their folders changed / 列出專案的技能及資料夾是否已變更\nPurpose / 用途: list the project's skills and whether their folders changed / 列出專案的技能及資料夾是否已變更\nOptions / 選項:\n  --project <id> (required / 必要): project id / 專案編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton skill list --project demo\nNext: See which skills a task finds / 下一步：查看任務會找到哪些技能\n  wefton skill route --project demo --task \"summarize weekly usage\"\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown option --golden-unknown-option; accepted flags: --project, --data-dir, --json / 未知的選項 --golden-unknown-option；可接受的旗標：--project, --data-dir, --json\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: pass --project / 請提供 --project\n",
+    "stdout": ""
+  }
+}

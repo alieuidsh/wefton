@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nrelations <symbol> [--kind <callers|callees|refs|impact>] [--path <path>] [--depth <count>] [--min-confidence <high|medium|lead>] [--allow-ambiguous] [--byte-budget <bytes>] [--cursor <token>] [--response-format <concise|detailed>] [--repo <id>] [--index-dir <path>] [--space <id>] [--worktree <path>] [--data-dir <path>] [--json] / callers, callees, references or impact for one symbol / 查詢單一符號的呼叫關係與影響\nPurpose / 用途: callers, callees, references or impact for one symbol / 查詢單一符號的呼叫關係與影響\nOptions / 選項:\n  <symbol> (positional / 位置參數)\n  --kind <callers|callees|refs|impact>: which kind / 哪一種\n  --path <path>: file path / 檔案路徑\n  --depth <count>: depth limit / 深度上限\n  --min-confidence <high|medium|lead>: minimum confidence / 最低信心度\n  --allow-ambiguous: allow ambiguous matches / 允許模糊比對\n  --byte-budget <bytes>: output byte budget / 輸出位元組預算\n  --cursor <token>: paging cursor / 分頁游標\n  --response-format <concise|detailed>: concise or detailed / 簡潔或詳細\n  --repo <id>: repository id / 倉庫編號\n  --index-dir <path>: index directory / 索引目錄\n  --space <id>: space id / 空間編號\n  --worktree <path>: worktree path / 工作樹路徑\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton relations handle_lease --kind callers --depth 2\nNext: Search where the symbol is used / 下一步：搜尋符號的使用位置\n  wefton search \"handle_lease\" --source code --code-kind symbol\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: unknown flag: --golden-unknown-option\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "relations_missing_symbol: relations requires a symbol argument / relations 需要符號參數\nnext_step: fix the named argument and retry\n"
+  }
+}

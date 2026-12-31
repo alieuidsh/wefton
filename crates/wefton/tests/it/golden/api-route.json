@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\napi-route set --provider <id> [--model <id>] [--base-url <url>] [--actor <actor>] [--json] [--data-dir <path>] / store an API key and model route / 儲存 API 金鑰與模型路由\napi-route list [--json] [--actor <actor>] [--data-dir <path>] / list routes, never keys / 列出路由，不含金鑰\napi-route check --provider <id> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / try the key with one to three small requests / 以一到三個小型請求檢查金鑰\napi-route remove --provider <id> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / remove a route and its key / 移除路由與金鑰\napi-route route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / add a provider entry to a route / 新增供應商項目到路由\napi-route route-remove --route <name> --provider <id> [--model <id>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / remove a provider entry from a route / 從路由移除供應商項目\napi-route route-order --route <name> --provider <id> [--model <id>] --position <n> [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / move a route entry to a new position / 移動路由項目的順序\napi-route route-limits --route <name> [--turn-tokens <count|off>] [--day-tokens <count|off>] [--project <id>] [--actor <actor>] [--json] [--data-dir <path>] / show or set a route's token limits / 顯示或設定路由的用量上限\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "error: use: wefton api-route set --provider <id> [--model <id>] [--base-url <url>] | list | check --provider <id> | remove --provider <id> | route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] | route-remove --route <name> --provider <id> [--model <id>] | route-order --route <name> --provider <id> [--model <id>] --position <n> | route-limits --route <name> [--turn-tokens <n|off>] [--day-tokens <n|off>]; changes and checks require --actor human:<name> [--json] / 請使用上列指令格式\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [],
+    "exit": 2,
+    "stderr": "error: use: wefton api-route set --provider <id> [--model <id>] [--base-url <url>] | list | check --provider <id> | remove --provider <id> | route-add --route <name> --provider <id> [--model <id>] [--position <n>] [--api <form>] | route-remove --route <name> --provider <id> [--model <id>] | route-order --route <name> --provider <id> [--model <id>] --position <n> | route-limits --route <name> [--turn-tokens <n|off>] [--day-tokens <n|off>]; changes and checks require --actor human:<name> [--json] / 請使用上列指令格式\n",
+    "stdout": ""
+  }
+}

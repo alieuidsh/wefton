@@ -1,0 +1,25 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nlibrary index <library-id> [--project <id>] [--no-embed] [--retry-failed] [--show-skipped] [--max-model-turns <count>] [--data-dir <path>] [--json]\nPurpose / 用途: Index project docs and search them back. / 為專案文件建索引並搜尋。\nOptions / 選項:\n  <library-id> (positional / 位置參數)\n  --project <id>: project id / 專案編號\n  --no-embed: skip embeddings / 略過嵌入向量\n  --retry-failed: try failed pictures and sounds again now / 立即重試失敗的圖片與聲音\n  --show-skipped: list skipped file names / 列出略過的檔名\n  --max-model-turns <count>: max model turns / 模型回合上限\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton library index docs --project demo\nNext: Search the fresh index / 下一步：搜尋剛建好的索引\n  wefton library find \"deploy checklist\" --project demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"option needs a value / 選項需要值\",\"reason\":\"option_value_required\"},\"message\":\"option needs a value / 選項需要值\",\"messageZh\":\"選項需要值\",\"ok\":false,\"reason\":\"option_value_required\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "{\"code\":\"failed\",\"error\":{\"code\":\"InvalidArgument\",\"message\":\"library id is required / 需要資料庫編號\",\"reason\":\"library_id_required\"},\"message\":\"library id is required / 需要資料庫編號\",\"messageZh\":\"需要資料庫編號\",\"ok\":false,\"reason\":\"library_id_required\"}\n"
+  },
+  "volatile": "udb"
+}

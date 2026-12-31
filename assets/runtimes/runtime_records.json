@@ -1,0 +1,600 @@
+{
+  "profiles": [
+    {
+      "runtime_id": "openai.codex",
+      "mode": "app-server",
+      "capabilities": ["send_turn", "stream_events"],
+      "executable_template": "install:codex",
+      "argv_template": ["-c", "cli_auth_credentials_store=file", "app-server"],
+      "question_argv_template": ["exec", "--sandbox", "read-only", "--ephemeral", "-i", "{image}"],
+      "acp": {
+        "schema": 1,
+        "tier": "verified",
+        "display_name": "Codex",
+        "vendor": "OpenAI",
+        "legacy_ids": ["codex"],
+        "agent_names": ["codex-acp"],
+        "launch": {
+          "command": "codex-acp",
+          "args": [],
+          "env": {
+            "CODEX_PATH": "{codex_path}"
+          },
+          "secret_env": [],
+          "pinned_files": [],
+          "version": {
+            "args": ["--version"],
+            "pattern": "^v?(\\d+\\.\\d+\\.\\d+)",
+            "supported": ">=0.1.0"
+          },
+          "acp_protocol_versions": [1],
+          "protocol_id": "acp/v1",
+          "sandboxed_args": null
+        },
+        "login": {
+          "linux": "in_place",
+          "windows": "in_place",
+          "check": {
+            "command": "codex",
+            "args": ["login", "status"]
+          },
+          "hint": "Sign in with `wefton login codex`. / 請使用 `wefton login codex` 登入。"
+        },
+        "session": {
+          "second_prompt": "queue",
+          "steer": "_session/steering",
+          "resume": "server"
+        },
+        "models": {
+          "kind": "set_config_option",
+          "key": "model"
+        },
+        "effort": {
+          "apply": {
+            "kind": "set_config_option",
+            "key": "reasoning_effort"
+          },
+          "levels": ["low", "medium", "high"]
+        },
+        "usage": {
+          "turn": ["result.usage"],
+          "quota": ["_meta.quota"]
+        },
+        "isolation": {
+          "mode": "inherited"
+        },
+        "instructions": "ACP adapter. Windows AppContainer ACE on login dir; never copied.",
+        "capabilities": {
+          "mcp": "stdio",
+          "resume": true
+        },
+        "limits": {
+          "allow_network": true,
+          "allow_host_exec": true
+        },
+        "terms": "Verified adapter: uses the installed Codex CLI via ACP; login stays in the system store.",
+        "verified": null
+      },
+      "cwd_alias": {"kind": "work"},
+      "state_dir_ref": "policy:stateIdentity",
+      "state_destination": "/var/lib/wefton-state",
+      "state_home_env": "CODEX_HOME",
+      "sign_in_access": "designated-store",
+      "sign_in": {"destination": "/auth", "state_link": "/var/lib/wefton-state/auth.json", "link_target": "/auth/auth.json", "access": "read-only"},
+      "secret_env_from": {},
+      "extra_read_roots": [],
+      "extra_write_roots": [],
+      "enumerate_paths": [],
+      "env_fixes": {"CODEX_HOME": "/var/lib/wefton-state"},
+      "wrapper_choice": "direct",
+      "nested_sandbox": "disabled-for-run",
+      "prompt_input_route": "rpc-turn-parameter",
+      "guest_executable_path": "/opt/wefton/codex",
+      "companions": [{"name": "codex-code-mode-host", "rel": "sibling", "hash": "9bfdaf2e6b076332cef23bc463e7546688400a5cb2ea9ccce45d31c0be907012"}, {"name": "codex-resources/bwrap", "rel": "npm-bundle", "hash": "91a245ea678a7ae642f383a22576c3c476d0d6d3e2321a553f3ed8d4d487ed74"}, {"name": "codex-path/rg", "rel": "npm-bundle", "hash": "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613"}],
+      "login_hint": "Sign in with `wefton login codex`. / 請使用 `wefton login codex` 登入。",
+      "multi_vendor": false
+    },
+    {
+      "runtime_id": "xai.grok",
+      "mode": "one-shot",
+      "linux_mode": "acp",
+      "capabilities": ["send_turn"],
+      "executable_template": "install:grok",
+      "argv_template": ["-p", "{prompt}", "--output-format", "streaming-json", "--always-approve"],
+      "acp": {
+        "schema": 1,
+        "tier": "verified",
+        "display_name": "Grok",
+        "vendor": "xAI",
+        "legacy_ids": ["grok"],
+        "agent_names": ["grok-acp"],
+        "launch": {
+          "command": "grok",
+          "args": ["agent", "--no-leader", "stdio"],
+          "sandboxed_args": {
+            "insert_at": 1,
+            "args": ["--always-approve"]
+          },
+          "env": {
+            "GROK_DISABLE_AUTOUPDATER": "1"
+          },
+          "secret_env": [],
+          "pinned_files": [],
+          "version": {
+            "args": ["--version"],
+            "pattern": "^grok (\\d+\\.\\d+\\.\\d+)",
+            "supported": ">=0.1.0",
+            "strict": true
+          },
+          "acp_protocol_versions": [1],
+          "protocol_id": "acp/v1"
+        },
+        "login": {
+          "linux": {
+            "mode": "in_place",
+            "dir": "~/.grok",
+            "env": {
+              "GROK_HOME": "{state_dir}/.grok"
+            }
+          },
+          "windows": "hands_on_host",
+          "check": {
+            "command": "grok",
+            "args": ["usage", "--json"]
+          },
+          "hint": "Run `wefton login grok`; the token is stored in `logins/xai.grok/auth.json` inside wefton's data folder. / 請執行 `wefton login grok`；權杖會存入 wefton 資料夾中的 `logins/xai.grok/auth.json`。"
+        },
+        "session": {
+          "second_prompt": "queue",
+          "steer": "none",
+          "resume": "server"
+        },
+        "models": {
+          "kind": "set_config_option",
+          "key": "model"
+        },
+        "effort": {
+          "apply": {
+            "kind": "model_setting",
+            "key": "reasoning_effort"
+          },
+          "levels": []
+        },
+        "usage": {
+          "turn": ["result._meta.usage"],
+          "quota": []
+        },
+        "isolation": {
+          "mode": "inherited"
+        },
+        "instructions": "Verified adapter: drives the installed Grok CLI via ACP.",
+        "capabilities": {
+          "mcp": "stdio",
+          "resume": true
+        },
+        "limits": {
+          "allow_network": true,
+          "allow_host_exec": true
+        },
+        "terms": "Verified adapter: drives the installed Grok CLI via ACP.",
+        "verified": null
+      },
+      "model": {"discover": {"command": ["grok", "models"], "parser": "bullet-model-lines"}},
+      "model_setting_suffixes": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "transport": {"executable": "grok", "model_flag": "-m", "model_position": "first", "effort_flag": "--effort", "resume_flag": "-r", "output": {"format": "events", "event_type_field": "type", "result_event": "end", "text_event": "text", "content_field": "data", "error_event": "error", "append_text_deltas": true}},
+      "cwd_alias": {"kind": "work"},
+      "state_dir_ref": "policy:stateIdentity",
+      "state_destination": "/home/agent",
+      "state_home_env": "GROK_HOME",
+      "sign_in_access": "designated-store",
+      "sign_in": {"destination": "/auth", "state_link": "/home/agent/.grok/auth.json", "link_target": "/auth/auth.json", "access": "read-write"},
+      "secret_env_from": {},
+      "extra_read_roots": [],
+      "extra_write_roots": [],
+      "enumerate_paths": [],
+      "env_fixes": {"GROK_HOME": "/home/agent/.grok", "GROK_DISABLE_AUTOUPDATER": "1"},
+      "wrapper_choice": "direct",
+      "nested_sandbox": "disabled-for-run",
+      "prompt_input_route": "argv-prompt-template",
+      "default_effort": "medium",
+      "login_hint": "Run `wefton login grok`; the token is stored in `logins/xai.grok/auth.json` inside wefton's data folder. / 請執行 `wefton login grok`；權杖會存入 wefton 資料夾中的 `logins/xai.grok/auth.json`。",
+      "multi_vendor": false
+    },
+    {
+      "runtime_id": "meta.muse",
+      "mode": "one-shot",
+      "capabilities": ["send_turn"],
+      "executable_template": "install:muse",
+      "guest_executable_path": "/opt/wefton/muse",
+      "companions": [],
+      "argv_template": ["exec", "--json", "--disable-approval", "--trust-workspace", "{prompt}"],
+      "write_argv_template": ["exec", "--json", "--yolo", "--trust-workspace", "{prompt}"],
+      "linux_argv_template": ["exec", "--json", "--yolo", "--trust-workspace", "--prompt-file", "{prompt_file}", "--model", "{model}", "--reasoning-effort", "{effort}", "--session-id", "{session_id}", "--contributor-mode", "off"],
+      "question_argv_template": ["exec", "--json", "--preset", "empty", "--disable-shell", "--disable-web-tools", "--disable-write", "--disable-request-user-input", "--no-session-log", "--max-model-steps", "1", "--image", "{image}"],
+      "acp": {
+        "schema": 1,
+        "tier": "verified",
+        "display_name": "Muse",
+        "vendor": "Meta",
+        "legacy_ids": ["muse"],
+        "agent_names": ["muse-acp"],
+        "launch": {
+          "command": "muse",
+          "args": ["acp", "--disable-sandbox", "-c=reasoning_effort={effort}"],
+          "env": {},
+          "secret_env": [],
+          "pinned_files": [],
+          "version": {
+            "args": ["--version"],
+            "pattern": "^v?(\\d+\\.\\d+\\.\\d+)",
+            "supported": ">=0.1.0"
+          },
+          "acp_protocol_versions": [1],
+          "protocol_id": "acp/v1",
+          "sandboxed_args": null
+        },
+        "login": {
+          "linux": "in_place",
+          "windows": "env_key",
+          "check": {
+            "command": "muse",
+            "args": ["login", "status"]
+          },
+          "hint": "Run `wefton login muse`. / 請執行 `wefton login muse`。"
+        },
+        "session": {
+          "second_prompt": "queue",
+          "steer": "serve-only",
+          "resume": "server"
+        },
+        "models": {
+          "kind": "set_config_option",
+          "key": "model"
+        },
+        "effort": {
+          "apply": {
+            "kind": "restart_arg",
+            "key": null
+          },
+          "levels": ["low", "medium", "high"]
+        },
+        "usage": {
+          "turn": [],
+          "quota": []
+        },
+        "isolation": {
+          "mode": "inherited"
+        },
+        "instructions": "Restart for effort changes. Windows only: login uses the META_API_KEY environment variable. On Linux wefton ignores it and uses `muse login`. Steer: turn/steer exists in 'muse serve' since 1.4.28, but wefton starts 'muse exec', which has no way in, so wefton gives words for Muse in its next turn; the serve path is post-release work.",
+        "capabilities": {
+          "mcp": "http",
+          "resume": true
+        },
+        "limits": {
+          "allow_network": true,
+          "allow_host_exec": true
+        },
+        "terms": "Verified adapter: drives the installed Muse CLI via ACP; effort changes restart the server.",
+        "verified": null
+      },
+      "transport": {"executable": "muse", "model_flag": "--model", "effort_flag": "--reasoning-effort", "option_flags": {"contributor": "--contributor-mode"}, "option_defaults": {"contributor": "off"}, "output": {"format": "events", "measurement_source": "turn_json_stream", "event_type_field": "payload.kind", "result_event": "run_terminal", "text_event": "run_output_delta", "usage_event": "run_usage", "content_field": "payload.text", "usage_field": "payload", "reported_model_field": "payload.model_id", "result_text_field": "payload.text", "completion_field": "payload.terminal", "completion_value": "completed", "measurement_field": "payload.allowance", "append_text": true, "complete_on_exit": true}},
+      "cwd_alias": {"kind": "work"},
+      "state_dir_ref": "policy:stateIdentity",
+      "state_destination": "/home/agent",
+      "state_home_env": "HOME",
+      "sign_in_access": "designated-store",
+      "sign_in": {"destination": "/auth", "state_link": "/home/agent/muse/auth.json", "link_target": "/auth/muse/auth.json", "access": "read-write"},
+      "secret_env_from": {},
+      "extra_read_roots": [],
+      "extra_write_roots": [],
+      "enumerate_paths": [],
+      "env_fixes": {"XDG_CONFIG_HOME": "/auth", "XDG_DATA_HOME": "/home/agent/.local/share", "MUSE_NO_AUTO_UPDATE": "1"},
+      "wrapper_choice": "direct",
+      "nested_sandbox": "disabled-for-run",
+      "prompt_input_route": "argv-prompt-template",
+      "default_model": "muse-spark-1.3",
+      "default_effort": "high",
+      "login_hint": "Run `wefton login muse`. / 請執行 `wefton login muse`。",
+      "multi_vendor": false
+    },
+    {
+      "runtime_id": "pi.pi",
+      "mode": "one-shot",
+      "capabilities": ["send_turn"],
+      "default_effort": "high",
+      "executable_template": "install:pi",
+      "guest_executable_path": "/opt/wefton/pi/pi",
+      "companions": [],
+      "argv_template": ["-p", "--mode", "json", "--provider", "wefton", "--tools", "+read,+bash,+edit,+write,+grep,+find,+ls", "--no-context-files", "--session-dir", "/var/lib/wefton-state/sessions", "--session-id", "wefton", "--no-extensions", "--no-skills", "--skill", "/opt/wefton/skills", "--no-prompt-templates", "--no-themes", "--model", "wefton"],
+      "acp": {
+        "schema": 1,
+        "tier": "verified",
+        "display_name": "Pi",
+        "vendor": "Pi",
+        "legacy_ids": ["pi"],
+        "agent_names": ["pi-acp"],
+        "launch": {
+          "command": "pi-acp",
+          "args": [],
+          "env": {
+            "PI_ACP_PI_COMMAND": "{pi_wrapper}"
+          },
+          "secret_env": ["WEFTON_API_KEY"],
+          "pinned_files": [],
+          "version": {
+            "args": ["--version"],
+            "pattern": "^v?(\\d+\\.\\d+\\.\\d+)",
+            "supported": ">=0.1.0"
+          },
+          "acp_protocol_versions": [1],
+          "protocol_id": "acp/v1",
+          "sandboxed_args": null
+        },
+        "login": {
+          "linux": "env_key",
+          "windows": "env_key",
+          "check": {
+            "command": "pi-acp",
+            "args": ["login", "status"]
+          },
+          "hint": "Set the `WEFTON_API_KEY` environment variable. / 請設定 `WEFTON_API_KEY` 環境變數。"
+        },
+        "session": {
+          "second_prompt": "queue",
+          "steer": "/steering",
+          "resume": "server"
+        },
+        "models": {
+          "kind": "set_config_option",
+          "key": "model"
+        },
+        "effort": {
+          "apply": {
+            "kind": "mode",
+            "key": null
+          },
+          "levels": ["low", "medium", "high"]
+        },
+        "usage": {
+          "turn": ["usage_update"],
+          "quota": ["pi session file"]
+        },
+        "isolation": {
+          "mode": "inherited"
+        },
+        "instructions": "MCP uses extension route. Provider key environment variable name from host config: {provider_key_env}. Steering uses /steering mode.",
+        "capabilities": {
+          "mcp": "none",
+          "resume": true
+        },
+        "limits": {
+          "allow_network": true,
+          "allow_host_exec": true
+        },
+        "terms": "Verified adapter: drives the pi ACP wrapper; provider key comes from host config.",
+        "verified": null
+      },
+      "transport": {"executable": "pi", "output": {"format": "events"}},
+      "cwd_alias": {"kind": "work"},
+      "state_dir_ref": "policy:stateIdentity",
+      "state_destination": "/var/lib/wefton-state",
+      "state_home_env": "PI_CODING_AGENT_DIR",
+      "sign_in_access": "none",
+      "secret_env_from": {},
+      "extra_read_roots": [],
+      "extra_write_roots": [],
+      "enumerate_paths": [],
+      "env_fixes": {},
+      "wrapper_choice": "direct",
+      "nested_sandbox": "disabled-for-run",
+      "prompt_input_route": "stdin",
+      "login_hint": "pi turns run on your API route, not a vendor login: `wefton api-route set --provider <id> --actor human:<name>`. / pi 回合使用 API 路由而非廠商登入：`wefton api-route set --provider <id> --actor human:<name>`。",
+      "multi_vendor": true
+    },
+    {
+      "runtime_id": "github.copilot",
+      "mode": "acp",
+      "capabilities": ["send_turn"],
+      "executable_template": "install:copilot",
+      "argv_template": [],
+      "acp": {
+        "schema": 1,
+        "tier": "verified",
+        "display_name": "Copilot",
+        "vendor": "GitHub",
+        "legacy_ids": ["copilot"],
+        "agent_names": ["copilot-acp"],
+        "launch": {
+          "command": "copilot",
+          "args": ["--acp", "--no-auto-update", "--disable-builtin-mcps", "--log-dir", "{state_dir}", "--no-custom-instructions"],
+          "sandboxed_args": {
+            "insert_at": 1,
+            "args": ["--allow-all"]
+          },
+          "env": {},
+          "secret_env": [],
+          "pinned_files": [],
+          "version": {
+            "args": ["--version"],
+            "pattern": "^GitHub Copilot CLI (\\d+\\.\\d+\\.\\d+)\\.",
+            "supported": ">=0.1.0",
+            "strict": true
+          },
+          "acp_protocol_versions": [1],
+          "protocol_id": "acp/v1"
+        },
+        "login": {
+          "linux": {
+            "mode": "in_place",
+            "dir": "~/.copilot",
+            "env": {
+              "COPILOT_HOME": "{state_dir}/.copilot"
+            }
+          },
+          "windows": "hands_on_host",
+          "check": {
+            "command": "copilot",
+            "args": ["login"],
+            "kind": "acp_auth"
+          },
+          "hint": "Run `wefton login copilot`, and approve plain-text storage in `logins/github.copilot/config.json` inside wefton's data folder when it asks: wefton's sandbox cannot use the system credential store. / 請執行 `wefton login copilot`，並在詢問時同意以純文字存入 wefton 資料夾中的 `logins/github.copilot/config.json`：wefton 的沙箱無法使用系統金鑰存放區。"
+        },
+        "session": {
+          "second_prompt": "replace",
+          "steer": "_session/steering",
+          "resume": "server"
+        },
+        "models": {
+          "kind": "set_config_option",
+          "key": "model"
+        },
+        "effort": {
+          "apply": {
+            "kind": "set_config_option",
+            "key": "reasoning_effort"
+          },
+          "levels": ["minimal", "low", "medium", "high", "xhigh"]
+        },
+        "usage": {
+          "turn": ["usage_update"],
+          "quota": []
+        },
+        "isolation": {
+          "mode": "inherited"
+        },
+        "instructions": "Config link only (config.json).",
+        "capabilities": {
+          "mcp": "stdio",
+          "resume": true
+        },
+        "limits": {
+          "allow_network": true,
+          "allow_host_exec": true
+        },
+        "terms": "Verified adapter: drives the installed Copilot CLI via ACP; Windows login is hands-on-host.",
+        "verified": null
+      },
+      "cwd_alias": {"kind": "work"},
+      "state_dir_ref": "policy:stateIdentity",
+      "state_destination": "/home/agent",
+      "state_home_env": "COPILOT_HOME",
+      "sign_in_access": "designated-store",
+      "sign_in": {"destination": "/auth", "access": "read-write"},
+      "secret_env_from": {},
+      "extra_read_roots": [],
+      "extra_write_roots": [],
+      "enumerate_paths": [],
+      "env_fixes": {"COPILOT_HOME": "/auth", "COPILOT_AUTO_UPDATE": "false"},
+      "wrapper_choice": "direct",
+      "nested_sandbox": "disabled-for-run",
+      "prompt_input_route": "acp-session",
+      "default_effort": "medium",
+      "login_hint": "Run `wefton login copilot`, and approve plain-text storage in `logins/github.copilot/config.json` inside wefton's data folder when it asks: wefton's sandbox cannot use the system credential store. / 請執行 `wefton login copilot`，並在詢問時同意以純文字存入 wefton 資料夾中的 `logins/github.copilot/config.json`：wefton 的沙箱無法使用系統金鑰存放區。",
+      "multi_vendor": true
+    },
+    {
+      "runtime_id": "google.agy",
+      "mode": "one-shot",
+      "capabilities": ["send_turn"],
+      "model_pools": [
+        {"pool": "gemini", "label": "Gemini Models", "models": ["Gemini Neon", "Gemini Carbon", "Gemini Helium", "Gemini Hydrogen", "Orchestrator (Neon)", "Orchestrator (Carbon)"]},
+        {"pool": "3p", "label": "Claude and GPT models", "models": ["Claude Opus 5.5", "Claude Sonnet 5.5"]}
+      ],
+      "executable_template": "install:antigravity",
+      "guest_executable_path": "/opt/wefton/antigravity",
+      "companions": [],
+      "argv_template": ["--mode", "auto", "--model", "{model}", "--effort", "{effort}", "--disable-slash-commands", "--dangerously-skip-permissions", "--output-format", "json", "--print"],
+      "acp": {
+        "schema": 1,
+        "tier": "verified",
+        "display_name": "Agy",
+        "vendor": "Community",
+        "legacy_ids": ["agy", "community.agy"],
+        "agent_names": ["agy-acp"],
+        "launch": {
+          "command": "agy_acp_server",
+          "args": ["--uid={uid}"],
+          "env": {
+            "GEMINI_HOME": "{login_dir}",
+            "AGY_ACP_FORCE_FILE_STORAGE": "1"
+          },
+          "secret_env": [],
+          "pinned_files": [],
+          "version": {
+            "args": ["--version"],
+            "pattern": "^v?(\\d+\\.\\d+\\.\\d+)",
+            "supported": ">=0.1.0"
+          },
+          "acp_protocol_versions": [1],
+          "protocol_id": "acp/v1",
+          "sandboxed_args": null
+        },
+        "login": {
+          "linux": "in_place",
+          "windows": "hands_on_host",
+          "check": {
+            "command": "agy_acp_server",
+            "args": ["login", "status"],
+            "kind": "acp_auth"
+          },
+          "hint": "Sign in with `wefton login agy`. / 請執行 `wefton login agy` 登入。"
+        },
+        "session": {
+          "second_prompt": "merge",
+          "steer": "none",
+          "resume": "server"
+        },
+        "models": {
+          "kind": "set_config_option",
+          "key": "model"
+        },
+        "effort": {
+          "apply": {
+            "kind": "set_config_option",
+            "key": "thinking_level"
+          },
+          "levels": ["low", "medium", "high", "xhigh"]
+        },
+        "usage": {
+          "turn": ["result.usage"],
+          "quota": []
+        },
+        "isolation": {
+          "mode": "inherited"
+        },
+        "instructions": "Hands mode: session/new _meta.antigravity.enabledTools=[]; thinking levels low, medium, high, xhigh; carbon has no xhigh. ACP login lives under GEMINI_HOME.",
+        "capabilities": {
+          "mcp": "stdio",
+          "resume": true
+        },
+        "limits": {
+          "allow_network": true,
+          "allow_host_exec": true
+        },
+        "terms": "Verified adapter: drives the agy ACP server; login state lives under GEMINI_HOME.",
+        "verified": null
+      },
+      "transport": {"executable": "/opt/wefton/antigravity", "output": {"format": "json", "reply_field": "response", "status_field": "status", "ok_values": ["SUCCESS"], "usage_field": "usage"}},
+      "cwd_alias": {"kind": "work"},
+      "state_dir_ref": "policy:stateIdentity",
+      "state_destination": "/home/agent",
+      "state_home_env": "HOME",
+      "sign_in_access": "designated-store",
+      "sign_in": {"destination": "/auth", "state_link": "/home/agent/.gemini/antigravity-cli", "link_target": "/auth/.gemini/antigravity-cli", "access": "read-write"},
+      "secret_env_from": {},
+      "extra_read_roots": [],
+      "extra_write_roots": [],
+      "enumerate_paths": [],
+      "env_fixes": {},
+      "wrapper_choice": "direct",
+      "nested_sandbox": "disabled-for-run",
+      "prompt_input_route": "stdin",
+      "default_model": "antigravity-default",
+      "default_effort": "high",
+      "login_hint": "Run `wefton login agy`. / 請執行 `wefton login agy` 登入。",
+      "multi_vendor": true
+    }
+  ],
+  "postures": [{"runtime_id": "openai.codex", "posture": "disabled-for-run", "evidence_ref": "runtime manifest openai.codex.manifest.yaml:50-67; A1 audit matrix.md:5,9-18", "deciding_test": "L-LAUNCH-NEST-1"}],
+  "native_sources": []
+}

@@ -1,0 +1,52 @@
+diff --git a/crates/obscura-js/js/bootstrap.js b/crates/obscura-js/js/bootstrap.js
+index e75d589be2..cb6c137bd5 100644
+--- a/crates/obscura-js/js/bootstrap.js
++++ b/crates/obscura-js/js/bootstrap.js
+@@ -1638,7 +1638,7 @@ function _messagePortAdopt(state, port = new MessagePort(_messagePortConstructio
+     if (last) last.generation = _browserPostedTaskGeneration();
+     _messagePortScheduleDelivery(port);
+   };
+-  state.pendingTransferToken = 0;
++  state.pendingTransfer = 0;
+   state.onmessage = null;
+   state.onmessageerror = null;
+   state.messageHandlerWrapper = null;
+@@ -1693,7 +1693,7 @@ class MessagePort {
+       detached: false,
+       ownerPort: this,
+       scheduleDelivery: null,
+-      pendingTransferToken: 0,
++      pendingTransfer: 0,
+       crossRealm: false,
+       onmessage: null,
+       onmessageerror: null,
+@@ -1719,16 +1719,16 @@ class MessagePort {
+     }
+     const state = _messagePortStateFor(this);
+     const targetState = state.entangled || state.pendingTarget?.deref();
+-    if (targetState?.pendingTransferToken &&
+-        !__obscuraCore.ops.op_frame_port_transfer_pending(targetState.pendingTransferToken)) {
++    if (targetState?.pendingTransfer &&
++        !__obscuraCore.ops.op_frame_port_transfer_pending(targetState.pendingTransfer)) {
+       targetState.closed = true;
+       targetState.messageQueue.length = 0;
+-      targetState.pendingTransferToken = 0;
++      targetState.pendingTransfer = 0;
+       state.entangled = null;
+       state.pendingTarget = null;
+     }
+     if (state.closed || !targetState || targetState.closed) return;
+-    if (targetState.pendingTransferToken && targetState.messageQueue.length >= 4096) return;
++    if (targetState.pendingTransfer && targetState.messageQueue.length >= 4096) return;
+     _messagePortQueuePush(targetState.messageQueue, {
+       data: cloned,
+       generation: _browserPostedTaskGeneration(),
+@@ -17141,7 +17141,7 @@ function _sendRealmMessageWithPorts(targetFrameId, data, originArgument, prepare
+       };
+     }
+     _messagePortDetach(prepared.ports[i], prepared.states[i]);
+-    prepared.states[i].pendingTransferToken = token;
++    prepared.states[i].pendingTransfer = token;
+     if (peer) {
+       peer.entangled = null;
+       peer.pendingTarget = new WeakRef(prepared.states[i]);

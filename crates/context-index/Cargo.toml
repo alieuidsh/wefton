@@ -1,0 +1,18 @@
+[package]
+name = "wefton-context-index"
+description = "Index session sources, search them within a byte budget and report reference coverage, without I/O."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-process = { path = "../process", features = ["test-door"] }

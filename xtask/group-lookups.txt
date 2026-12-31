@@ -1,0 +1,9 @@
+# S9 of check-src: looks that find processes by a bare group number outside group_look.rs, `<path> <count> <why no stranger can be acted on>`.
+# This list may only shrink. A new look needs a GroupKey from the root that holds its number instead.
+crates/process/src/kill_tree.rs 6 names for a person only: the recorded Gone path and strays tell, the proven path takes a key
+crates/process/src/process_group.rs 3 the prune and the unrecorded scan ask only whether anything answers; live_descendants names for supervisors
+crates/process/src/tree_supervision/cross_process.rs 4 recorded trees without a handle: close and liveness name strays, the asked set is ended, never the names
+crates/process/src/process_activity.rs 1 liveness names for the activity record, never ended
+crates/process/src/tree_supervision.rs 1 liveness names for a retained tree, never ended
+crates/wefton/src/browser_session.rs 1 names of a gone browser's strays for the error text, never ended
+crates/wefton/src/app_entry/resource_broker.rs 1 membership names for a verify conjunct, never ended

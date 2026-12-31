@@ -1,0 +1,49 @@
+[package]
+name = "wefton-host-state"
+description = "Provide identity-pinned host filesystem, protected-state access and OS install/registration records."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wefton-foundation = { path = "../foundation" }
+wefton-contracts = { path = "../contracts" }
+wefton-state-ports = { path = "../state-ports" }
+wefton-execution-ports = { path = "../execution-ports" }
+wefton-feature-ports = { path = "../feature-ports" }
+hmac.workspace = true
+sha2.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+libc = "=0.2.191"
+winapi-util = "=0.1.11"
+windows.workspace = true
+windows-sys = { version = "=0.61.2", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }
+
+[features]
+# Keys stored by tests end by themselves. Only dev-dependencies turn it on.
+test-key-end = []
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+wefton-setup = { path = "../setup" }
+wefton-storage = { path = "../storage" }
+tempfile = "=3.27.0"

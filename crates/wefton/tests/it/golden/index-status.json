@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nindex-status [--repo <id>] [--index-dir <path>] [--space <id>] [--data-dir <path>] [--json] / index and library status in one read / 一次讀取索引與知識庫狀態\nPurpose / 用途: index and library status in one read / 一次讀取索引與知識庫狀態\nOptions / 選項:\n  --repo <id>: repository id / 倉庫編號\n  --index-dir <path>: index directory / 索引目錄\n  --space <id>: space id / 空間編號\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton index-status --repo demo\nNext: Drill into the code index / 下一步：細查程式碼索引\n  wefton index status --repo demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "agent_role_required: a verified agent role is required for this tool / 需要已驗證的代理角色才能使用此工具\nnext_step: wefton guide index\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 1,
+    "stderr": "",
+    "stdout": "agent_role_required: a verified agent role is required for this tool / 需要已驗證的代理角色才能使用此工具\nnext_step: wefton guide index\n"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nindex status [--repo <id>] [--index-dir <path>] [--data-dir <path>] [--json] / show code index status and skip counters / 顯示程式碼索引狀態與略過計數\nPurpose / 用途: show code index status and skip counters / 顯示程式碼索引狀態與略過計數\nOptions / 選項:\n  --repo <id>: repository id / 倉庫編號\n  --index-dir <path>: index directory / 索引目錄\n  --data-dir <path>: data directory / 資料目錄\n  --json: JSON output / JSON 輸出\nExample / 例如:\n  wefton index status --repo demo\nNext: Verify index integrity / 下一步：驗證索引完整性\n  wefton index verify --repo demo\n"
+  },
+  "invalid": {
+    "args": [
+      "--golden-unknown-option"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"code\":\"InvalidArgument\",\"message\":\"unknown index option `--golden-unknown-option` / 未知的 index 選項 `--golden-unknown-option`\",\"messageZh\":\"未知的 index 選項 `--golden-unknown-option`\",\"ok\":false,\"reason\":\"index_unknown_option\"}\n"
+  },
+  "minimal": {
+    "args": [],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"data\":{\"db_size_bytes\":0,\"degraded_reason\":null,\"grammar_version\":null,\"index_commit\":null,\"indexed_files\":0,\"indexed_text_bytes\":0,\"last_build_failure\":null,\"lock_holder\":null,\"lock_stale\":false,\"repo_id\":\"default\",\"schema_version\":null,\"skip_counts\":{\"binary\":0,\"i0_only_generated_or_vendored\":0,\"lock_file\":0,\"non_regular\":0,\"parser_failed\":0,\"red_listed\":0,\"secret_name\":0,\"too_large\":0,\"total_skipped\":0,\"user_excluded\":0},\"state\":\"absent\",\"structure\":\"unsupported_language\",\"vectors_enabled\":false},\"ok\":true}\n"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "help": {
+    "args": [
+      "--help"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "Usage: wefton <command> [options]\n\nsetup [--runtime-binary <path>] [--runtime-list-file <path>] [--operation <operation>] [--lang <language>] [--answers-file <path>] [--review <standard|t3-only|off>] [--sandbox <path>] [--actor <actor>] [--login-volume <path>] [--login-file <path>] [--login-not-before <login-not-before>] [--runtime <id>] [--name <name>] [--id <id>] [--target <target>] [--confirm-unsigned-runtime] [--unverified-updates <ask|auto>] [--machine] [--json] [--defaults] [--confirm] [--no-project] [--overwrite] [--confirmed] [--data-dir <path>] / initialize the data directory, sandbox config and sign-in / 初始化資料目錄、沙盒設定與登入\nPurpose / 用途: initialize the data directory, sandbox config and sign-in / 初始化資料目錄、沙盒設定與登入\nOptions / 選項:\n  --runtime-binary <path>: runtime binary path / 執行環境二進位路徑\n  --runtime-list-file <path>: runtime list file / 執行環境清單檔\n  --operation <operation>: setup operation / 設定作業\n  --lang <language>: output language / 輸出語言\n  --answers-file <path>: answers file / 預填答案檔\n  --review <standard|t3-only|off>: review mode / 審查模式\n  --sandbox <path>: sandbox path / 沙盒路徑\n  --actor <actor>: acting principal / 執行身分\n  --login-volume <path>: login volume path / 登入磁碟區路徑\n  --login-file <path>: login file path / 登入檔路徑\n  --login-not-before <login-not-before>: login not-before time / 登入生效時間\n  --runtime <id>: runtime id / 執行環境編號\n  --name <name>: agent name / 代理名稱\n  --id <id>: id / 編號\n  --target <target>: setup target / 設定目標\n  --confirm-unsigned-runtime: admit this unsigned file only / 僅核准這個未簽署的檔案\n  --unverified-updates <ask|auto>: unverified updates ask or auto / 未驗證更新詢問或自動接受\n  --machine: machine-readable output / 機器可讀輸出\n  --json: JSON output / JSON 輸出\n  --defaults: accept defaults / 採用預設值\n  --confirm: confirm prompts / 確認提示\n  --no-project: skip project / 略過專案\n  --overwrite: unavailable in this release. Choose a target without a wefton folder / 此版本不支援覆寫。請選擇尚無 wefton 資料夾的目標\n  --confirmed: already confirmed / 已確認\n  --data-dir <path>: data directory / 資料目錄\nExample / 例如:\n  wefton setup --defaults\nNext: Check system status / 下一步：查看系統狀態\n  wefton status\nMore / 更多:\n  Fetch a vendor CLI: wefton setup fetch --runtime <id> --actor <actor> [--check] / 下載廠商 CLI：wefton setup fetch --runtime <id> --actor <actor> [--check]. List skill targets: wefton setup --operation skills / 列出技能目標：wefton setup --operation skills. Install the skills: wefton setup --operation skills-copy --target <dir> --confirmed / 安裝技能：wefton setup --operation skills-copy --target <dir> --confirmed.\n"
+  },
+  "invalid": {
+    "args": [
+      "--data-dir"
+    ],
+    "exit": 2,
+    "stderr": "error: option --data-dir needs a value\n",
+    "stdout": ""
+  },
+  "minimal": {
+    "args": [
+      "--operation",
+      "actions"
+    ],
+    "exit": 0,
+    "stderr": "",
+    "stdout": "{\"actions\":[]}\n"
+  },
+  "sign_in": {
+    "args": [
+      "--operation",
+      "login-terminal",
+      "--runtime",
+      "openai.codex"
+    ],
+    "exit": 2,
+    "stderr": "",
+    "stdout": "{\"available\":false}\n"
+  }
+}

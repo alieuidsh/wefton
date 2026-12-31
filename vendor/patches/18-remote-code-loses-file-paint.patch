@@ -1,0 +1,2084 @@
+diff --git a/crates/obscura-browser/src/page.rs b/crates/obscura-browser/src/page.rs
+index 1006448db1..7ee96438b6 100644
+--- a/crates/obscura-browser/src/page.rs
++++ b/crates/obscura-browser/src/page.rs
+@@ -449,6 +449,19 @@ fn canonical_stylesheet_url(mut url: Url) -> (String, Url) {
+     (url.to_string(), url)
+ }
+ 
++// Keep each import separate until rendering. Concatenating the graph
++// would give a remote declaration the authority of its local parent.
++struct SheetPart {
++    css: String,
++    local: bool,
++}
++
++impl SheetPart {
++    fn wrap(&mut self, media: &str) {
++        self.css = format!("@media {media} {{\n{}\n}}\n", self.css);
++    }
++}
++
+ /// Expand a cached stylesheet graph in CSS cascade order. Network deduplication
+ /// is separate from expansion: a shared import is downloaded once but expanded
+ /// at each import position, while the active stack cuts cycles.
+@@ -457,33 +470,35 @@ fn materialize_stylesheet_graph(
+     sheets: &std::collections::HashMap<String, LoadedStylesheet>,
+     aliases: &std::collections::HashMap<String, String>,
+     active: &mut std::collections::HashSet<String>,
+-) -> Option<String> {
++    remaining: &mut usize,
++) -> Option<Vec<SheetPart>> {
+     let actual_key = aliases.get(key).map(String::as_str).unwrap_or(key);
+     if !active.insert(actual_key.to_string()) {
+         return None;
+     }
+-    let Some(sheet) = sheets.get(actual_key).cloned() else {
++    let Some(sheet) = sheets.get(actual_key) else {
+         active.remove(actual_key);
+         return None;
+     };
+ 
+-    let mut output = String::new();
++    // Bound repeated expansion of shared imports as well as network fetches.
++    *remaining -= 1;
++    let mut output = Vec::new();
+     for import in &sheet.imports {
++        if *remaining == 0 {
++            break;
++        }
+         let Ok(import_url) = sheet.response_url.join(&import.url) else {
+             continue;
+         };
+         let (import_key, _) = canonical_stylesheet_url(import_url);
+-        if let Some(imported) = materialize_stylesheet_graph(&import_key, sheets, aliases, active) {
++        if let Some(mut imported) = materialize_stylesheet_graph(
++            &import_key, sheets, aliases, active, remaining,
++        ) {
+             if let Some(media) = import.media.as_deref() {
+-                output.push_str("@media ");
+-                output.push_str(media);
+-                output.push_str(" {\n");
+-                output.push_str(&imported);
+-                output.push_str("\n}\n");
+-            } else {
+-                output.push_str(&imported);
+-                output.push('\n');
++                for part in &mut imported { part.wrap(media); }
+             }
++            output.extend(imported);
+         }
+     }
+     // A sheet that is not a local file loses its
+@@ -497,7 +512,10 @@ fn materialize_stylesheet_graph(
+         &sheet.rules,
+         sheet.response_url.as_str(),
+     );
+-    output.push_str(&rebase_css_urls(&rules, &sheet.response_url));
++    output.push(SheetPart {
++        css: rebase_css_urls(&rules, &sheet.response_url),
++        local: obscura_net::file_policy::document_is_local_file(sheet.response_url.as_str()),
++    });
+     active.remove(actual_key);
+     Some(output)
+ }
+@@ -506,27 +524,24 @@ fn stylesheet_graph_is_origin_clean(
+     key: &str,
+     sheets: &std::collections::HashMap<String, LoadedStylesheet>,
+     aliases: &std::collections::HashMap<String, String>,
+-    active: &mut std::collections::HashSet<String>,
++    visited: &mut std::collections::HashSet<String>,
+     document_url: &Url,
+ ) -> bool {
+     let actual_key = aliases.get(key).map(String::as_str).unwrap_or(key);
+-    if !active.insert(actual_key.to_string()) {
+-        return true;
+-    }
+     let Some(sheet) = sheets.get(actual_key) else {
+-        active.remove(actual_key);
+         return true;
+     };
+-    let clean = sheet.response_url.origin() == document_url.origin()
++    if !visited.insert(actual_key.to_string()) {
++        return true;
++    }
++    sheet.response_url.origin() == document_url.origin()
+         && sheet.imports.iter().all(|import| {
+             let Ok(import_url) = sheet.response_url.join(&import.url) else {
+                 return true;
+             };
+             let (import_key, _) = canonical_stylesheet_url(import_url);
+-            stylesheet_graph_is_origin_clean(&import_key, sheets, aliases, active, document_url)
+-        });
+-    active.remove(actual_key);
+-    clean
++            stylesheet_graph_is_origin_clean(&import_key, sheets, aliases, visited, document_url)
++        })
+ }
+ 
+ /// Preserve the URL base of a fetched stylesheet after it is materialized as
+@@ -2205,6 +2220,9 @@ impl Page {
+             js.with_dom(|dom| match dom.query_selector("base[href]") {
+                 Ok(Some(nid)) => dom
+                     .get_node(nid)
++                    .filter(|n| dom.permits_file_source(n, "href")
++                        || n.get_attribute("href").and_then(|s| url::Url::parse(s).ok())
++                            .is_some_and(|u| matches!(u.scheme(), "http" | "https")))
+                     .and_then(|n| n.get_attribute("href").map(|s| s.to_string())),
+                 _ => None,
+             })
+@@ -2219,7 +2237,7 @@ impl Page {
+         }
+     }
+ 
+-    async fn fetch_stylesheets(&mut self) -> Vec<(AuthorStylesheetTarget, String, bool, String)> {
++    async fn fetch_stylesheets(&mut self) -> Vec<(AuthorStylesheetTarget, Vec<SheetPart>, bool, String)> {
+         let (all_links, inline_imports) = match &self.js {
+             Some(js) => js
+                 .with_dom(|dom| {
+@@ -2457,17 +2475,18 @@ impl Page {
+                     &mut std::collections::HashSet::new(),
+                     &document_url,
+                 );
++                let mut remaining = MAX_STYLESHEET_RESOURCES;
+                 materialize_stylesheet_graph(
+                     &key,
+                     &sheets,
+                     &aliases,
+                     &mut std::collections::HashSet::new(),
++                    &mut remaining,
+                 )
+-                .map(|css| {
+-                    let css = match media {
+-                        Some(media) => format!("@media {media} {{\n{css}\n}}\n"),
+-                        None => css,
+-                    };
++                .map(|mut css| {
++                    if let Some(media) = media {
++                        for part in &mut css { part.wrap(&media); }
++                    }
+                     (target, css, origin_clean, response_url)
+                 })
+             })
+@@ -4205,7 +4224,9 @@ impl Page {
+                             }
+                         };
+                         if let Some(owner) = owner {
+-                            dom.append_external_stylesheet(owner, css.clone(), *origin_clean);
++                            for part in css {
++                                dom.append_stylesheet_source(owner, part.css.clone(), *origin_clean, part.local);
++                            }
+                         }
+                     }
+                 });
+@@ -4593,11 +4614,9 @@ impl Page {
+             } else {
+                 obscura_net::file_policy::FileLoadKind::Image
+             };
+-            // A warmup image or font is named in an
+-            // attribute or inline style — the importer is the page
+-            // itself. (`url()` inside a fetched sheet never reaches
+-            // here with a `file:` address: a sheet that is not a local
+-            // file loses those before it is installed.)
++            // HTML candidate selection has already checked the source.
++            // push_css_url warms only HTTP(S). File CSS URLs are discovered
++            // by the renderer after cascade and substitution.
+             let importer = top_url.as_ref().map(|top| top.as_str()).unwrap_or("");
+             if subresource_allowed(top_url.as_ref(), importer, &url, kind)
+                 && !self.should_block_url(&url)
+@@ -12855,13 +12874,15 @@ mod tests {
+             (root_url.to_string(), root_url.to_string()),
+             (print_url.to_string(), print_url.to_string()),
+         ]);
++        let mut remaining = super::MAX_STYLESHEET_RESOURCES;
+         let materialized = materialize_stylesheet_graph(
+             root_url.as_str(),
+             &sheets,
+             &aliases,
+             &mut std::collections::HashSet::new(),
++            &mut remaining,
+         )
+-        .expect("materialized graph");
++        .expect("materialized graph").into_iter().map(|part| part.css).collect::<String>();
+ 
+         assert!(materialized.starts_with("@media print {\n"));
+         assert!(materialized.contains(
+diff --git a/crates/obscura-browser/tests/safeweb_file_policy.rs b/crates/obscura-browser/tests/safeweb_file_policy.rs
+new file mode 100644
+index 0000000000..2895fccac0
+--- /dev/null
++++ b/crates/obscura-browser/tests/safeweb_file_policy.rs
+@@ -0,0 +1,720 @@
++//! A web page never reads the person's files.
++//!
++//! Real pages from a server on 127.0.0.1 against the real `Page`
++//! loader. One sequential test holds `WEFTON_WORK_FOLDER` for the
++//! whole table so threaded siblings cannot race it. Observables are
++//! what page script can read (image sizes, frame text, fetch and
++//! import outcomes), what paint uses (screenshot bytes with the
++//! secret present vs removed, font network events) and what lands on
++//! disk (downloads: nothing).
++#![cfg(feature = "render")]
++use std::io::{Read as _, Write as _};
++use std::sync::{Arc, Mutex};
++
++type Routes = Arc<Mutex<std::collections::HashMap<String, (String, String, Option<String>)>>>;
++
++fn start_server(routes: Routes, hits: Arc<Mutex<Vec<String>>>) -> u16 {
++    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++    let port = listener.local_addr().unwrap().port();
++    std::thread::spawn(move || {
++        for stream in listener.incoming().take(512) {
++            let Ok(mut stream) = stream else { continue };
++            let routes = routes.clone();
++            let hits = hits.clone();
++            std::thread::spawn(move || {
++                let timeout = Some(std::time::Duration::from_secs(5));
++                stream.set_read_timeout(timeout).unwrap();
++                stream.set_write_timeout(timeout).unwrap();
++                let mut buf = Vec::new();
++                let mut chunk = [0u8; 4096];
++                loop {
++                    match stream.read(&mut chunk) {
++                        Ok(0) => break,
++                        Ok(n) => {
++                            buf.extend_from_slice(&chunk[..n]);
++                            if buf.len() >= 16384 || buf.windows(4).any(|w| w == b"\r\n\r\n") {
++                                break;
++                            }
++                        }
++                        Err(_) => break,
++                    }
++                }
++                let text = String::from_utf8_lossy(&buf).into_owned();
++                let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
++                hits.lock().unwrap().push(path.clone());
++                let clean = path.split('?').next().unwrap_or("/").to_string();
++                let (head, body) = {
++                    let map = routes.lock().unwrap();
++                    match map.get(&clean) {
++                        Some((code, _body, Some(loc))) => (
++                            format!("HTTP/1.1 {code}\r\nLocation: {loc}\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"),
++                            Vec::new(),
++                        ),
++                        Some((code, body, None)) => {
++                            let ctype = if clean.ends_with(".css") {
++                                "text/css"
++                            } else if clean.ends_with(".js") || clean.ends_with(".mjs") {
++                                "application/javascript"
++                            } else if clean.ends_with(".svg") {
++                                "image/svg+xml"
++                            } else {
++                                "text/html"
++                            };
++                            (
++                                format!("HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", body.len()),
++                                body.clone().into_bytes(),
++                            )
++                        }
++                        None => (
++                            "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\n".to_string(),
++                            b"not found".to_vec(),
++                        ),
++                    }
++                };
++                let _ = stream.write_all(head.as_bytes());
++                let _ = stream.write_all(&body);
++            });
++        }
++    });
++    port
++}
++
++fn route(routes: &Routes, path: &str, body: &str) {
++    routes
++        .lock()
++        .unwrap()
++        .insert(path.to_string(), ("200 OK".into(), body.to_string(), None));
++}
++
++fn redirect(routes: &Routes, path: &str, loc: &str) {
++    routes.lock().unwrap().insert(
++        path.to_string(),
++        ("302 Found".into(), String::new(), Some(loc.to_string())),
++    );
++}
++
++fn make_page(id: &str, allow_private: bool) -> obscura_browser::Page {
++    let mut ctx = obscura_browser::BrowserContext::with_storage_and_network(
++        id.to_string(),
++        None,
++        false,
++        None,
++        None,
++        allow_private,
++    );
++    ctx.set_allow_file_access(true);
++    obscura_browser::Page::new(id.to_string(), Arc::new(ctx))
++}
++
++fn body_text(page: &mut obscura_browser::Page) -> String {
++    page.evaluate("document.body ? document.body.innerText : ''")
++        .as_str()
++        .unwrap_or("")
++        .to_string()
++}
++
++async fn shot_of(page: &mut obscura_browser::Page) -> Vec<u8> {
++    let _ = page.evaluate("(()=>{const e=document.getElementById('x')||document.body;const s=getComputedStyle(e);return s.backgroundImage;})()");
++    page.settle(1500).await;
++    let _ = page.prepare_screenshot_resources(2000).await;
++    // CSS images and sprite misses are discovered during rasterization.
++    page.screenshot((200.0, 200.0)).expect("first paint");
++    page.prepare_screenshot_resources(2000).await;
++    page.screenshot((200.0, 200.0)).expect("paint page")
++}
++
++const SECRET_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"37\" height=\"17\"><rect width=\"37\" height=\"17\" fill=\"#ff0000\"/></svg>";
++
++#[tokio::test(flavor = "current_thread")]
++async fn safeweb_page_never_reads_person_files() {
++    // The nested debug futures exceed the default V8 stack budget.
++    obscura_js::set_v8_flags("--stack-size=2048");
++    let base = std::env::temp_dir().join(format!("safeweb-r2-{}", std::process::id()));
++    let mut directory = std::fs::DirBuilder::new();
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::DirBuilderExt;
++        directory.mode(0o700);
++    }
++    directory.create(&base).unwrap();
++    struct Cleanup(std::path::PathBuf);
++    impl Drop for Cleanup {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.0);
++        }
++    }
++    let _cleanup = Cleanup(base.clone());
++    let work = base.join("work");
++    std::fs::create_dir_all(&work).unwrap();
++    std::fs::write(work.join("secret.svg"), SECRET_SVG).unwrap();
++    std::fs::write(work.join("secret.txt"), "SAFEWEB-SECRET-TEXT").unwrap();
++    std::fs::write(
++        work.join("secret.js"),
++        "window.__fileMarker='SAFEWEB-FILE-JS';",
++    )
++    .unwrap();
++    std::fs::write(
++        work.join("frame.html"),
++        "<html><body>SAFEWEB-FRAME-TEXT</body></html>",
++    )
++    .unwrap();
++    std::fs::copy(
++        concat!(
++            env!("CARGO_MANIFEST_DIR"),
++            "/../obscura-render/assets/LiberationMono-Regular.ttf"
++        ),
++        work.join("secret.ttf"),
++    )
++    .unwrap();
++    std::env::set_var("WEFTON_WORK_FOLDER", work.to_string_lossy().into_owned());
++    let fwork = |n: &str| url::Url::from_file_path(work.join(n)).unwrap().to_string();
++
++    let routes: Routes = Arc::new(Mutex::new(Default::default()));
++    let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
++    let port = start_server(routes.clone(), hits.clone());
++    let http = format!("http://127.0.0.1:{port}");
++    route(&routes, "/ctl.svg", SECRET_SVG);
++
++    source_policy(&work, &routes, &http).await;
++
++    // ---- 1. http(s) style sheet naming file: by var() paints nothing.
++    let var_rule = |address: &str| {
++        format!(
++            r#":root{{--u:"{address}";}} #x{{width:60px;height:60px;background-image:url( var(--u) );background-size:60px 60px;}}"#
++        )
++    };
++    route(&routes, "/v.css", &var_rule(&fwork("secret.svg")));
++    route(&routes, "/v.html", "<html><head><link rel=stylesheet href=/v.css></head><body><div id=x>hi</div></body></html>");
++    route(&routes, "/c.css", &var_rule(&format!("{http}/ctl.svg")));
++    route(&routes, "/c.html", "<html><head><link rel=stylesheet href=/c.css></head><body><div id=x>hi</div></body></html>");
++    let var_with = {
++        let mut p = make_page("sw-var-with", true);
++        p.navigate(&format!("{http}/v.html")).await.unwrap();
++        shot_of(&mut p).await
++    };
++    std::fs::rename(work.join("secret.svg"), work.join("secret.svg.bak")).unwrap();
++    let var_without = {
++        let mut p = make_page("sw-var-without", true);
++        p.navigate(&format!("{http}/v.html")).await.unwrap();
++        shot_of(&mut p).await
++    };
++    std::fs::rename(work.join("secret.svg.bak"), work.join("secret.svg")).unwrap();
++    assert_eq!(
++        var_with, var_without,
++        "http sheet var() file picture must not paint"
++    );
++    // Control: the same picture over http does paint.
++    let ctl_with = {
++        let mut p = make_page("sw-ctl-with", true);
++        p.navigate(&format!("{http}/c.html")).await.unwrap();
++        shot_of(&mut p).await
++    };
++    assert_ne!(
++        ctl_with, var_with,
++        "http control picture paints (mechanism works)"
++    );
++
++    // ---- 2. http(s) script on a local file: page.
++    let evil = format!(
++        "window.__evil=1;\
++         var im=new Image(); window.__dynIm=im; im.src='{}';",
++        fwork("secret.svg")
++    );
++    route(&routes, "/evil.js", &evil);
++    route(
++        &routes,
++        "/evil-font.js",
++        &format!(
++            "var f=new FontFace('EvilFont',\"url({})\");document.fonts.add(f);f.load();",
++            fwork("secret.ttf")
++        ),
++    );
++    route(&routes, "/evil-svg.js", &format!("document.body.insertAdjacentHTML('beforeend','<svg width=\"60\" height=\"60\"><image href=\"{}\" width=\"60\" height=\"60\"/></svg>');", fwork("secret.svg")));
++    // Parser and script point at the same image. Only the original loads.
++    std::fs::write(work.join("evil-img.html"), format!("<html><head><script src=\"{http}/evil.js\"></script></head><body><img id=st src=\"{}\"></body></html>", fwork("secret.svg"))).unwrap();
++    {
++        let mut p = make_page("sw-evil-img", true);
++        p.navigate(&fwork("evil-img.html")).await.unwrap();
++        p.settle(2500).await;
++        let w = p.evaluate(
++            "(()=>{var im=document.querySelector('img'); return im ? im.naturalWidth : -1;})()",
++        );
++        assert_eq!(
++            w.as_f64(),
++            Some(37.0),
++            "the page keeps its original image, got {w}"
++        );
++        // The Image() the remote script itself inserted stays sizeless.
++        let dw = p.evaluate("window.__dynIm ? window.__dynIm.naturalWidth : -1");
++        assert_eq!(
++            dw.as_f64(),
++            Some(0.0),
++            "inserted file image must not load, got {dw}"
++        );
++    }
++    // Honest control: the same local page without remote code loads.
++    std::fs::write(
++        work.join("honest.html"),
++        format!(
++            "<html><body><img id=st src=\"{}\"></body></html>",
++            fwork("secret.svg")
++        ),
++    )
++    .unwrap();
++    {
++        let mut p = make_page("sw-honest-img", true);
++        p.navigate(&fwork("honest.html")).await.unwrap();
++        p.settle(2500).await;
++        let w = p.evaluate(
++            "(()=>{var im=document.querySelector('img'); return im ? im.naturalWidth : -1;})()",
++        );
++        assert_eq!(
++            w.as_f64(),
++            Some(37.0),
++            "untainted local image loads, got {w}"
++        );
++    }
++    // FontFace: no file font is fetched for the remote script.
++    {
++        std::fs::write(work.join("evil-font.html"), format!("<html><head><script src=\"{http}/evil-font.js\"></script></head><body><div style=\"font-family:EvilFont\">Ag</div></body></html>")).unwrap();
++        let mut p = make_page("sw-evil-font", true);
++        p.navigate(&fwork("evil-font.html")).await.unwrap();
++        p.settle(2000).await;
++        let _ = p.prepare_screenshot_resources(1500).await;
++        assert!(
++            !p.network_events
++                .iter()
++                .any(|e| e.url.contains("secret.ttf")),
++            "remote FontFace must not fetch the file font: {:?}",
++            p.network_events.iter().map(|e| &e.url).collect::<Vec<_>>()
++        );
++    }
++    // Inline SVG inserted by remote code paints no file picture;
++    // the same SVG in an untainted page's own text does.
++    std::fs::write(work.join("evil-svg.html"), format!("<html><head><script src=\"{http}/evil-svg.js\"></script></head><body><div>hi</div></body></html>")).unwrap();
++    std::fs::write(work.join("honest-svg.html"), format!("<html><body><svg width=\"60\" height=\"60\"><image href=\"{}\" width=\"60\" height=\"60\"/></svg></body></html>", fwork("secret.svg"))).unwrap();
++    for (page_file, expect_paint) in [("evil-svg.html", false), ("honest-svg.html", true)] {
++        let mut with_page = make_page(&format!("sw-{page_file}-with"), true);
++        with_page.navigate(&fwork(page_file)).await.unwrap();
++        let with = shot_of(&mut with_page).await;
++        std::fs::rename(work.join("secret.svg"), work.join("secret.svg.bak")).unwrap();
++        let mut without_page = make_page(&format!("sw-{page_file}-without"), true);
++        without_page.navigate(&fwork(page_file)).await.unwrap();
++        let without = shot_of(&mut without_page).await;
++        std::fs::rename(work.join("secret.svg.bak"), work.join("secret.svg")).unwrap();
++        assert_eq!(
++            with != without,
++            expect_paint,
++            "{page_file} paint expectation failed"
++        );
++    }
++    // insertRule, iframe, worker, fetch, import from remote code.
++    let evil2 = format!(
++        "function rep(s){{var p=document.createElement('p');p.textContent=s;document.body.appendChild(p);}}\
++         try{{var s=document.createElement('style');document.head.appendChild(s);s.sheet.insertRule('#x{{width:60px;height:60px;background-image:url({});}}',0);rep('rule:ok');}}catch(e){{rep('rule:threw');}}\
++         var fr=document.createElement('iframe'); fr.src='{}'; fr.onload=function(){{var t=''; try{{t=fr.contentDocument.body.innerText;}}catch(e){{}} rep('frame:'+t.slice(0,40));}}; document.body.appendChild(fr);\
++         try{{var w=new Worker('{}'); w.onerror=function(){{rep('worker:error');}}; w.onmessage=function(){{rep('worker:message');}};}}catch(e){{rep('worker:threw');}}\
++         fetch('{}').then(r=>r.text()).then(t=>rep('fetch:ok:'+t.slice(0,40))).catch(()=>rep('fetch:refused'));\
++         import('{}').then(()=>rep('import:ok')).catch(()=>rep('import:refused'));",
++        fwork("secret.svg"),
++        fwork("frame.html"),
++        fwork("secret.js"),
++        fwork("secret.txt"),
++        fwork("secret.js")
++    );
++    route(&routes, "/evil2.js", &evil2);
++    std::fs::write(work.join("evil2.html"), format!("<html><head><script src=\"{http}/evil2.js\"></script></head><body><div id=x>hi</div></body></html>")).unwrap();
++    {
++        let mut p = make_page("sw-evil2", true);
++        p.navigate(&fwork("evil2.html")).await.unwrap();
++        p.settle(3500).await;
++        shot_of(&mut p).await;
++        let text = body_text(&mut p);
++        assert!(text.contains("rule:ok"), "CSSOM insertion ran: {text}");
++        assert!(text.contains("fetch:refused"), "fetch file refused: {text}");
++        assert!(
++            text.contains("import:refused"),
++            "import file refused: {text}"
++        );
++        assert!(
++            !text.contains("SAFEWEB-FRAME-TEXT"),
++            "frame file refused: {text}"
++        );
++        assert!(
++            !text.contains("worker:message"),
++            "worker file refused: {text}"
++        );
++        assert!(
++            !p.network_events.iter().any(|e| e.url.contains("secret.")),
++            "no secret file fetched: {:?}",
++            p.network_events.iter().map(|e| &e.url).collect::<Vec<_>>()
++        );
++    }
++
++    // ---- 3. Redirects and wrapped schemes never reach a file.
++    redirect(&routes, "/redir-file", &fwork("secret.txt"));
++    {
++        let mut p = make_page("sw-redir-nav", true);
++        assert!(
++            p.navigate(&format!("{http}/redir-file")).await.is_err(),
++            "http->file redirect refused"
++        );
++        let mut p2 = make_page("sw-redir-fetch", true);
++        route(&routes, "/rf.html", "<html><body><script>fetch('/redir-file').then(r=>r.text()).then(t=>document.body.textContent='ok:'+t).catch(()=>document.body.textContent='refused');</script></body></html>");
++        p2.navigate(&format!("{http}/rf.html")).await.unwrap();
++        p2.settle(2000).await;
++        assert_eq!(body_text(&mut p2), "refused");
++        for (tag, url) in [
++            ("vs-http", format!("view-source:{http}/ctl.svg")),
++            ("vs-file", format!("view-source:{}", fwork("secret.txt"))),
++            ("blob", "blob:http://127.0.0.1/xxxx".to_string()),
++        ] {
++            let mut pp = make_page(&format!("sw-{tag}"), true);
++            assert!(pp.navigate(&url).await.is_err(), "{tag} navigation refused");
++        }
++    }
++
++    // ---- 4. Network rule: without private-network allowance the
++    // loopback server itself is unreachable; with it (the sandbox
++    // case) a second loopback service is reachable, which is why the
++    // production control is the sandbox network namespace, not this
++    // client (see report).
++    {
++        let mut p = make_page("sw-noprivate", false);
++        assert!(
++            p.navigate(&format!("{http}/ctl.svg")).await.is_err(),
++            "private network refused when not allowed"
++        );
++    }
++    let routes2: Routes = Arc::new(Mutex::new(Default::default()));
++    let hits2: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
++    let port2 = start_server(routes2.clone(), hits2.clone());
++    route(&routes2, "/hostsecret", "SAFEWEB-HOST-SERVICE");
++    route(&routes, "/ssrf.html", &format!("<html><body><script>fetch('http://127.0.0.1:{port2}/hostsecret').then(r=>r.text()).then(t=>document.body.textContent=t).catch(()=>document.body.textContent='refused');</script></body></html>"));
++    {
++        let mut p = make_page("sw-ssrf", true);
++        p.navigate(&format!("{http}/ssrf.html")).await.unwrap();
++        p.settle(2500).await;
++        assert_eq!(
++            body_text(&mut p),
++            "SAFEWEB-HOST-SERVICE",
++            "allowed-private client reaches loopback (namespace must be the control)"
++        );
++        assert!(hits2.lock().unwrap().iter().any(|h| h == "/hostsecret"));
++    }
++
++    // ---- 5. Downloads land nowhere; a traversal name cannot escape.
++    routes.lock().unwrap().insert(
++        "/attach".to_string(),
++        ("200 OK".into(), "SAFEWEB-DOWNLOAD-BODY".to_string(), None),
++    );
++    route(&routes, "/dl.html", "<html><body><a id=a href=\"/attach\" download=\"../../evil-safeweb.txt\">dl</a><script>document.getElementById('a').click();</script></body></html>");
++    {
++        fn walk(root: &std::path::Path) -> Vec<String> {
++            let mut out = Vec::new();
++            let mut stack = vec![root.to_path_buf()];
++            while let Some(d) = stack.pop() {
++                if let Ok(rd) = std::fs::read_dir(&d) {
++                    for e in rd.flatten() {
++                        let path = e.path();
++                        if path.is_dir() {
++                            stack.push(path);
++                        } else {
++                            out.push(path.to_string_lossy().into_owned());
++                        }
++                    }
++                }
++            }
++            out.sort();
++            out
++        }
++        let before = walk(&base);
++        let mut p = make_page("sw-dl-nav", true);
++        let _ = p.navigate(&format!("{http}/attach")).await;
++        p.settle(800).await;
++        let mut p2 = make_page("sw-dl-click", true);
++        p2.navigate(&format!("{http}/dl.html")).await.unwrap();
++        p2.settle(1500).await;
++        let after = walk(&base);
++        let new_files: Vec<_> = after.iter().filter(|f| !before.contains(f)).collect();
++        assert!(
++            new_files.is_empty(),
++            "downloads must not write files: {new_files:?}"
++        );
++        assert!(!base.join("evil-safeweb.txt").exists());
++    }
++
++    std::env::remove_var("WEFTON_WORK_FOLDER");
++}
++
++// Keep the same process-wide work folder and server as the original table.
++// Collect the failures so a single baseline run exercises every entry.
++async fn source_policy(work: &std::path::Path, routes: &Routes, http: &str) {
++    let file = |n: &str| url::Url::from_file_path(work.join(n)).unwrap().to_string();
++    let mut failures = Vec::new();
++    let pic = file("secret.svg");
++    let font = file("secret.ttf");
++    let local = file("test.html");
++    let save = |html: &str| std::fs::write(work.join("test.html"), html).unwrap();
++    route(routes, "/library.js", "window.libraryLoaded = true");
++    route(
++        routes,
++        "/dev.html",
++        "<body style='margin:0;background:url(/ctl.svg) no-repeat'><img src=/ctl.svg>",
++    );
++    let one = "<body style='margin:0'><svg width='37' height='17'><rect width='37' height='17' fill='red'/></svg>";
++    std::fs::write(work.join("one.html"), one).unwrap();
++    std::fs::write(work.join("sprite.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg"><g id="s"><rect width="20" height="20" fill="#ff00ff"/></g></svg>"##).unwrap();
++    std::fs::write(work.join("own.css"), ":root{--picture:\"secret.svg\"}#x{background-image:url( var(--picture) );width:37px;height:17px}").unwrap();
++    let sprite = file("sprite.svg");
++    let own = format!(
++        r#"<link rel=stylesheet href=own.css>
++        <style>@font-face{{font-family:Local;src:url('{font}')}}body{{margin:0;font-family:Local}}</style>
++        <body><div id=x></div><img id=logo src=secret.svg>
++        <svg style="display:block" width="40" height="20"><use href="{sprite}#s" width="20" height="20"/></svg>
++        <svg width="37" height="17"><image href="{pic}" width="37" height="17"/></svg>Web font"#
++    );
++    save(&format!("{own}<script src='{http}/library.js'></script>"));
++    for (name, address) in [
++        ("single", file("one.html")),
++        ("localhost", format!("{http}/dev.html")),
++        ("library", local.clone()),
++    ] {
++        let mut times = Vec::new();
++        let mut reference = None;
++        for i in 0..7 {
++            let mut p = make_page(name, true);
++            let start = std::time::Instant::now();
++
++            p.navigate(&address).await.unwrap();
++            if i != 0 {
++                times.push(start.elapsed().as_micros());
++            }
++            if i == 0 || i == 6 {
++                let pixels = shot_of(&mut p).await;
++                if name == "single" {
++                    let colors = image::load_from_memory(&pixels).unwrap().to_rgba8();
++                    assert!(colors.pixels().any(|p| p.0 == [255, 0, 0, 255]));
++                } else if name == "localhost" {
++                    assert_eq!(
++                        p.evaluate("document.querySelector('img').naturalWidth")
++                            .as_f64(),
++                        Some(37.)
++                    );
++                }
++                if let Some(first) = &reference {
++                    assert!(first == &pixels, "{name} repeat paint");
++                }
++                reference = Some(pixels);
++            }
++            if name == "library" && i == 0 {
++                assert_eq!(p.evaluate("window.libraryLoaded"), true);
++                let mut control = make_page("local-only", true);
++                std::fs::write(work.join("own.html"), &own).unwrap();
++                control.navigate(&file("own.html")).await.unwrap();
++                let control_shot = shot_of(&mut control).await;
++                let colors = image::load_from_memory(&control_shot).unwrap().to_rgba8();
++                if !colors.pixels().any(|p| p.0 == [255, 0, 255, 255]) {
++                    failures.push("sprite control");
++                }
++                assert_eq!(
++                    colors.get_pixel(5, 5).0,
++                    [255, 0, 0, 255],
++                    "background control"
++                );
++                if reference.as_ref() != Some(&control_shot)
++                    || p.evaluate("document.getElementById('logo').naturalWidth")
++                        .as_f64()
++                        != Some(37.0)
++                    || !p.network_events.iter().any(|e| e.url == font)
++                {
++                    failures.push("local assets with library");
++                }
++            }
++        }
++        times.sort_unstable();
++        eprintln!(
++            "SAFEWEB navigate {name} median_us={} samples={times:?}",
++            (times[2] + times[3]) / 2
++        );
++    }
++
++    // Each fixture must really run the response in the owning
++    // window, including the shared parent of a frame.
++    let probe =
++        format!("var p=window.parent; p.sample=new p.Image(); p.sample.src='{pic}'; p.ran=true;");
++    route(routes, "/check.js", &probe);
++    route(routes, "/mod.mjs", &probe);
++    let url = format!("{http}/check.js");
++    let cases = [
++        ("classic", format!("<script src='{url}'></script>")),
++        ("module", format!("<script type=module src='{http}/mod.mjs'></script>")),
++        ("import", format!("<script>import('{http}/mod.mjs')</script>")),
++        ("inserted", format!("<script>var s=document.createElement('script');s.src='{url}';document.body.appendChild(s)</script>")),
++        ("written", format!(r#"<script>document.write('<script src="{url}"><\/script>')</script>"#)),
++        ("worker", format!("<script>new Worker('{url}')</script>")),
++        ("fetched blob worker", format!("<script>fetch('{url}').then(r=>r.text()).then(t=>new Worker(URL.createObjectURL(new Blob([t]))))</script>")),
++        ("fetched data script", format!("<script>fetch('{url}').then(r=>r.text()).then(t=>{{let s=document.createElement('script');s.src='data:text/javascript,'+encodeURIComponent(t);document.body.appendChild(s)}})</script>")),
++        ("srcdoc", format!(r#"<iframe srcdoc="<script src='{url}'></script>"></iframe>"#)),
++        ("blank", format!("<iframe id=f></iframe><script>var d=document.getElementById('f').contentDocument;var s=d.createElement('script');s.src='{url}';d.body.appendChild(s)</script>")),
++    ];
++    for (name, html) in cases {
++        save(&format!("<body>{html}"));
++        let mut p = make_page(name, true);
++        p.navigate(&local).await.unwrap();
++        p.settle(2000).await;
++        shot_of(&mut p).await;
++        let width = p.evaluate("window.ran ? window.sample.naturalWidth : -1");
++        eprintln!("SAFEWEB {name} {width}");
++        if width.as_f64() != Some(0.) || p.network_events.iter().any(|e| e.url == pic) {
++            failures.push(name);
++        }
++    }
++
++    // Warm the exact same URL, profile and bytes as the later requests.
++    save(&format!(
++        r#"<body><img id=own src="{pic}"><img id=changed src="{pic}">
++        <script src="{http}/library.js"></script><script>
++        window.errors=0;var twin=new Image();twin.onerror=()=>window.errors++;twin.src='{pic}';document.body.appendChild(twin);
++        document.getElementById('changed').setAttribute('src','{pic}');</script>"#
++    ));
++    let mut p = make_page("warm", true);
++    p.navigate(&local).await.unwrap();
++    shot_of(&mut p).await;
++    let sizes = p.evaluate("[document.getElementById('own'),twin,document.getElementById('changed')].map(i=>[i.naturalWidth,i.naturalHeight,i.getBoundingClientRect().width,i.getBoundingClientRect().height])");
++    eprintln!("SAFEWEB warm {sizes}");
++    assert_eq!(
++        p.evaluate("window.errors").as_f64(),
++        Some(1.0),
++        "one error for a refused source"
++    );
++    if sizes != serde_json::json!([[37, 17, 37, 17], [0, 0, 0, 0], [0, 0, 0, 0]]) {
++        failures.push("warm");
++    }
++
++    p.suspend_js();
++    p.resume_js();
++    shot_of(&mut p).await;
++    assert_eq!(
++        p.evaluate("document.getElementById('changed').naturalWidth")
++            .as_f64(),
++        Some(0.0)
++    );
++    drop(p);
++
++    // The HTTP control uses the exact same spaced var() syntax.
++    for prop in ["background-image", "mask-image"] {
++        let mut shots = Vec::new();
++        for (case, value) in [
++            ("empty", "about:blank"),
++            ("file", pic.as_str()),
++            ("control", &format!("{http}/ctl.svg")),
++        ] {
++            route(
++                routes,
++                "/inner.css",
++                &format!(
++                    ":root{{--p:\"{value}\";--alias:var(--p)}} #x{{{prop}:url( var(--alias) );}}"
++                ),
++            );
++            route(routes, "/outer.css", "@import url(/inner.css);");
++            save(&format!("<link rel=stylesheet href='{http}/outer.css'><body style='margin:0'><div id=x style='width:60px;height:60px;background-color:blue'></div>"));
++            let mut p = make_page(case, true);
++            p.navigate(&local).await.unwrap();
++            shots.push(shot_of(&mut p).await);
++            if p.network_events.iter().any(|e| e.url == pic) {
++                failures.push(prop);
++            }
++        }
++        if shots[0] == shots[2] {
++            failures.push("HTTP control");
++        }
++        if shots[0] != shots[1] {
++            failures.push(prop);
++        }
++    }
++    mixed_sources(work, routes, http).await;
++    assert!(
++        failures.is_empty(),
++        "wrong file paint decisions: {failures:?}"
++    );
++}
++
++async fn mixed_sources(work: &std::path::Path, routes: &Routes, http: &str) {
++    let file = |n: &str| url::Url::from_file_path(work.join(n)).unwrap().to_string();
++    let url = file("mixed.html");
++    std::fs::write(work.join("private.svg"), SECRET_SVG).unwrap();
++    std::fs::write(work.parent().unwrap().join("outside.svg"), SECRET_SVG).unwrap();
++    let private = file("private.svg");
++    route(
++        routes,
++        "/props.css",
++        &format!(
++            r#":root{{--remote:"{private}";}}
++        #foreign{{background-image:url( var(--local) )}}"#
++        ),
++    );
++    std::fs::write(
++        work.join("mixed.css"),
++        format!(
++            r#"@import "{http}/props.css";
++        @font-face{{font-family:Mono;src:url(secret.ttf)}}
++        :root{{--local:"{private}";--inherited:var(--remote)}}
++        #a{{background-image:url(secret.svg)}}
++        #b{{background-image:url( var(--inherited) )}}"#
++        ),
++    )
++    .unwrap();
++    std::fs::write(work.join("mixed.html"), format!(r#"<link rel=stylesheet href=mixed.css>
++      <style id=sheet>body{{margin:0;font-family:Mono}}div{{width:37px;height:17px}}
++      #original{{background-image:url(secret.svg)}}</style>
++      <body><div id=a></div><div id=original></div><div id=b></div><div id=foreign></div>
++      <div id=added></div><img id=outside src='../outside.svg'>
++      <script src='{http}/library.js'></script><script>
++      document.getElementById('sheet').sheet.insertRule('#added{{background-image:url(private.svg)}}',0);
++      window.edited=true;</script>"#)).unwrap();
++    let mut p = make_page("mixed", true);
++    p.navigate(&url).await.unwrap();
++    let pixels = image::load_from_memory(&shot_of(&mut p).await)
++        .unwrap()
++        .to_rgba8();
++    assert_eq!(p.evaluate("window.edited"), true);
++    assert_eq!(
++        p.evaluate(
++            "getComputedStyle(document.documentElement).getPropertyValue('--remote').trim()"
++        ),
++        format!("\"{private}\"")
++    );
++    assert_eq!(
++        p.evaluate("document.getElementById('outside').naturalWidth")
++            .as_f64(),
++        Some(0.)
++    );
++    for y in [5, 22] {
++        assert_eq!(
++            pixels.get_pixel(5, y).0,
++            [255, 0, 0, 255],
++            "original at {y}"
++        );
++    }
++    for y in [39, 56, 73] {
++        assert_eq!(pixels.get_pixel(5, y).0, [255; 4], "refused at {y}");
++    }
++    assert!(p
++        .network_events
++        .iter()
++        .any(|e| e.url.ends_with("/secret.ttf")));
++    assert!(!p
++        .network_events
++        .iter()
++        .any(|e| e.url == private || e.url.ends_with("/outside.svg")));
++    // A fresh local document can still use its own script to set an image.
++    std::fs::write(
++        work.join("mixed.html"),
++        "<body><script>window.pic=new Image();pic.src='secret.svg'</script>",
++    )
++    .unwrap();
++    p.navigate(&url).await.unwrap();
++    p.settle(1500).await;
++    assert_eq!(p.evaluate("window.pic.naturalWidth").as_f64(), Some(37.0));
++}
+diff --git a/crates/obscura-dom/src/tree.rs b/crates/obscura-dom/src/tree.rs
+index a6b15b1c18..e0566f2cc8 100644
+--- a/crates/obscura-dom/src/tree.rs
++++ b/crates/obscura-dom/src/tree.rs
+@@ -122,6 +122,9 @@ pub enum NodeData {
+ 
+ #[derive(Clone, Debug)]
+ pub struct Node {
++    // Only the original document parser can grant these bits. New arena
++    // allocations (including clones and reparsed fragments) start empty.
++    authored: u8,
+     pub id: NodeId,
+     /// Shadow-including document connectivity, maintained incrementally on
+     /// insertion/removal so hot DOM mutation paths do not walk every ancestor.
+@@ -135,6 +138,27 @@ pub struct Node {
+ }
+ 
+ impl Node {
++    fn source_bit(name: &str) -> u8 {
++        match name {
++            "src" => 1,
++            "srcset" => 2,
++            "poster" => 4,
++            "href" => 8,
++            "xlink:href" => 16,
++            "style" => 32,
++            "#text" => 64,
++            _ => 0,
++        }
++    }
++
++    pub fn authored(&self, name: &str) -> bool {
++        self.authored & Self::source_bit(name) != 0
++    }
++
++    fn mark_script_attribute(&mut self, name: &str) {
++        self.authored &= !Self::source_bit(name);
++    }
++
+     pub fn is_document(&self) -> bool {
+         matches!(self.data, NodeData::Document)
+     }
+@@ -179,6 +203,7 @@ impl Node {
+     }
+ 
+     pub fn set_attribute(&mut self, name: &str, value: String) {
++        self.mark_script_attribute(name);
+         if let NodeData::Element { attrs, .. } = &mut self.data {
+             // Match by qualified name, consistent with get_attribute and the
+             // remove_attribute op. A parsed namespaced attribute is stored with
+@@ -210,6 +235,7 @@ impl Node {
+     // remain separate while qualified-name APIs and serialization reconstruct
+     // `prefix:local` when needed.
+     pub fn set_attribute_ns(&mut self, ns: &str, qualified: &str, value: String) {
++        self.mark_script_attribute(qualified);
+         if let NodeData::Element { attrs, .. } = &mut self.data {
+             let (prefix, local) = match qualified.split_once(':') {
+                 Some((prefix, local)) => (Some(Prefix::from(prefix)), local),
+@@ -219,6 +245,9 @@ impl Node {
+                 .iter_mut()
+                 .find(|a| a.name.ns.as_ref() == ns && a.name.local.as_ref() == local)
+             {
++                if local == "href" {
++                    self.authored &= !(Self::source_bit("href") | Self::source_bit("xlink:href"));
++                }
+                 attr.name.prefix = prefix;
+                 attr.value = value;
+             } else {
+@@ -270,6 +299,8 @@ impl FormOwnershipKey {
+ pub struct DomTree {
+     inner: RefCell<DomTreeInner>,
+     mutation_generation: Cell<u64>,
++    received_web_bytes: Cell<bool>,
++    restrict_script_files: Cell<bool>,
+     form_id_cache: RefCell<HashMap<NodeId, HashMap<String, NodeId>>>,
+     form_controls_cache: RefCell<HashMap<NodeId, Vec<NodeId>>>,
+     form_cache_generation: Arc<AtomicU64>,
+@@ -287,9 +318,14 @@ pub struct DomTree {
+ #[derive(Clone, Debug, Default)]
+ pub struct ExternalStylesheet {
+     pub sources: Vec<Arc<str>>,
++    /// The file importer is independent of CSSOM's origin-clean flag.
++    pub file_sources: Vec<bool>,
+     pub origin_clean: bool,
+     /// CSSOM edits are rule-owned, never mutations of the owner's DOM text.
+     pub cssom_rules: Option<Vec<Arc<str>>>,
++    /// Set only on a native split of original style text. All
++    /// replacements and insertions have script provenance.
++    pub cssom_authored: Vec<bool>,
+ }
+ 
+ /// Live control state is separate from content attributes and serialization.
+@@ -324,6 +360,7 @@ pub(crate) struct DomTreeInner {
+     parser_form_owners: HashMap<NodeId, NodeId>,
+     external_stylesheets: HashMap<NodeId, ExternalStylesheet>,
+     external_stylesheet_generation: u64,
++    local_document: bool,
+     hovered: Option<NodeId>,
+     focused: Option<NodeId>,
+     /// Shadow roots are arena nodes with their own child list. They are kept
+@@ -342,6 +379,7 @@ pub(crate) struct DomTreeInner {
+ impl DomTree {
+     pub fn new() -> Self {
+         let doc_node = Node {
++            authored: 0,
+             id: NodeId(0),
+             connected: true,
+             parent: None,
+@@ -354,6 +392,8 @@ impl DomTree {
+         DomTree {
+             parser_depth_cache: Cell::new(None),
+             mutation_generation: Cell::new(0),
++            received_web_bytes: Cell::new(false),
++            restrict_script_files: Cell::new(false),
+             form_id_cache: RefCell::new(HashMap::new()),
+             form_controls_cache: RefCell::new(HashMap::new()),
+             form_cache_generation: Arc::new(AtomicU64::new(0)),
+@@ -369,6 +409,7 @@ impl DomTree {
+                 parser_form_owners: HashMap::new(),
+                 external_stylesheets: HashMap::new(),
+                 external_stylesheet_generation: 0,
++                local_document: false,
+                 hovered: None,
+                 focused: None,
+                 shadow_roots: HashMap::new(),
+@@ -379,6 +420,59 @@ impl DomTree {
+         }
+     }
+ 
++    /// Called exactly once on the host-parsed local document, before
++    /// scripts run. This stores no URLs, DOM snapshots or node id lists.
++    pub fn mark_document_sources(&self) {
++        let mut inner = self.inner.borrow_mut();
++        // A suspended page passes its existing tree to a fresh runtime.
++        // Only a new document gets a fresh set of parser sources.
++        if inner.local_document { return; }
++        inner.local_document = true;
++        for node in inner.nodes.iter_mut().flatten() {
++            if let Some(attrs) = node.attrs() {
++                let mut bits = 0;
++                for attr in attrs {
++                    bits |= if attr.name.prefix.is_none() {
++                        Node::source_bit(attr.name.local.as_ref())
++                    } else {
++                        Node::source_bit(&attr.qualified_name())
++                    };
++                }
++                if node.as_element().is_some_and(|e| e.local.as_ref() == "style") {
++                    bits |= Node::source_bit("#text");
++                }
++                node.authored = bits;
++            }
++        }
++    }
++
++    // A local page can build its own blob worker. Once a fetch has
++    // delivered web bytes, generated code may also contain those bytes.
++    pub fn note_web_response(&self) {
++        self.received_web_bytes.set(true);
++    }
++
++    pub fn received_web_bytes(&self) -> bool {
++        self.received_web_bytes.get()
++    }
++
++    pub fn restrict_script_file_sources(&self) {
++        self.restrict_script_files.set(true);
++        self.mutation_generation.set(self.mutation_generation.get().wrapping_add(1));
++    }
++
++    pub fn is_local_document(&self) -> bool {
++        self.inner.borrow().local_document
++    }
++
++    pub fn script_files_restricted(&self) -> bool {
++        self.restrict_script_files.get()
++    }
++
++    pub fn permits_file_source(&self, node: &Node, name: &str) -> bool {
++        !self.script_files_restricted() || node.authored(name)
++    }
++
+     pub fn document(&self) -> NodeId {
+         self.inner.borrow().document
+     }
+@@ -413,8 +507,10 @@ impl DomTree {
+             owner,
+             ExternalStylesheet {
+                 sources: vec![Arc::from(source)],
++                file_sources: vec![false],
+                 origin_clean,
+                 cssom_rules: None,
++                cssom_authored: Vec::new(),
+             },
+         );
+         inner.external_stylesheet_generation = inner.external_stylesheet_generation.wrapping_add(1);
+@@ -426,6 +522,12 @@ impl DomTree {
+         owner: NodeId,
+         source: String,
+         origin_clean: bool,
++    ) -> bool {
++        self.append_stylesheet_source(owner, source, origin_clean, false)
++    }
++
++    pub fn append_stylesheet_source(
++        &self, owner: NodeId, source: String, origin_clean: bool, file_source: bool,
+     ) -> bool {
+         let mut inner = self.borrow_inner_mut();
+         if inner
+@@ -441,10 +543,13 @@ impl DomTree {
+             .entry(owner)
+             .or_insert_with(|| ExternalStylesheet {
+                 sources: Vec::new(),
++                file_sources: Vec::new(),
+                 origin_clean: true,
+                 cssom_rules: None,
++                cssom_authored: Vec::new(),
+             });
+         sheet.sources.push(Arc::from(source));
++        sheet.file_sources.push(file_source);
+         sheet.origin_clean &= origin_clean;
+         inner.external_stylesheet_generation = inner.external_stylesheet_generation.wrapping_add(1);
+         true
+@@ -468,6 +573,50 @@ impl DomTree {
+             .is_some_and(|sheet| sheet.cssom_rules.is_some())
+     }
+ 
++    /// Initialize an incremental edit from the original DOM, never from
++    /// serialized CSS supplied by JS. If CSSOM disagrees on the rule count,
++    /// the caller falls back to a script-owned replacement.
++    pub fn start_authored_cssom(&self, owner: NodeId, count: usize) -> bool {
++        if !self.is_local_document() || self.has_cssom_stylesheet(owner)
++            || !self.with_node(owner, |n| n.authored("#text")).unwrap_or(false) {
++            return false;
++        }
++        let css = self.text_content(owner);
++        let mut input = cssparser::ParserInput::new(&css);
++        let mut parser = cssparser::Parser::new(&mut input);
++        let mut rules = Vec::new();
++        while !parser.is_exhausted() {
++            let start = parser.position();
++            loop {
++                match parser.next() {
++                    Ok(cssparser::Token::Semicolon) => break,
++                    Ok(cssparser::Token::CurlyBracketBlock) => {
++                        // Skip the complete block, including nested rules.
++                        let skipped: Result<(), cssparser::ParseError<'_, ()>> =
++                            parser.parse_nested_block(|body| {
++                                while body.next().is_ok() {}
++                                Ok(())
++                            });
++                        if skipped.is_err() { return false; }
++                        break;
++                    }
++                    Ok(_) => {}
++                    Err(_) => return false,
++                }
++            }
++            rules.push(Arc::from(parser.slice_from(start).trim()));
++            if rules.len() > count { return false; }
++        }
++        if rules.len() != count { return false; }
++        let mut inner = self.borrow_inner_mut();
++        let sheet = inner.external_stylesheets.entry(owner).or_insert_with(|| ExternalStylesheet {
++            origin_clean: true, ..ExternalStylesheet::default()
++        });
++        sheet.cssom_authored = vec![true; count];
++        sheet.cssom_rules = Some(rules);
++        true
++    }
++
+     pub fn update_cssom_stylesheet(
+         &self, owner: NodeId, index: usize, delete_count: usize,
+         rules: Vec<String>, reset: bool,
+@@ -482,10 +631,15 @@ impl DomTree {
+         // Only inline owners reach this path. A cross-origin @import is kept
+         // in sources, but does not make the owner's own CSS rules opaque.
+         if reset {
++            sheet.cssom_authored.clear();
+             sheet.cssom_rules = Some(rules.into_iter().map(Arc::from).collect());
+         } else {
+             let Some(existing) = sheet.cssom_rules.as_mut() else { return false };
+             if index > existing.len() || delete_count > existing.len() - index { return false; }
++            if !sheet.cssom_authored.is_empty() {
++                sheet.cssom_authored.splice(index..index + delete_count,
++                    std::iter::repeat_n(false, rules.len()));
++            }
+             existing.splice(index..index + delete_count, rules.into_iter().map(Arc::from));
+         }
+         true
+@@ -497,7 +651,10 @@ impl DomTree {
+ 
+     fn clear_cssom_stylesheet_inner(inner: &mut DomTreeInner, owner: NodeId) -> bool {
+         let removed = inner.external_stylesheets.get_mut(&owner)
+-            .is_some_and(|sheet| sheet.cssom_rules.take().is_some());
++            .is_some_and(|sheet| {
++                sheet.cssom_authored.clear();
++                sheet.cssom_rules.take().is_some()
++            });
+         if removed {
+             inner.external_stylesheet_generation = inner.external_stylesheet_generation.wrapping_add(1);
+             if inner.external_stylesheets.get(&owner).is_some_and(|sheet| sheet.sources.is_empty()) {
+@@ -508,10 +665,13 @@ impl DomTree {
+     }
+ 
+     fn invalidate_cssom_source(inner: &mut DomTreeInner, node: NodeId) {
+-        if inner.external_stylesheets.is_empty() { return; }
++        if inner.external_stylesheets.is_empty() && !inner.local_document { return; }
+         let mut current = Some(node);
+         for _ in 0..inner.nodes.len() {
+             let Some(id) = current else { break };
++            if let Some(node) = inner.nodes.get_mut(id.index()).and_then(Option::as_mut) {
++                node.mark_script_attribute("#text");
++            }
+             Self::clear_cssom_stylesheet_inner(inner, id);
+             current = inner.nodes.get(id.index()).and_then(Option::as_ref).and_then(|node| node.parent);
+         }
+@@ -991,6 +1151,7 @@ impl DomTree {
+         }
+ 
+         inner.nodes[id.index()] = Some(Node {
++            authored: 0,
+             id,
+             connected: false,
+             parent: None,
+diff --git a/crates/obscura-js/js/bootstrap.js b/crates/obscura-js/js/bootstrap.js
+index 5e587af94a..bf20f591e7 100644
+--- a/crates/obscura-js/js/bootstrap.js
++++ b/crates/obscura-js/js/bootstrap.js
+@@ -7767,12 +7767,12 @@ class HTMLImageElement extends Element {
+ 
+   get width() {
+     const value = Number.parseInt(this.getAttribute("width") || "", 10);
+-    return Number.isFinite(value) && value >= 0 ? value : this._imageNaturalWidth;
++    return Number.isFinite(value) && value >= 0 ? value : this.naturalWidth;
+   }
+   set width(value) { this.setAttribute("width", Math.max(0, Number(value) || 0)); }
+   get height() {
+     const value = Number.parseInt(this.getAttribute("height") || "", 10);
+-    return Number.isFinite(value) && value >= 0 ? value : this._imageNaturalHeight;
++    return Number.isFinite(value) && value >= 0 ? value : this.naturalHeight;
+   }
+   set height(value) { this.setAttribute("height", Math.max(0, Number(value) || 0)); }
+ 
+@@ -10743,7 +10743,7 @@ class CSSStyleRule extends CSSRule {
+   set cssText(_value) {}
+   _changed() {
+     const sheet = this.parentStyleSheet;
+-    if (sheet) sheet._ruleChanged();
++    if (sheet) _groupingRuleChanged(this);
+   }
+ }
+ 
+@@ -11079,6 +11079,11 @@ class CSSStyleSheet extends StyleSheet {
+     } else if (this._ownerNode) {
+       // Initialize once, then transfer just the inserted/deleted rules. DOM
+       // source remains unchanged, including its text nodes and observers.
++      if (!state.cssom && change && state.sourceText) {
++        state.cssom = __obscuraCore.ops.op_cssom_stylesheet_start(
++          this._ownerNode._nid, this._rules.length + change.deleteCount - change.rules.length, _realmFrameId,
++        );
++      }
+       const reset = !state.cssom || !change;
+       state.cssom = __obscuraCore.ops.op_cssom_stylesheet_update(
+         this._ownerNode._nid, reset ? 0 : change.index,
+@@ -18815,6 +18820,7 @@ globalThis.Worker = class Worker {
+   }
+   _autoRun() {
+     if (this._terminated || this._scope || this._code === undefined) return;
++    __obscuraCore.ops.op_worker_script_source(this._url);
+     const scope = this._makeScope();
+     try {
+       // Direct eval preserves script directives and resolves bare handler names
+diff --git a/crates/obscura-js/src/frame.rs b/crates/obscura-js/src/frame.rs
+index 45c6b3e298..b15b6db80d 100644
+--- a/crates/obscura-js/src/frame.rs
++++ b/crates/obscura-js/src/frame.rs
+@@ -366,6 +366,9 @@ impl FrameRealm {
+                 let mut state = state.borrow_mut();
+                 (state.current_script.replace(script.node), state.document_generation)
+             };
++            if !script.src.is_empty() && !state.borrow().sandbox_opaque_origin {
++                parent.note_script_source(&name);
++            }
+             let result = self.execute_script(parent, &source);
+             {
+                 let mut state = state.borrow_mut();
+diff --git a/crates/obscura-js/src/module_loader.rs b/crates/obscura-js/src/module_loader.rs
+index 5021186615..05adee5469 100644
+--- a/crates/obscura-js/src/module_loader.rs
++++ b/crates/obscura-js/src/module_loader.rs
+@@ -400,7 +400,7 @@ impl ModuleLoader for ObscuraModuleLoader {
+                 None => {
+                     let page_network = self.page_network();
+                     let fetch = fetch_module(
+-                        url.clone(), proxy_configured, document_url, referrer, page_state, page_network,
++                        url.clone(), proxy_configured, document_url, referrer, page_state.clone(), page_network,
+                     )
+                     .map(|result| result.map_err(|error| error.to_string()))
+                     .boxed_local()
+@@ -419,6 +419,11 @@ impl ModuleLoader for ObscuraModuleLoader {
+             // graphs without losing descendant fetches of a lazy graph.
+             let _activity_guard = activity_guard;
+             let fetched = fetch.await.map_err(io_err)?;
++            // Include dependencies and dynamic imports, after a successful
++            // fetch and before V8 gets the module.
++            if let Some(page) = page_state.and_then(|weak| weak.upgrade()) {
++                page.borrow_mut().note_script_source(fetched.found.as_str());
++            }
+             if fetched.found.as_str() != requested_specifier.as_str() {
+                 loaded_specifiers.borrow_mut().push(fetched.found.to_string());
+             }
+diff --git a/crates/obscura-js/src/ops.rs b/crates/obscura-js/src/ops.rs
+index fbbc5dc486..2d6627d7b5 100644
+--- a/crates/obscura-js/src/ops.rs
++++ b/crates/obscura-js/src/ops.rs
+@@ -810,6 +810,32 @@ impl Drop for PendingFrameMessage {
+ }
+ 
+ impl ObscuraState {
++    /// All execution paths, including shared-realm frames and workers,
++    /// call this on the owning page before entering external code. The
++    /// DOM remembers *which* sources were written by script. Retire the
++    /// old layout, but keep bytes that authored references can still use.
++    pub(crate) fn note_script_source(&mut self, source: &str) {
++        let Some(dom) = &self.dom else { return };
++        if dom.script_files_restricted() || !self.url.starts_with("file:")
++            || !url::Url::parse(source).is_ok_and(|u| match u.scheme() {
++                "http" | "https" => true,
++                "data" | "blob" => dom.received_web_bytes(),
++                _ => false,
++            }) {
++            return;
++        }
++        dom.restrict_script_file_sources();
++        #[cfg(feature = "render")]
++        {
++            self.prepared_render = None;
++            self.style_query_cache = None;
++            self.stylesheet_cache = Default::default();
++            self.pending_style_mutations.clear();
++            self.resolved_scroll = None;
++            self.render_resources.forget_content_image_intrinsics();
++        }
++    }
++
+     /// The document URL the file policy checks loads against: the maker of
+     /// a `data:` document, the document itself otherwise (wefton patch 06).
+     pub(crate) fn effective_document_url(&self) -> &str {
+@@ -1149,6 +1175,14 @@ fn record_js_network_completion(
+     let state_borrow = state.borrow();
+     let gs = state_borrow.borrow::<SharedState>().clone();
+     let mut gs = gs.borrow_mut();
++    if gs.url.starts_with("file:") && event.body_size > 0
++        && matches!(event.resource_type.as_str(), "Fetch" | "XHR")
++        && url::Url::parse(&event.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
++    {
++        if let Some(dom) = &gs.dom {
++            dom.note_web_response();
++        }
++    }
+     record_network_completion(&mut gs, event, body);
+ }
+ 
+@@ -1891,7 +1925,8 @@ fn render_mutation_impact(
+                 return RenderMutationImpact::default();
+             };
+             let actual_change = dom
+-                .with_node(target, |node| node.get_attribute(name) != Some(value))
++                .with_node(target, |node| node.get_attribute(name) != Some(value)
++                    || (dom.script_files_restricted() && node.authored(name)))
+                 .unwrap_or(true);
+             RenderMutationImpact {
+                 connected: node_is_connected(dom, target),
+@@ -1911,7 +1946,8 @@ fn render_mutation_impact(
+                 .map(|(_, local)| local)
+                 .unwrap_or(qualified);
+             let actual_change = dom
+-                .with_node(target, |node| node.get_attribute_ns(namespace, local) != Some(value))
++                .with_node(target, |node| node.get_attribute_ns(namespace, local) != Some(value)
++                    || (dom.script_files_restricted() && (node.authored(qualified) || node.authored(local))))
+                 .unwrap_or(true);
+             RenderMutationImpact {
+                 connected: node_is_connected(dom, target),
+@@ -2564,13 +2600,20 @@ fn op_script_mark_started(state: &OpState, nid: u32, frame_id: u32) -> bool {
+     true
+ }
+ 
++#[op2(fast)]
++fn op_worker_script_source(state: &OpState, #[string] url: &str) {
++    state.borrow::<SharedState>().borrow_mut().note_script_source(url);
++}
++
+ #[op2(nofast, reentrant)]
+ fn op_execute_classic_script<'s, 'i>(
+     scope: &mut v8::PinScope<'s, 'i>,
++    state: &OpState,
+     realm: v8::Local<'s, v8::Object>,
+     source: v8::Local<'s, v8::String>,
+     #[string] script_url: String,
+ ) -> Result<(), deno_error::JsErrorBox> {
++    state.borrow::<SharedState>().borrow_mut().note_script_source(&script_url);
+     // Bound ops live in main; use the private caller's creation realm for frames.
+     let context = realm.get_creation_context(scope)
+         .ok_or_else(|| deno_error::JsErrorBox::type_error("Invalid script realm"))?;
+@@ -2773,6 +2816,12 @@ fn invalidate_cssom_render(state: &mut ObscuraState) {
+     }
+ }
+ 
++#[op2(fast)]
++fn op_cssom_stylesheet_start(state: &OpState, owner_nid: u32, count: u32, frame_id: u32) -> bool {
++    frame_state(state, frame_id).borrow().dom.as_ref()
++        .is_some_and(|dom| dom.start_authored_cssom(NodeId::new(owner_nid), count as usize))
++}
++
+ #[op2]
+ fn op_cssom_stylesheet_update(
+     state: &OpState, owner_nid: u32, index: u32, delete_count: u32,
+@@ -9604,6 +9653,7 @@ pub fn build_extension() -> Extension {
+         op_form_cache_buffer(),
+         op_create_select_allocator(),
+         op_script_mark_started(),
++        op_worker_script_source(),
+         op_execute_classic_script(),
+         op_script_try_start(),
+         op_shadow_attach(),
+@@ -9613,6 +9663,7 @@ pub fn build_extension() -> Extension {
+         op_external_stylesheet_get(),
+         op_stylesheet_generation(),
+         op_cssom_stylesheet_has(),
++        op_cssom_stylesheet_start(),
+         op_cssom_stylesheet_update(),
+         op_cssom_stylesheet_clear(),
+         op_runtime_events_enabled(),
+@@ -9911,6 +9962,9 @@ fn document_base_href(state: &ObscuraState) -> Option<String> {
+             .flatten()
+             .and_then(|id| {
+                 dom.get_node(id)
++                    .filter(|node| dom.permits_file_source(node, "href")
++                        || node.get_attribute("href").and_then(|s| url::Url::parse(s).ok())
++                            .is_some_and(|u| matches!(u.scheme(), "http" | "https")))
+                     .and_then(|node| node.get_attribute("href").map(str::to_string))
+             })
+     })
+diff --git a/crates/obscura-js/src/runtime.rs b/crates/obscura-js/src/runtime.rs
+index 34238649db..d503821287 100644
+--- a/crates/obscura-js/src/runtime.rs
++++ b/crates/obscura-js/src/runtime.rs
+@@ -1476,6 +1476,9 @@ impl ObscuraJsRuntime {
+ 
+     pub fn set_dom(&self, dom: DomTree) {
+         let mut gs = self.state.borrow_mut();
++        if gs.url.starts_with("file:") {
++            dom.mark_document_sources();
++        }
+         gs.replace_dom(dom);
+         gs.document_generation = gs.document_generation.wrapping_add(1);
+         gs.activity_generation = 0;
+@@ -3517,6 +3520,7 @@ impl ObscuraJsRuntime {
+             }
+         };
+ 
++        self.note_script_source(url);
+         // Return as soon as the module finishes evaluating rather than waiting
+         // for the loop to go fully idle: a page timer (setInterval) keeps the
+         // loop busy forever and would otherwise burn the whole budget (#374).
+@@ -3730,7 +3734,12 @@ impl ObscuraJsRuntime {
+         result
+     }
+ 
++    pub(crate) fn note_script_source(&self, url: &str) {
++        self.state.borrow_mut().note_script_source(url);
++    }
++
+     fn execute_classic_script(&mut self, name: &str, source: &str) -> Result<(), String> {
++        self.note_script_source(name);
+         self.begin_javascript_task();
+         let script_url = name.to_string();
+         // Reuse only serialized compilation data, never a context or live value.
+diff --git a/crates/obscura-net/src/file_policy.rs b/crates/obscura-net/src/file_policy.rs
+index b32eb4af22..8f2e5868d7 100644
+--- a/crates/obscura-net/src/file_policy.rs
++++ b/crates/obscura-net/src/file_policy.rs
+@@ -229,6 +229,15 @@ pub fn top_page_static_file_load_allowed(
+     }
+ }
+ 
++/// A script-written or foreign CSS source has no file importer. In a
++/// local document even a relative reference may name a file. Require a
++/// known web/data scheme in that case, including after CSS substitution.
++/// Allowed sources still go through the ordinary kind and path gates.
++pub fn paint_source_allowed(authored: bool, address: &str) -> bool {
++    authored || url::Url::parse(address.trim())
++        .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "data"))
++}
++
+ /// The older document check, kept for page-driven NAVIGATION only
+ /// (every content loader asks
+ /// [`top_page_static_file_load_allowed`] instead). Anything but a `file:`
+@@ -299,7 +308,7 @@ fn open_confined(path: &Path, root: &Path) -> Result<std::fs::File, &'static str
+         use std::os::unix::fs::OpenOptionsExt as _;
+         std::fs::OpenOptions::new()
+             .read(true)
+-            .custom_flags(libc::O_NOFOLLOW)
++            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+             .open(path)
+             .map_err(|_| FILE_READ_FAILED)?
+     };
+@@ -351,9 +360,10 @@ pub async fn read_confined_file(
+         ));
+     }
+     use tokio::io::AsyncReadExt as _;
+-    let mut file = tokio::fs::File::from_std(file);
++    let file = tokio::fs::File::from_std(file);
+     let mut body = Vec::new();
+-    file.read_to_end(&mut body).await.map_err(|_| failed())?;
++    file.take((max_response_bytes as u64).saturating_add(1))
++        .read_to_end(&mut body).await.map_err(|_| failed())?;
+     if body.len() > max_response_bytes {
+         return Err(ObscuraNetError::Network(FILE_TOO_LARGE.to_string()));
+     }
+@@ -365,14 +375,14 @@ pub async fn read_confined_file(
+ pub fn confined_file_bytes(path: &Path) -> Option<Vec<u8>> {
+     use std::io::Read as _;
+     let root = work_folder();
+-    let mut file = open_confined(path, &root).ok()?;
++    let file = open_confined(path, &root).ok()?;
+     let metadata = file.metadata().ok()?;
+     if !metadata.is_file() || metadata.len() > 64 * 1024 * 1024 {
+         return None;
+     }
+     let mut body = Vec::new();
+-    file.read_to_end(&mut body).ok()?;
+-    Some(body)
++    file.take(64 * 1024 * 1024 + 1).read_to_end(&mut body).ok()?;
++    (body.len() <= 64 * 1024 * 1024).then_some(body)
+ }
+ 
+ /// Content type by extension for confined file reads.
+@@ -664,6 +674,17 @@ mod importer_rule_tests {
+         ));
+     }
+ 
++    #[test]
++    fn paint_checks_the_source_of_each_address() {
++        for url in ["file:///work/p.png", "fIlE:/work/p.png", "sprite.svg#s", "/work/p.png"] {
++            assert!(super::paint_source_allowed(true, url));
++            assert!(!super::paint_source_allowed(false, url));
++        }
++        for url in ["http://localhost/p.png", "https://example.test/p.png", "data:,x"] {
++            assert!(super::paint_source_allowed(false, url));
++        }
++    }
++
+     /// A sheet that is not a local file loses its `file:`
+     /// addresses; a local sheet passes through byte-identical.
+     #[test]
+diff --git a/crates/obscura-render/src/css.rs b/crates/obscura-render/src/css.rs
+index 7aaa0d6c1f..41f1ed1410 100644
+--- a/crates/obscura-render/src/css.rs
++++ b/crates/obscura-render/src/css.rs
+@@ -1703,6 +1703,27 @@ struct DeclarationStreamFlags {
+     has_opacity: bool,
+ }
+ 
++// Internal negative provenance on the renderer's string-valued CSS
++// streams. NUL cannot grant authority. Even if supplied literally it
++// can only add a restriction. A marker in a custom property follows the
++// selected value through the cascade, inheritance, aliases and fallbacks.
++pub(crate) const NO_FILE: char = '\0';
++
++fn restrict_declarations(css: &str) -> String {
++    let mut out = String::with_capacity(css.len());
++    for decl in crate::style::split_declarations(css) {
++        let Some((name, value)) = decl.split_once(':') else { continue };
++        out.push_str(name);
++        out.push(':');
++        if name.trim().starts_with("--") || value.contains("var(") || value.contains("url(") {
++            out.push(NO_FILE);
++        }
++        out.push_str(value);
++        out.push(';');
++    }
++    out
++}
++
+ /// Cache the declaration features which otherwise require an extra stream
+ /// walk or an allocated substituted copy for every matching element. This is
+ /// computed once while the stylesheet is indexed; false positives would only
+@@ -1715,7 +1736,7 @@ fn declaration_stream_flags(css: &str) -> DeclarationStreamFlags {
+         };
+         let name = name.trim();
+         flags.has_custom_properties |= name.starts_with("--") && name.len() > 2;
+-        flags.has_var |= value.contains("var(");
++        flags.has_var |= value.contains("var(") || value.contains(NO_FILE);
+         if name.eq_ignore_ascii_case("color-scheme") {
+             flags.has_color_scheme = true;
+         }
+@@ -3027,6 +3048,8 @@ impl Stylesheet {
+         let mut layers = LayerRegistry::default();
+         let mut keyframe_winners = HashMap::<String, (Option<LayerOrder>, bool, usize)>::new();
+         for src in sources {
++            let restricted = src.starts_with(NO_FILE);
++            let src = src.trim_start_matches(NO_FILE);
+             let parsed = parse_stylesheet_for_viewport_preserving_containers_in_layer(
+                 src,
+                 viewport,
+@@ -3072,13 +3095,17 @@ impl Stylesheet {
+                     continue;
+                 }
+                 if let Some(name) = selector.strip_prefix(PROPERTY_REGISTRATION_SELECTOR_PREFIX) {
+-                    if let Some(registration) = parse_property_registration(&decls) {
++                    if let Some(mut registration) = parse_property_registration(&decls) {
++                        if restricted {
++                            if let Some(value) = &mut registration.initial_value { value.insert(0, NO_FILE); }
++                        }
+                         sheet
+                             .registered_custom_properties
+                             .insert(name.to_string(), registration);
+                     }
+                     continue;
+                 }
++                let decls = if restricted { restrict_declarations(&decls) } else { decls };
+                 let sel_trim = selector.trim();
+                 if let Some(base) = strip_pseudo_element(sel_trim, "before") {
+                     if let Some(sel) = tree.compile_rule_selector(base) {
+@@ -4047,7 +4074,13 @@ impl Stylesheet {
+         }
+ 
+         let (inline_normal, inline_important) = inline_css
+-            .map(crate::style::partition_declarations)
++            .map(|css| {
++                if tree.script_files_restricted() && !tree.with_node(nid, |n| n.authored("style")).unwrap_or(false) {
++                    crate::style::partition_declarations(&restrict_declarations(css))
++                } else {
++                    crate::style::partition_declarations(css)
++                }
++            })
+             .unwrap_or_default();
+ 
+         // Pass 1: collect this element's own custom properties (`--x: value`),
+@@ -5723,6 +5756,14 @@ fn substitute_declarations<'a>(
+         let Some(value) = substitute_var_value(value.trim(), props, 0) else {
+             continue;
+         };
++        // Decide after substitution using the same URL parser as paint.
++        // Keep unrelated values (including HTTP controls) unchanged.
++        let value = if value.contains(NO_FILE) {
++            let clean = value.replace(NO_FILE, "");
++            crate::style::restrict_paint_url(clean)
++        } else {
++            value
++        };
+         expanded.push_str(name.trim());
+         expanded.push(':');
+         expanded.push_str(&value);
+diff --git a/crates/obscura-render/src/dom.rs b/crates/obscura-render/src/dom.rs
+index 59de538918..6c7d15b4b4 100644
+--- a/crates/obscura-render/src/dom.rs
++++ b/crates/obscura-render/src/dom.rs
+@@ -4569,6 +4569,41 @@ fn collect_shadow_stylesheets(
+         .collect()
+ }
+ 
++// The stylesheet cache keys include source authority. Mark only the
++// renderer's copy, never page text, CSSOM or a selector-visible attribute.
++fn collect_owner_css(
++    tree: &DomTree, id: NodeId, linked: bool,
++    sheet: Option<&obscura_dom::tree::ExternalStylesheet>, out: &mut Vec<String>,
++) {
++    let mut push = |mut css: String, allow_file: bool| {
++        if !allow_file {
++            css.insert(0, crate::css::NO_FILE);
++        }
++        out.push(css);
++    };
++    if let Some(sheet) = sheet {
++        if !linked || sheet.cssom_rules.is_none() {
++            for (source, &local) in sheet.sources.iter().zip(&sheet.file_sources) {
++                push(source.to_string(), local || !tree.is_local_document());
++            }
++        }
++        if let Some(rules) = &sheet.cssom_rules {
++            if tree.script_files_restricted() {
++                for (i, rule) in rules.iter().enumerate() {
++                    push(rule.to_string(), sheet.cssom_authored.get(i) == Some(&true));
++                }
++            } else {
++                out.push(rules.iter().map(|r| r.as_ref()).collect::<Vec<_>>().join("\n"));
++            }
++            return;
++        }
++    }
++    if !linked {
++        let authored = tree.with_node(id, |n| tree.permits_file_source(n, "#text")).unwrap_or(false);
++        push(tree.text_content(id), authored);
++    }
++}
++
+ fn collect_shadow_stylesheet_sources(
+     tree: &DomTree,
+     viewport: (f32, f32),
+@@ -4616,17 +4651,7 @@ fn collect_shadow_stylesheet_sources(
+                             .any(|part| part.eq_ignore_ascii_case("stylesheet"))
+                     });
+                 if media_applies && (linked || element.local.as_ref() == "style") {
+-                    if let Some(sheet) = external.get(&node_id) {
+-                        if let Some(rules) = &sheet.cssom_rules {
+-                            if !linked { sources.extend(sheet.sources.iter().map(ToString::to_string)); }
+-                            sources.push(rules.iter().map(|rule| rule.as_ref()).collect::<Vec<_>>().join("\n"));
+-                            continue;
+-                        }
+-                        sources.extend(sheet.sources.iter().map(ToString::to_string));
+-                    }
+-                }
+-                if media_applies && element.local.as_ref() == "style" {
+-                    sources.push(tree.text_content(node_id));
++                    collect_owner_css(tree, node_id, linked, external.get(&node_id), &mut sources);
+                 }
+             }
+             (root, sources)
+@@ -4916,17 +4941,7 @@ fn document_stylesheet_sources(
+                             .any(|part| part.eq_ignore_ascii_case("stylesheet"))
+                     });
+                 if media_applies && (linked || elem.local.as_ref() == "style") {
+-                    if let Some(sheet) = external.get(&nid) {
+-                        if let Some(rules) = &sheet.cssom_rules {
+-                            if !linked { css_sources.extend(sheet.sources.iter().map(ToString::to_string)); }
+-                            css_sources.push(rules.iter().map(|rule| rule.as_ref()).collect::<Vec<_>>().join("\n"));
+-                            continue;
+-                        }
+-                        css_sources.extend(sheet.sources.iter().map(ToString::to_string));
+-                    }
+-                }
+-                if media_applies && elem.local.as_ref() == "style" {
+-                    css_sources.push(tree.text_content(nid));
++                    collect_owner_css(tree, nid, linked, external.get(&nid), &mut css_sources);
+                 }
+             }
+         }
+diff --git a/crates/obscura-render/src/paint.rs b/crates/obscura-render/src/paint.rs
+index 0445bff5fd..5e4be96bbd 100644
+--- a/crates/obscura-render/src/paint.rs
++++ b/crates/obscura-render/src/paint.rs
+@@ -5,6 +5,7 @@
+ //! are later enhancements. Pure Rust (tiny-skia, CPU), deterministic, no system
+ //! dependencies, so a screenshot is reproducible across hosts.
+ 
++use obscura_net::file_policy::paint_source_allowed;
+ use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+ use obscura_dom::tree::{DomTree, NodeId};
+ use std::cell::RefCell;
+@@ -780,8 +781,14 @@ impl RenderResourceCache {
+         viewport: (f32, f32),
+         base_url: Option<&str>,
+     ) -> Option<(String, f32, bool, Option<(f32, f32)>)> {
+-        let (src, density) = resolve_img_url(tree, id, viewport)?;
++        let (src, density, allowed) = select_img_url(tree, id, viewport)?;
+         let resolved_url = resolve_resource_url(&src, base_url).unwrap_or(src);
++        if !allowed {
++            // A refused candidate has a definite failure. Keeping its
++            // identity lets Image dispatch error and reject decode even
++            // when the same URL was previously loaded by another element.
++            return Some((resolved_url, density, true, None));
++        }
+         let profile = image_request_profile(tree, id);
+         if let Some(intrinsic) = self.known_html_image(tree, id, &resolved_url, profile) {
+             let dimensions = intrinsic.and_then(crate::ReplacedIntrinsic::natural_size)
+@@ -847,6 +854,9 @@ impl RenderResourceCache {
+         if poster.is_empty() {
+             return None;
+         }
++        if !paint_source_allowed(tree.permits_file_source(&node, "poster"), poster) {
++            return None;
++        }
+         let resolved_url = resolve_resource_url(poster, base_url)?;
+         let profile = image_request_profile(tree, id);
+         match self.cached_profiled_image_metadata(&resolved_url, None, profile) {
+@@ -1138,6 +1148,11 @@ impl RenderResourceCache {
+         );
+     }
+ 
++    pub fn forget_content_image_intrinsics(&mut self) {
++        self.content_image_intrinsics.clear();
++        self.content_image_intrinsic_order.clear();
++    }
++
+     fn forget_content_image_intrinsic(&mut self, nid: obscura_dom::tree::NodeId) {
+         if self.content_image_intrinsics.remove(&nid).is_some() {
+             self.content_image_intrinsic_order
+@@ -2663,7 +2678,12 @@ impl PreparedRender {
+         id: obscura_dom::tree::NodeId,
+     ) -> Option<HashMap<String, String>> {
+         let properties = self.layout.custom_properties.get(&id)?;
+-        Some(properties.as_ref().clone())
++        // Origin markers are internal to the cascade, never CSSOM text.
++        let mut visible = properties.as_ref().clone();
++        for value in visible.values_mut() {
++            value.retain(|ch| ch != crate::css::NO_FILE);
++        }
++        Some(visible)
+     }
+ 
+     /// Border box in the current root viewport. This is the read-only geometry
+@@ -8129,13 +8149,47 @@ fn collect_web_fonts(
+     let mut fonts = Vec::new();
+     let mut rules = Vec::new();
+ 
++    let mut add_font_rules = |css: &str, authored: bool| {
++        for face in font_face_blocks(css) {
++            if !font_face_covers_ascii(face) {
++                continue;
++            }
++            let sources: Vec<_> = font_face_urls(face)
++                .into_iter()
++                .filter(|src| font_source_may_be_supported(src) && paint_source_allowed(authored, src))
++                .map(|src| (font_resource_key(&src, base_url), src))
++                .collect();
++            if sources.is_empty() {
++                continue;
++            }
++            rules.push(FontRule {
++                sources,
++                family: font_face_family(face),
++                weight: font_face_weight(face),
++                italic: font_face_italic(face),
++            });
++        }
++    };
++    let local = tree.is_local_document();
+     for nid in crate::dom::rendered_descendants(tree, tree.document()) {
+         // Inspect tags without copying unrelated script/text payloads.
+-        if !tree.with_node(nid, |node| {
+-            node.as_element().is_some_and(|element| element.local.as_ref() == "style")
+-        }).unwrap_or(false) {
+-            continue;
++        let tag = tree.with_node(nid, |n| n.as_element().map(|e| e.local.clone())).flatten();
++        let tag = tag.as_ref().map(|t| t.as_ref());
++        if local && matches!(tag, Some("link" | "style")) {
++            if let Some(sheet) = tree.external_stylesheet(nid) {
++                for (source, local) in sheet.sources.iter().zip(&sheet.file_sources) {
++                    if *local { add_font_rules(source, true); }
++                }
++                if let Some(rules) = sheet.cssom_rules {
++                    for (index, rule) in rules.iter().enumerate() {
++                        add_font_rules(rule, !tree.script_files_restricted()
++                            || sheet.cssom_authored.get(index) == Some(&true));
++                    }
++                    continue;
++                }
++            }
+         }
++        if tag != Some("style") { continue; }
+         let mut text_nodes = 0;
+         let has_font_face = tree.descendants(nid).into_iter().any(|child| {
+             tree.with_node(child, |node| {
+@@ -8154,25 +8208,8 @@ fn collect_web_fonts(
+             continue;
+         }
+         let css = tree.text_content(nid);
+-        for face in font_face_blocks(&css) {
+-            if !font_face_covers_ascii(face) {
+-                continue;
+-            }
+-            let sources: Vec<_> = font_face_urls(face)
+-                .into_iter()
+-                .filter(|src| font_source_may_be_supported(src))
+-                .map(|src| (font_resource_key(&src, base_url), src))
+-                .collect();
+-            if sources.is_empty() {
+-                continue;
+-            }
+-            rules.push(FontRule {
+-                sources,
+-                family: font_face_family(face),
+-                weight: font_face_weight(face),
+-                italic: font_face_italic(face),
+-            });
+-        }
++        let authored = tree.with_node(nid, |n| tree.permits_file_source(n, "#text")).unwrap_or(false);
++        add_font_rules(&css, authored);
+     }
+     for face in dynamic_fonts {
+         let descriptor_block = format!(
+@@ -8184,7 +8221,7 @@ fn collect_web_fonts(
+         }
+         let sources: Vec<_> = font_face_urls(&descriptor_block)
+             .into_iter()
+-            .filter(|src| font_source_may_be_supported(src))
++            .filter(|src| font_source_may_be_supported(src) && paint_source_allowed(!tree.script_files_restricted(), src))
+             .map(|src| (font_resource_key(&src, base_url), src))
+             .collect();
+         if sources.is_empty() {
+@@ -8212,7 +8249,9 @@ fn collect_web_fonts(
+             if rel.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("preload"))
+                 && as_value.eq_ignore_ascii_case("font")
+             {
+-                node.get_attribute("href").map(str::to_owned)
++                node.get_attribute("href")
++                    .filter(|src| paint_source_allowed(tree.permits_file_source(node, "href"), src))
++                    .map(str::to_owned)
+             } else {
+                 None
+             }
+@@ -10300,7 +10339,7 @@ fn collect_image_intrinsics(
+             match node.as_element()?.local.as_ref() {
+                 "img" => Some(Source::Image),
+                 "video" => node.get_attribute("poster").map(str::trim)
+-                    .filter(|poster| !poster.is_empty())
++                    .filter(|poster| !poster.is_empty() && paint_source_allowed(tree.permits_file_source(node, "poster"), poster))
+                     .map(|poster| Source::VideoPoster(poster.to_owned())),
+                 _ => None,
+             }
+@@ -10442,6 +10481,17 @@ fn resolve_img_url(
+     nid: obscura_dom::tree::NodeId,
+     viewport: (f32, f32),
+ ) -> Option<(String, f32)> {
++    let (src, density, allowed) = select_img_url(tree, nid, viewport)?;
++    allowed.then_some((src, density))
++}
++
++/// Select once for metadata and paint. A refused source still wins
++/// selection, so it cannot expose the fallback image's dimensions.
++fn select_img_url(
++    tree: &DomTree,
++    nid: obscura_dom::tree::NodeId,
++    viewport: (f32, f32),
++) -> Option<(String, f32, bool)> {
+     let node = tree.get_node(nid)?;
+     // A <picture>'s preceding, type/media-matching <source> wins over the
+     // <img>'s own attributes (HTML "update the source set").
+@@ -10451,13 +10501,15 @@ fn resolve_img_url(
+     let sizes = node.get_attribute("sizes");
+     if let Some(v) = node.get_attribute("srcset") {
+         if let Some(pick) = best_srcset_candidate(v, sizes, viewport) {
+-            return Some(pick);
++            let allowed = paint_source_allowed(tree.permits_file_source(&node, "srcset"), &pick.0);
++            return Some((pick.0, pick.1, allowed));
+         }
+     }
+     if let Some(v) = node.get_attribute("src") {
+         let v = v.trim();
+         if !v.is_empty() {
+-            return Some((v.to_string(), 1.0));
++            let allowed = paint_source_allowed(tree.permits_file_source(&node, "src"), v);
++            return Some((v.to_string(), 1.0, allowed));
+         }
+     }
+     None
+@@ -10472,7 +10524,7 @@ fn picture_source_url(
+     tree: &DomTree,
+     img_nid: obscura_dom::tree::NodeId,
+     viewport: (f32, f32),
+-) -> Option<(String, f32)> {
++) -> Option<(String, f32, bool)> {
+     let img = tree.get_node(img_nid)?;
+     let parent = img.parent?;
+     let is_picture = tree
+@@ -10515,7 +10567,8 @@ fn picture_source_url(
+         }
+         let sizes = child.get_attribute("sizes");
+         if let Some(u) = best_srcset_candidate(srcset, sizes, viewport) {
+-            return Some(u);
++            let allowed = paint_source_allowed(tree.permits_file_source(&child, "srcset"), &u.0);
++            return Some((u.0, u.1, allowed));
+         }
+     }
+     None
+@@ -11756,6 +11809,12 @@ fn serialize_svg_node(
+             if aname.contains(':') {
+                 continue;
+             }
++            // Filter per attribute *before* serializing. One SVG may mix
++            // original and inserted images, even with identical addresses.
++            if aname == "href" && !attr.value.trim().starts_with('#')
++                && !paint_source_allowed(tree.permits_file_source(&node, &attr.qualified_name()), &attr.value) {
++                continue;
++            }
+             if aname == "xmlns" {
+                 has_xmlns = true;
+             }
+@@ -11985,7 +12044,11 @@ fn resolve_svg_presentation_value<'a>(
+     if !value.contains("var(") {
+         return Some(std::borrow::Cow::Borrowed(value));
+     }
+-    let resolved = crate::css::substitute_var_value(value, properties, 0)?;
++    let mut resolved = crate::css::substitute_var_value(value, properties, 0)?;
++    if resolved.contains(crate::css::NO_FILE) {
++        resolved.retain(|ch| ch != crate::css::NO_FILE);
++        resolved = crate::style::restrict_paint_url(resolved);
++    }
+     if resolved.trim().is_empty()
+         || svg_presentation_substitution_is_guaranteed_invalid(name, &resolved)
+     {
+@@ -12117,6 +12180,10 @@ fn inject_external_sprites(
+         else {
+             continue;
+         };
++        let attr = if node.get_attribute("href").is_some() { "href" } else { "xlink:href" };
++        if !href.trim().starts_with('#') && !paint_source_allowed(tree.permits_file_source(&node, attr), href) {
++            continue;
++        }
+         let Some(hash) = href.find('#') else { continue };
+         let (url, frag) = (&href[..hash], &href[hash + 1..]);
+         if frag.is_empty() {
+@@ -14854,7 +14921,7 @@ mod tests {
+         let hero = tree.get_element_by_id("hero").expect("hero");
+         assert_eq!(
+             picture_source_url(&tree, hero, (800.0, 600.0)),
+-            Some(("supported.webp".to_string(), 1.0))
++            Some(("supported.webp".to_string(), 1.0, true))
+         );
+     }
+ 
+diff --git a/crates/obscura-render/src/style.rs b/crates/obscura-render/src/style.rs
+index 75e91b849c..fec779788b 100644
+--- a/crates/obscura-render/src/style.rs
++++ b/crates/obscura-render/src/style.rs
+@@ -8364,6 +8364,24 @@ fn parse_aspect_ratio(value: &str) -> Option<f32> {
+ /// value, unquoted. Ignores any other layers in the same shorthand (gradients,
+ /// `no-repeat`, etc.): we paint the referenced image, not the gradient.
+ fn parse_url(value: &str) -> Option<String> {
++    url_argument(value).map(|range| value[range].to_string())
++}
++
++/// Keep the rest of a shorthand intact. The inert URL has the same
++/// failed-image semantics as a refused literal in a linked sheet.
++pub(crate) fn restrict_paint_url(value: String) -> String {
++    #[cfg(feature = "paint")]
++    if let Some(address) = url_argument(&value) {
++        if !obscura_net::file_policy::paint_source_allowed(false, &value[address.clone()]) {
++            let mut value = value;
++            value.replace_range(address, "about:blank");
++            return value;
++        }
++    }
++    value
++}
++
++fn url_argument(value: &str) -> Option<std::ops::Range<usize>> {
+     let start = value.find("url(")? + 4;
+     let mut depth = 1i32;
+     let mut quote: Option<char> = None;
+@@ -8402,7 +8420,8 @@ fn parse_url(value: &str) -> Option<String> {
+     if unquoted.is_empty() {
+         None
+     } else {
+-        Some(unquoted.to_string())
++        let offset = start + value[start..end?].find(unquoted)?;
++        Some(offset..offset + unquoted.len())
+     }
+ }
+ 

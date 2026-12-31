@@ -1,0 +1,11 @@
+oxllm upstream attribution notice (preserved by wefton)
+
+Upstream project: oxllm <https://github.com/planetf1/oxllm>
+Upstream version in this product: v0.1.33 (commit c839876cb96216a10fe707f696f1d5d83a67520b)
+Copyright: Copyright (c) the oxllm authors (see the upstream repository).
+License: Apache License, Version 2.0.
+License text: crates/gateway/LICENSE (shipped in release archives as
+THIRD-PARTY/oxllm-LICENSE; this notice ships as THIRD-PARTY/oxllm-NOTICE).
+Provenance: crates/gateway/UPSTREAM.md.
+wefton modifications: crates/gateway/MODIFICATIONS.md.
+Pinned prebuilt binary: crates/artifacts/data/gateway_artifacts.json.
