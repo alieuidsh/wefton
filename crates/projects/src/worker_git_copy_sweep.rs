@@ -219,6 +219,7 @@ fn audit_removal(store: &ProjectStore, actor: &str, copy: &SweptCopy) -> Result<
 }
 
 #[allow(clippy::too_many_arguments)]
+// gitrepo-reviewed: sweep_one
 fn sweep_one(
     store: &ProjectStore,
     messages: &dyn MessageService,

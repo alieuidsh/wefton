@@ -1,6 +1,9 @@
 mod validate;
 use validate::{boolean, invalid, number, runtime_list};
 
+/// Project limits accept positive, exactly representable JSON integers.
+pub const MAX_FALLBACK_TURNS_PER_DAY: u64 = (1 << 53) - 1;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotifyTarget {
     Leader,
@@ -92,7 +95,18 @@ pub fn resolve_usage_settings(
             "block_on_exhausted" => out.block_on_exhausted = boolean(value, key)?,
             "extra_spend_cents" => out.extra_spend_cents = Some(number(value, key, 0, u32::MAX)?),
             "fallbackTurnsPerDay" | "fallback_turns_per_day" => {
-                let parsed = u64::from(number(value, key, 1, 1_000_000)?);
+                let parsed = match value {
+                    V::Number(n) => n
+                        .as_u64()
+                        .filter(|n| (1..=MAX_FALLBACK_TURNS_PER_DAY).contains(n)),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    invalid(
+                        key,
+                        &format!("must be a whole number from 1 to {MAX_FALLBACK_TURNS_PER_DAY}"),
+                    )
+                })?;
                 if let Some(existing) = out.fallback_turns_per_day
                     && existing != parsed
                 {

@@ -240,14 +240,12 @@ pub(super) fn notice_text(
 }
 
 fn request_row_body(
-    coordinator: &super::SessionCoordinator,
+    store: &dyn wefton_state_ports::store::StorePort,
     project: &str,
+    agent: &str,
     message_id: &str,
 ) -> Result<BTreeMap<String, JsonValue>, WeftonError> {
-    let row = coordinator
-        ._store
-        .project_store(project)?
-        .get("messages", message_id)?;
+    let row = super::host_context::read_message(store, project, agent, message_id)?;
     Ok(match row.and_then(|mut row| row.fields.remove("body")) {
         Some(JsonValue::Object(body)) => body,
         _ => BTreeMap::new(),
@@ -272,13 +270,16 @@ pub(super) fn go_on(
         return Ok(Next::NotContinued);
     }
     let send = || -> Result<Next, WeftonError> {
+        let store = coordinator._store.project_store(&key.project_id)?;
+        let body_of = |id: &str| request_row_body(store, &key.project_id, &key.agent_id, id);
+        // A replay may find a prompt member only in the archive.
         // The mark counts on any message of the turn: other mail may lead it.
         for id in &turn.prompt_member_ids {
-            if marked(&request_row_body(coordinator, &key.project_id, id)?) {
+            if marked(&body_of(id)?) {
                 return Ok(Next::TwiceInARow);
             }
         }
-        let original = request_row_body(coordinator, &key.project_id, &turn.message_id)?;
+        let original = body_of(&turn.message_id)?;
         if marked(&original) {
             return Ok(Next::TwiceInARow);
         }
@@ -335,6 +336,52 @@ mod notice_words_tests {
             stopped: true,
             reviewer: false,
         }
+    }
+
+    #[test]
+    fn archived_prompt_member_still_marks_the_tool_limit_continuation() {
+        use wefton_state_ports::store::{InsertRecord, StorePort};
+        let store = crate::session_command::turn_context::tests::FakeStore::default();
+        store
+            .insert(
+                "messages-archive",
+                &InsertRecord {
+                    id: "continued".into(),
+                    fields: [
+                        ("project_id".into(), JsonValue::String("p".into())),
+                        ("to".into(), JsonValue::String("agent:worker".into())),
+                        (
+                            "body".into(),
+                            JsonValue::Object(
+                                [("kind".into(), JsonValue::String(CONTINUED.into()))].into(),
+                            ),
+                        ),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        let continued = |agent| marked(&request_row_body(&store, "p", agent, "continued").unwrap());
+        assert!(continued("worker"));
+        assert!(!continued("other"));
+    }
+
+    #[test]
+    fn tool_limit_notice_lists_running_tools_and_background_work() {
+        let mut limit = end("timeout_tool", 120_000, 180_000);
+        limit.running = vec![
+            ("build".into(), 120_000, true),
+            ("check".into(), 30_000, false),
+        ];
+        let text = notice_text(&limit, Next::GoesOn, "seat", 0, "project", &[]);
+        assert!(
+            text.contains("Running then: build 2 min (in the background), check 1 min."),
+            "{text}"
+        );
+        assert!(
+            text.contains("當時執行中：build 2 分鐘（背景）、check 1 分鐘。"),
+            "{text}"
+        );
     }
 
     #[test]

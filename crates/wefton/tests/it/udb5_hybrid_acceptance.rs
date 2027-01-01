@@ -917,6 +917,14 @@ fn library_find_shows_the_matching_passage_or_declines_a_weak_match() {
             .contains("八公斤"),
         "{zh}"
     );
+    let absent = run(&["library", "find", "slide 9 invoice renew"]);
+    assert_eq!(absent["results"], serde_json::json!([]), "{absent}");
+    assert!(
+        absent["notice"]
+            .as_str()
+            .unwrap()
+            .contains("No close match")
+    );
     let miss = run(&["library", "find", "invoice volcano eruptions"]);
     assert_eq!(miss["results"], serde_json::json!([]), "{miss}");
     let line = miss["notice"].as_str().unwrap();

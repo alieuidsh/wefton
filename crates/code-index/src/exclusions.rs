@@ -221,6 +221,8 @@ impl SkipCounts {
 /// Configuration for building an `ExclusionEngine`.
 #[derive(Debug, Clone, Default)]
 pub struct ExclusionConfig {
+    /// Compile the built-in catalogue alone, without `<data>/red-list.txt`.
+    pub catalogue_only: bool,
     /// Optional `<data>` directory (to load `<data>/red-list.txt` and `<data>/index-exclusions.txt`).
     pub data_dir: Option<PathBuf>,
     /// User home directories used to expand `~/` in the red-list catalogue.
@@ -272,8 +274,11 @@ impl ExclusionEngine {
                 homes.push(profile);
             }
         }
-        let shared_red_list =
-            CompiledRedList::compile(&homes, config.data_dir.as_deref(), env_overrides)?;
+        let shared_red_list = if config.catalogue_only {
+            CompiledRedList::compile_catalogue(&homes, config.data_dir.as_deref(), env_overrides)?
+        } else {
+            CompiledRedList::compile(&homes, config.data_dir.as_deref(), env_overrides)?
+        };
 
         let mut red_exact_rel = Vec::new();
         let mut red_exact_abs = Vec::new();
@@ -314,13 +319,19 @@ impl ExclusionEngine {
         let mut sorted_user_patterns = BTreeSet::new();
         if let Some(data_dir) = &config.data_dir {
             let user_file = data_dir.join("index-exclusions.txt");
-            if user_file.exists() {
-                let text = fs::read_to_string(&user_file).map_err(|e| {
+            if !wefton_foundation::fs_probe::path_is_absent(&user_file) {
+                let text = wefton_foundation::fs_probe::read_regular_file_bounded(
+                    &user_file,
+                    4 * 1024 * 1024,
+                )
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .ok_or_else(|| {
                     bilingual_error(
                         ErrorCode::IoError,
                         "index_user_exclusions_read_failed",
-                        &format!("cannot read index-exclusions.txt: {e}"),
-                        &format!("無法讀取 index-exclusions.txt：{e}"),
+                        "cannot read index-exclusions.txt as a UTF-8 file of at most 4 MiB",
+                        "無法將 index-exclusions.txt 讀取為不超過 4 MiB 的 UTF-8 檔案",
                     )
                 })?;
                 for line in text.lines() {
@@ -411,6 +422,36 @@ impl ExclusionEngine {
         &self.policy_fingerprint
     }
 
+    /// The same rules can select different files after a repository move.
+    /// Match the path spelling used by classify_metadata and the resolved
+    /// seat boundary used by its ancestor walk. Overlay tombstones also
+    /// depend on which paths the base generation actually contains.
+    pub fn generation_fingerprint(&self, root: &Path, base_policy: Option<&str>) -> String {
+        let mut digest = wefton_foundation::sha256_hex::Sha256Hasher::new();
+        digest.update(self.policy_fingerprint().as_bytes());
+        let absolute = Self::index_root(root);
+        digest.update(
+            absolute
+                .as_deref()
+                .unwrap_or(root)
+                .as_os_str()
+                .as_encoded_bytes(),
+        );
+        digest.update(&[0]);
+        if let Ok(resolved) = root.canonicalize() {
+            digest.update(resolved.as_os_str().as_encoded_bytes());
+        }
+        digest.update(&[0]);
+        if let Some(scope) = self.seat_scope(root) {
+            digest.update(scope.as_os_str().as_encoded_bytes());
+        }
+        digest.update(&[0]);
+        if let Some(base) = base_policy {
+            digest.update(base.as_bytes());
+        }
+        digest.finish_hex()[..32].to_owned()
+    }
+
     /// Whether a live worktree file hides a private key under its name: small
     /// regular files only, the first bytes only. For worktree (uncommitted)
     /// content only, at query time; committed blobs stay as classified, and
@@ -456,6 +497,14 @@ impl ExclusionEngine {
         private_key_header(&head[..got])
     }
 
+    fn index_root(root: &Path) -> Option<std::borrow::Cow<'_, Path>> {
+        if root.is_absolute() {
+            Some(std::borrow::Cow::Borrowed(root))
+        } else {
+            std::path::absolute(root).ok().map(std::borrow::Cow::Owned)
+        }
+    }
+
     /// Pre-blob classification using path, git mode, and blob byte size.
     /// Returns `Some(SkipReason)` when the blob does not even need to be read from git.
     pub fn classify_metadata(
@@ -471,10 +520,13 @@ impl ExclusionEngine {
         let norm_rel = normalize_slashes(rel_path)
             .trim_start_matches("./")
             .to_owned();
+        let Some(repo_root) = Self::index_root(repo_root) else {
+            return Some(SkipReason::RedListed);
+        };
         let abs_path = repo_root.join(&norm_rel);
         let abs = normalize_slashes(&abs_path.to_string_lossy());
 
-        let red_match = self.match_red_list(repo_root, &norm_rel, &abs);
+        let red_match = self.match_red_list(&repo_root, &norm_rel, &abs);
         if red_match == RedListMatch::CoreDenied {
             return Some(SkipReason::RedListed);
         }
@@ -584,6 +636,35 @@ impl ExclusionEngine {
         }
         if red_match == RedListMatch::BroadDenied {
             return Some(SkipReason::RedListed);
+        }
+        None
+    }
+
+    /// Red-list-only verdict as the worker sandbox sees one tracked path: core and broad rules, never secret names.
+    pub fn red_verdict(
+        &self,
+        root: &Path,
+        canon_root: &Path,
+        rel_path: &str,
+    ) -> Option<RedListMatch> {
+        if rel_path.is_empty() {
+            return None;
+        }
+        let slashed = normalize_slashes(rel_path);
+        let norm_rel = slashed.trim_start_matches("./").to_owned();
+        for probe in [root, canon_root] {
+            let abs = normalize_slashes(&probe.join(&norm_rel).to_string_lossy());
+            let verdict = self.match_red_list(probe, &norm_rel, &abs);
+            if verdict != RedListMatch::Allowed {
+                return Some(verdict);
+            }
+        }
+        if crosses_link(root, rel_path)
+            && let Ok(landed) = root.join(&norm_rel).canonicalize()
+        {
+            let verdict =
+                self.match_red_list(root, "", &normalize_slashes(&landed.to_string_lossy()));
+            return (verdict != RedListMatch::Allowed).then_some(verdict);
         }
         None
     }
@@ -780,6 +861,15 @@ fn matches_exact(rules: &[String], path: &str) -> bool {
 
 fn normalize_slashes(raw: &str) -> String {
     raw.replace('\\', "/").nfc().collect()
+}
+
+/// Whether any component of the path below the root is a link on disk.
+fn crosses_link(root: &Path, rel_path: &str) -> bool {
+    let mut cur = root.to_path_buf();
+    Path::new(rel_path).components().any(|part| {
+        cur.push(part.as_os_str());
+        matches!(cur.symlink_metadata(), Ok(meta) if meta.file_type().is_symlink())
+    })
 }
 
 fn is_lock_file(norm_rel: &str) -> bool {

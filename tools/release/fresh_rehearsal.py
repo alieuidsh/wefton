@@ -165,13 +165,21 @@ class Workdir:
         return result.stdout.strip() if result.returncode == 0 else 'unknown'
 
 
+def test_pin_pair(pins):
+    pair = pins.split()
+    if len(pair) != 2 or any(not re.fullmatch(r'[1-9][0-9]{0,19}', value)
+                             or int(value) >= 2**64 for value in pair):
+        raise Fail('test pins must be two nonzero u64 IDs')
+    return pair
+
+
 def patch_test_pins(text, pins=TEST_PINS):
     """Bake test workflow pins into a copy of trust.rs.
 
     The rehearsal build needs the test ids; accept whatever digits the
     tree carries (the pinned release ids, or the historical zeros).
     """
-    repository, owner = pins.split()
+    repository, owner = test_pin_pair(pins)
     patched, repository_count = re.subn(r'const REPOSITORY_ID: u64 = [\d_]+;',
                                         f'const REPOSITORY_ID: u64 = {repository};', text)
     patched, owner_count = re.subn(r'const OWNER_ID: u64 = [\d_]+;',
@@ -974,9 +982,9 @@ STUB_ACTOR = 'human:rehearsal'
 # The test tree's stand-in agent, in the scenario that writes and commits
 # the word it is given (see wefton_fake_acp.rs).
 STUB_SCENARIO = 'writes_change'
-# The same version the test list admits for the vendor stand-in row.
-MUSE_STAND_IN_VERSION = '1.4.28-R10562.1'
-MUSE_STAND_IN_LINE = 'Muse Code 1.4.28 (1.4.28-R10562.1)'
+# Reserve a synthetic version for the rehearsal, away from shipped releases.
+MUSE_STAND_IN_VERSION = '99.0.0-R0.1'
+MUSE_STAND_IN_LINE = f"Muse Code {MUSE_STAND_IN_VERSION.split('-')[0]} ({MUSE_STAND_IN_VERSION})"
 
 
 def muse_stand_in_bytes():
@@ -2420,9 +2428,7 @@ class Rehearsal:
         re.compile(manifest['launch']['version']['pattern'])
         if not manifest['launch']['pinned_files']:
             raise Fail('stub manifest names no pinned files')
-        repository, owner = TEST_PINS.split()
-        if int(repository) == 0 or int(owner) == 0:
-            raise Fail('test pins must be nonzero')
+        test_pin_pair(TEST_PINS)
         if git_date_cutoff() <= 0:
             raise Fail('cutoff date does not parse')
         sha, date = old_commit()

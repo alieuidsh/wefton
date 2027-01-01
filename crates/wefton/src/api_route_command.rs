@@ -1407,7 +1407,8 @@ fn entry_health_with(
                 continue;
             }
             let reason = cell("reason").unwrap_or("waiting").to_owned();
-            if waiting.as_ref().is_none_or(|(held, _)| until < *held) {
+            // An entry must outlast both the provider and model holds.
+            if waiting.as_ref().is_none_or(|(held, _)| until > *held) {
                 waiting = Some((until, reason));
             }
         }
@@ -2439,6 +2440,56 @@ mod tests {
                 "bound as agent:lead-1, flag {flag} must not pass"
             );
         }
+    }
+
+    #[test]
+    fn entry_waits_for_both_provider_and_model_holds() {
+        let data = tempfile::tempdir().unwrap();
+        plant(data.path(), "p0");
+        let store = open_file_store(FileStoreOptions {
+            dir: data.path().to_owned(),
+            lock_timeout: Duration::from_secs(10),
+            max_cache_bytes: 1024 * 1024,
+        });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let waiting = |model: &str, delay: u64, reason: &str| {
+            JsonValue::Object(
+                [
+                    ("provider".into(), JsonValue::String("p0".into())),
+                    ("model".into(), JsonValue::String(model.into())),
+                    ("state".into(), JsonValue::String("waiting".into())),
+                    (
+                        "until".into(),
+                        JsonValue::Number(JsonNumber::Unsigned(now + delay)),
+                    ),
+                    ("reason".into(), JsonValue::String(reason.into())),
+                ]
+                .into(),
+            )
+        };
+        let notes = vec![
+            waiting("", 600, "circuit open"),
+            waiting("m", 1200, "rate-limited"),
+            waiting("sibling", 300, "rate-limited"),
+        ];
+        store
+            .insert(
+                "api-route-health",
+                &InsertRecord {
+                    id: "mix".into(),
+                    fields: [("entries".into(), JsonValue::Array(notes))].into(),
+                },
+            )
+            .unwrap();
+        let model = entry_health_with(&store, "mix", "p0", "m", true);
+        assert_eq!(model.until, Some(now + 1200));
+        assert_eq!(model.reason, "rate-limited");
+        let sibling = entry_health_with(&store, "mix", "p0", "sibling", true);
+        assert_eq!(sibling.until, Some(now + 600));
+        assert_eq!(sibling.reason, "circuit open");
     }
 
     #[test]

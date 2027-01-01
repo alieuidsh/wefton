@@ -1,12 +1,12 @@
 # Ship a leader skill / 隨程式提供主控技能
 
 Setup installs one bundle. Its base is `assets/skills/wefton/SKILL.md`.
-The leader catalog describes the subdirectories under that base. A project
+Setup puts each tier beside `wefton/` in the target folder. A project
 skill added at runtime is separate. Editing `assets/skills/new-skill/skill.md`
 changes a pinned format fixture. It adds nothing to the bundle.
 
 設定程式會安裝一組技能，以 `assets/skills/wefton/SKILL.md` 為入口。
-主控目錄列出其下的子目錄。執行時加入的專案技能另行管理。
+各層的資料夾都與目標下的 `wefton/` 同層。執行時加入的專案技能另行管理。
 修改 `assets/skills/new-skill/skill.md` 只會變更格式測試範本，無法加入隨附技能。
 
 ## Add a second-tier skill / 新增第二層技能
@@ -28,9 +28,11 @@ changes a pinned format fixture. It adds nothing to the bundle.
 2. Link `wefton-example` from `assets/skills/wefton-leader/SKILL.md`. Shorten
    the entry as needed. The entire entry, including frontmatter, must fit
    4,096 bytes. Deeper files and individual test references have an 8,192-byte
-   cap. Setup embeds only each tier's `SKILL.md`.
+   cap. Setup installs each tier's `SKILL.md` and the bundled pages in
+   `wefton-leader/references/`.
    在第一層加入技能名稱，必要時精簡文字。含檔頭的第一層上限為 4,096 位元組，
-   深層檔案與每份測試參考資料上限為 8,192 位元組。每層只會安裝 `SKILL.md`。
+   深層檔案與每份測試參考資料上限為 8,192 位元組。安裝內容包括各層的 `SKILL.md`
+   與 `wefton-leader/references/` 中隨附的參考資料。
 
 3. Append this row to `skills` in `assets/skills/catalog.json` and the name
    once to the top-level `role_delivery.leader` array. Keep `wefton-leader`
@@ -89,5 +91,5 @@ set `TARGET` to its absolute path and run the following commands.
 ```sh
 WEFTON_SKILLS_DIR="$TARGET" wefton setup --operation skills
 WEFTON_SKILLS_DIR="$TARGET" wefton setup --operation skills-copy --target "$TARGET" --confirmed
-cmp assets/skills/wefton-example/SKILL.md "$TARGET/wefton/wefton-example/SKILL.md"
+cmp assets/skills/wefton-example/SKILL.md "$TARGET/wefton-example/SKILL.md"
 ```

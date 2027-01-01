@@ -119,7 +119,7 @@ fn rework_task(project: &str, worker: &str, rev: u64, state: &str) -> BTreeMap<S
 
 #[test]
 fn e3_rework_alert() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::seeded();
     println!("data directory: {}", f.data.display());
     let store = store(&f);
     let worker = "agent_e3_worker_____________1";
@@ -218,7 +218,7 @@ fn e3c_rework_next_step() {
 
 #[test]
 fn e7_consumed_never_alert() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::seeded();
     println!("data directory: {}", f.data.display());
     let store = store(&f);
     let reviewer = "agent_e7_reviewer____________1";
@@ -507,7 +507,7 @@ fn e9_crash_repair_no_dup() {
 
 #[test]
 fn e11_down_five_hours_one_alert() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::seeded();
     println!("data directory: {}", f.data.display());
     let store = store(&f);
     let reviewer = "agent_e11_reviewer___________1";
@@ -563,7 +563,7 @@ fn e11_down_five_hours_one_alert() {
 
 #[test]
 fn e12_loop_repair_deadline_escalates() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::seeded();
     println!("data directory: {}", f.data.display());
     let store = store(&f);
     let reviewer = "agent_e12_reviewer___________1";
@@ -681,7 +681,7 @@ fn e12_loop_repair_deadline_escalates() {
 
 #[test]
 fn runner_removes_stale_review_part_dispatch_marker() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::seeded();
     let store = store(&f);
     let task_id = "task_00000000000000000000000000000099";
     store

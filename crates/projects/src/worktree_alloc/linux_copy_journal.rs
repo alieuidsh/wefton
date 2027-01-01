@@ -7,6 +7,16 @@ use wefton_state_ports::filesystem::{
 };
 
 pub(super) fn managed_leaf(filesystem: &dyn FilesystemPort, path: &Path) -> bool {
+    // A fresh turn never retries a path. It publishes the checked copy
+    // through the seat row and leaves interrupted copies to retention.
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(wefton_foundation::core_path_key::fresh_worktree_parts)
+        .is_some()
+    {
+        return false;
+    }
     let Ok(root) = filesystem.bound_data_root() else {
         return false;
     };

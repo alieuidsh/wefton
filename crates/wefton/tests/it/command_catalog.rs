@@ -8,6 +8,21 @@ use wefton_cli::command_registry::OutputHandler;
 use wefton_feature_ports::commands::catalog;
 use wefton_feature_ports::commands::{CommandRegistry, GlobalContext};
 
+#[test]
+fn catalog_lookups_share_the_listed_groups_routes_and_pages() {
+    use wefton_feature_ports::commands::guide;
+
+    for &group in catalog::GROUPS {
+        assert!(std::ptr::eq(group, catalog::group(group.group).unwrap()));
+        for route in group.routes {
+            assert!(std::ptr::eq(route, catalog::route(route.route).unwrap()));
+        }
+    }
+    for page in guide::PAGES {
+        assert!(std::ptr::eq(page, guide::page(page.topic).unwrap()));
+    }
+}
+
 fn context(platform: &str) -> GlobalContext {
     GlobalContext {
         data_dir: PathBuf::new(),

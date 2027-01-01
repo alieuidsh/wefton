@@ -28,6 +28,7 @@ const CAPTURE_BYTES: usize = 64 * FILE_BYTES;
 const CAPTURE_ENTRIES: usize = 50_000;
 const CAPTURE_SECONDS: u64 = 10;
 const NAMED: usize = 20;
+const FILE_COUNT_LIMIT: (&str, &str) = ("changed-file count limit", "變更檔案數量上限");
 
 struct Assignment<'a> {
     project: &'a str,
@@ -241,6 +242,15 @@ pub fn prepare_review_copy_turn(
                     notice.push_str(&line);
                 }
             }
+            if let Some(line) = task(store, assignment.project, assignment.task)?
+                .fields
+                .get(wefton_contracts::review_wait::OMITTED_FILES_FIELD)
+                .and_then(wefton_contracts::review_wait::HiddenFact::from_json)
+                .map(|fact| wefton_contracts::review_wait::hidden_notice_for_reviewer(&fact))
+            {
+                notice.push('\n');
+                notice.push_str(&line);
+            }
             let copies = copies.clone();
             store.after_commit(Box::new(move || {
                 if let Err(error) = remove_review_copy(&copies, &old, CopyRemovalReason::Reassigned)
@@ -445,7 +455,8 @@ fn remake(
 fn eligible(path: &str) -> bool {
     !protects_alias(path)
         && !matches!(path, "TASK_REPORT" | "TASK_REPORT.md")
-        && !path.contains(['\\', '\n', '\r', '\0'])
+        && !path.contains(['\n', '\r', '\0'])
+        && (!cfg!(windows) || !path.contains('\\'))
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
@@ -453,7 +464,7 @@ struct Repair {
     edits: Vec<(String, ManifestFile, Vec<u8>)>,
     omitted: Vec<String>,
     omitted_count: usize,
-    limits: BTreeSet<&'static str>,
+    limits: BTreeSet<(&'static str, &'static str)>,
     unexamined: usize,
     max_files: usize,
     max_lines: usize,
@@ -525,9 +536,10 @@ impl Repair {
             max_lines,
         };
         if manifest.truncated {
-            repair
-                .limits
-                .insert("base manifest inventory limit (all repairs left out)");
+            repair.limits.insert((
+                "base manifest inventory limit (all repairs left out)",
+                "基準清單項目上限，已略過所有修補",
+            ));
             source.close()?;
             return Ok(repair);
         }
@@ -537,7 +549,9 @@ impl Repair {
             // Only names from the host's manifest are opened. An untracked
             // tree (including a build or a link to a folder) is never walked.
             if index == CAPTURE_ENTRIES {
-                repair.limits.insert("50,000-entry repair scan limit");
+                repair
+                    .limits
+                    .insert(("50,000-entry repair scan limit", "修補掃描的 50,000 項上限"));
                 repair.unexamined = total - index;
                 break;
             }
@@ -559,7 +573,9 @@ impl Repair {
             let (size, digest) = match comparison {
                 Some(Some(value)) => value,
                 _ if !time_left() => {
-                    repair.limits.insert("10-second repair scan limit");
+                    repair
+                        .limits
+                        .insert(("10-second repair scan limit", "修補掃描的 10 秒上限"));
                     repair.unexamined = total - index;
                     break;
                 }
@@ -572,11 +588,14 @@ impl Repair {
                 continue;
             }
             let limit = if size.max(base.size) > FILE_BYTES as u64 {
-                Some("1 MiB per-file repair limit")
+                Some(("1 MiB per-file repair limit", "單一修補檔案的 1 MiB 上限"))
             } else if size > remaining as u64 {
-                Some("64 MiB changed-file capture limit")
+                Some((
+                    "64 MiB changed-file capture limit",
+                    "擷取變更檔案的 64 MiB 上限",
+                ))
             } else if repair.edits.len() >= repair.max_files {
-                Some("changed-file count limit")
+                Some(FILE_COUNT_LIMIT)
             } else {
                 None
             };
@@ -629,7 +648,8 @@ impl Repair {
             let Some(diff) =
                 diff.filter(|diff| diff.budget_lines(&path) <= lines && diff.text.len() <= bytes)
             else {
-                self.limits.insert("patch size or changed-line limit");
+                self.limits
+                    .insert(("patch size or changed-line limit", "修補大小或變更行數上限"));
                 self.omit(&path);
                 continue;
             };
@@ -652,12 +672,12 @@ impl Repair {
             .map(|path| format!("\"{}\"", scrub_secrets(path, &held).escape_debug()))
             .collect::<Vec<_>>();
         let mut notice = "Review restarted in a fresh copy. Only eligible tracked text repairs carried over. Instruction files, settings, links, special files and untracked files were excluded from the repair. / 審查已在新副本重新開始，只保留符合條件的追蹤文字修補。".to_owned();
-        for limit in self.limits {
-            notice.push_str(&format!(" Reached the {limit}."));
+        for (limit, zh) in self.limits {
+            notice.push_str(&format!(" Reached the {limit}. / 已達{zh}。"));
         }
         if self.unexamined != 0 {
             notice.push_str(&format!(
-                " {} tracked paths were left unexamined, and any repairs in them were left out.",
+                " {0} tracked paths were left unexamined, and any repairs in them were left out. / 有 {0} 個追蹤路徑未檢查，其中的修補均已略過。",
                 self.unexamined
             ));
         }
@@ -671,5 +691,35 @@ impl Repair {
             }
         }
         notice
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn restart_keeps_literal_backslashes_in_tracked_names() {
+    assert!(eligible(r"src/part:one\two"));
+    assert!(!eligible(r"src/../part:one\two"));
+}
+
+#[cfg(test)]
+#[test]
+fn restart_explains_limits_and_unexamined_paths_in_both_languages() {
+    let repair = Repair {
+        edits: Vec::new(),
+        omitted: Vec::new(),
+        omitted_count: 0,
+        limits: BTreeSet::from([FILE_COUNT_LIMIT]),
+        unexamined: 7,
+        max_files: 1,
+        max_lines: 1,
+    };
+    let notice = repair.notice();
+    for phrase in [
+        "Reached the changed-file count limit",
+        "已達變更檔案數量上限",
+        "7 tracked paths",
+        "7 個追蹤路徑未檢查",
+    ] {
+        assert!(notice.contains(phrase), "{notice}");
     }
 }

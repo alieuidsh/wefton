@@ -684,11 +684,17 @@ pub(super) fn attach(
             prelaunch_replay::arm(coordinator, claim, &spawn_request, open)?;
         }
         prelaunch_replay::before_spawn(coordinator, claim, replay_armed)?;
-        let result =
-            wefton_state_ports::effects::with_turn_start(coordinator._store.store(), || {
-                fence.check()?;
-                Ok(backend.spawn(&spawn_request))
-            })?;
+        // The suspension pre-check runs under the start lock; the spawn
+        // itself runs outside it. Spawning a sandbox (fork/exec, mounts,
+        // sign-in copies) is the slowest step of a start, touches no
+        // store row, and needs no mutual exclusion with other spawns, so
+        // holding the lock across it serializes concurrent starts until
+        // waiters time out. A suspension that lands between the check and
+        // the spawn, or during it, is caught by the re-check right after
+        // the loop below, before the child is registered, bound, or sent
+        // anything; the send claim re-checks once more before vendor work.
+        wefton_state_ports::effects::with_turn_start(coordinator._store.store(), || fence.check())?;
+        let result = backend.spawn(&spawn_request);
         let windows = spawn_request.scope.os == "windows";
         if windows && let BackendLaunchResult::Refused(ref refusal) = result {
             if refusal.message_args.contains_key("cleanup") {
@@ -819,6 +825,37 @@ pub(super) fn attach(
             }
         }
     };
+    // A suspension committed between the pre-check and the spawn, or
+    // during the spawn, must still stop this start. Re-check under the
+    // same lock now, before the child is registered, bound, or sent
+    // anything: on a hit, end exactly this child through its own spawn
+    // handle and hand back the broker grant and the lifecycle claim.
+    // The returned refusal carries the suspended-start message, so the
+    // outer flow refunds the reservation like a pre-check refusal. The
+    // checks are milliseconds; the spawn stays outside the lock.
+    if let Err(suspended) =
+        wefton_state_ports::effects::with_turn_start(coordinator._store.store(), || fence.check())
+    {
+        if let Some(session) = resource {
+            session.revoke();
+        }
+        let stop = backend.stop(&spawn_request, &started.tree);
+        let close = backend.close(&spawn_request, &started.tree);
+        let (mut error, cleanup_failed) = report_cleanup_errors(suspended, stop, close);
+        if cleanup_failed {
+            // The runtime may still be alive: keep the row for
+            // `session stop` instead of finishing over uncertainty.
+            lifecycle_guard.keep();
+            return Err(error);
+        }
+        if let Err(finish_error) = lifecycle_guard.finish() {
+            error.details.insert(
+                "retained_finish_error".into(),
+                JsonValue::String(finish_error.message),
+            );
+        }
+        return Err(error);
+    }
     if let Some(session) = resource
         && (!backend.outer_bubblewrap_verified(&started)
             || session.bind_tree(&started.tree).is_err())

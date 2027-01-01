@@ -1362,4 +1362,7 @@ fn livesmall_refused_review_repair_reaches_the_leader() {
         "{text}"
     );
     assert_eq!(pass.get("summary"), Some(&s(summary)), "{pass:?}");
+    assert_eq!(pass.get("reviewedOid"), task.fields.get("tip"));
+    assert!(!pass.contains_key("repair"));
+    assert!(!wefton_feature_ports::review_freshness::repair_confirmation_pending(&task.fields));
 }

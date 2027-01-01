@@ -1,5 +1,12 @@
 # Checks for every change. Needs no secret and no machine of the maintainers,
 # so it also runs in a fork.
+#
+# Shape: `lint` runs format, clippy and every repository check;
+# `sets` lists the test sets from the one xtask command that owns
+# them; `test` runs one set per job with cargo-nextest, then retries
+# failed tests once, one at a time. `deny` and
+# `runtime-freshness` are unchanged. release.yml requires this whole
+# workflow green for the exact tagged commit.
 name: ci
 
 on:
@@ -25,10 +32,50 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: python3 tools/runtime-list/freshness.py
-  check:
+  lint:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Fetch the locked dependencies
+        run: cargo fetch --locked
+      - name: Install the pinned test runner
+        run: cargo install cargo-nextest --locked --version 0.9.151
+      - name: Leak scan and release tools
+        run: |
+          python3 tools/release/leak_scan.py --root .
+          python3 -m unittest discover -s tools/release/tests
+      - name: Verify the engine lock file
+        run: cd engine && cargo metadata --locked --format-version 1 > /dev/null
+      - name: Format, lint and repository checks
+        run: cargo xtask check --frozen --skip-tests
+  sets:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sets: ${{ steps.list.outputs.sets }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Fetch the locked dependencies
+        run: cargo fetch --locked
+      - name: List the test sets from the owning command
+        id: list
+        run: cargo xtask ci-tests --list-json --github-output >> "$GITHUB_OUTPUT"
+  test:
+    needs: sets
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        set: ${{ fromJSON(needs.sets.outputs.sets) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -38,16 +85,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Leak scan and release tools
-        run: |
-          python3 tools/release/leak_scan.py --root .
-          python3 -m unittest discover -s tools/release/tests
       - name: Fetch the locked dependencies
         run: cargo fetch --locked
-      - name: Verify the engine lock file
-        run: cd engine && cargo metadata --locked --format-version 1 > /dev/null
-      - name: Format, lint, tests and repository checks
-        run: cargo xtask check --frozen
+      - name: Install the pinned test runner
+        run: cargo install cargo-nextest --locked --version 0.9.151
+      - name: Run this matrix set
+        env:
+          SET: ${{ matrix.set }}
+        run: cargo xtask ci-tests run "$SET"
   deny:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
@@ -62,6 +107,10 @@ jobs:
         run: cargo deny check bans licenses sources
       - name: Engine lock file is checked too
         run: cd engine && cargo deny check bans licenses sources
+      - name: Security advisories for both lock files
+        run: |
+          cargo deny check advisories
+          cd engine && cargo deny --config ../deny.toml check advisories
       - name: Every shipped crate is listed with its licence text
         run: |
           cargo fetch --locked

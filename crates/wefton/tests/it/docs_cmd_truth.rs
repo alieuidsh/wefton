@@ -251,7 +251,7 @@ fn check_help_topic(command: &Command, words: &[String]) -> Vec<String> {
         .iter()
         .flat_map(|group| group.routes)
         .any(|route| route.route.starts_with(&prefix));
-    if extends || joined == "mcp" || joined == "host-service" {
+    if extends || joined == "mcp" {
         return Vec::new();
     }
     vec![format!(
@@ -723,6 +723,23 @@ fn check_command(command: &Command) -> Vec<String> {
         ));
     }
     if command.strict == Strictness::Strict {
+        // Project checks resolve these from context in a running
+        // session. A standalone example must supply them itself.
+        let required: &[&str] = match route.as_str() {
+            "project checks refresh" | "project checks require" | "project checks set" => {
+                &["project", "actor"]
+            }
+            "project checks show" => &["project"],
+            _ => &[],
+        };
+        for &name in required {
+            if !seen.contains(name) {
+                errors.push(format!(
+                    "{}:{}: `{}` is missing required `--{name}` on `{route}`",
+                    command.file, command.line, command.raw
+                ));
+            }
+        }
         // `task create --example` prints the example without `--brief-file`.
         let example_waiver = route == "task create" && seen.contains("example");
         if !example_waiver
@@ -832,6 +849,95 @@ fn planted(words: &[&str]) -> (Command, Vec<String>) {
     };
     let errors = check_command(&command);
     (command, errors)
+}
+
+#[test]
+fn planted_check_commands_need_the_handlers_inputs() {
+    for (missing, args) in [
+        (
+            "actor",
+            &[
+                "project",
+                "checks",
+                "set",
+                "--project",
+                "p",
+                "--file",
+                "checks",
+            ][..],
+        ),
+        ("project", &["project", "checks", "show"][..]),
+    ] {
+        let (_, errors) = planted(args);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(&format!("missing required `--{missing}`"))),
+            "{errors:?}"
+        );
+    }
+    assert!(
+        planted(&["project", "checks", "show", "--project", "p"])
+            .1
+            .is_empty()
+    );
+}
+
+#[test]
+fn planted_path_invocations_and_unknown_help_are_checked() {
+    for path in ["./wefton", "target/release/wefton", "/opt/bin/wefton"] {
+        let bad = format!("{path} setup --bogus");
+        let tail = common::wefton_tail(&bad).unwrap();
+        assert_eq!(tail, "wefton setup --bogus");
+        assert!(
+            !planted(&tail.split_whitespace().skip(1).collect::<Vec<_>>())
+                .1
+                .is_empty()
+        );
+    }
+    assert!(common::wefton_tail("alieuidsh/wefton release").is_none());
+    assert!(common::wefton_tail("cp /opt/bin/wefton ./backup").is_none());
+    assert!(!planted(&["help", "host-service"]).1.is_empty());
+}
+
+#[test]
+fn planted_path_led_invocations_reach_the_command_checker() {
+    for path in [
+        "./",
+        "../bin/",
+        "target/release/",
+        "/usr/local/bin/",
+        "~/bin/",
+    ] {
+        let line = format!("{path}wefton setup --bogus");
+        let tail = common::wefton_tail(&line).unwrap();
+        assert_eq!(tail, "wefton setup --bogus");
+        let words = common::tokenize(tail);
+        assert!(!planted(&[&words[1], &words[2]]).1.is_empty());
+    }
+    for slug in ["alieuidsh/wefton", "https://example.org/owner/wefton"] {
+        assert!(common::wefton_tail(slug).is_none());
+    }
+}
+
+#[test]
+fn planted_checks_examples_require_the_handler_flags() {
+    for verb in ["require", "set", "refresh", "show"] {
+        let mut words = vec!["project", "checks", verb];
+        match verb {
+            "require" => words.extend(["--check", "build"]),
+            "set" => words.extend(["--file", "checks.json"]),
+            _ => {}
+        }
+        assert!(planted(&words).1.iter().any(|e| e.contains("--project")));
+        words.extend(["--project", "demo"]);
+        if verb != "show" {
+            assert!(planted(&words).1.iter().any(|e| e.contains("--actor")));
+            words.extend(["--actor", "human:demo"]);
+        }
+        let errors = planted(&words).1;
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 }
 
 /// An invented optimize verb fails: the positional is the closed catalog

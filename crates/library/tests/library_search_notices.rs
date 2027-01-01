@@ -675,3 +675,37 @@ fn library_find_skips_a_hidden_text_layer_even_for_a_perfect_vector() {
         }
     }
 }
+
+#[test]
+fn library_find_numbered_page_excludes_even_perfect_wrong_page_vectors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (reg, _) = setup(&tmp, &[("note.md", "alpha\n")]);
+    let emb = ConstEmbedder;
+    reg.index_with_backends("kb", Some(&backend()), Some(&emb), false)
+        .unwrap();
+    let db = rusqlite::Connection::open(tmp.path().join("data/libraries/kb/library.db")).unwrap();
+    // Keep the same vector for the exact and missing page queries.
+    db.execute(
+        "INSERT INTO files(path,content_hash,size,mtime_ns) VALUES ('note.pdf','hash',10,0)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE chunks SET path='note.pdf', heading_path='p.10 > Overview'",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    for mode in [FindMode::Keyword, FindMode::Vector, FindMode::Hybrid] {
+        let mut req = HybridFindRequest::new("PDF page 1 alpha");
+        req.mode = mode;
+        let result = reg.hybrid_find(&backend(), Some(&emb), None, &req).unwrap();
+        assert!(result.hits.is_empty(), "{mode:?} {result:?}");
+        assert!(result.notice.unwrap().contains("No close match"));
+        req.query = "PDF page 10 alpha".into();
+        let found = reg.hybrid_find(&backend(), Some(&emb), None, &req).unwrap();
+        assert_eq!(found.hits[0].heading_path, "p.10 > Overview");
+    }
+}

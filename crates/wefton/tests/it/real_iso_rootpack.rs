@@ -1227,10 +1227,10 @@ fn real_iso_diskfair_launch_leaves_a_locked_kept_root_and_unreadable_child() {
     let child = target.join("locked");
     diskfair_allocate(&artifact, 4 << 20);
     fs::create_dir(&child).unwrap();
-    fs::set_permissions(&child, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&child, fs::Permissions::from_mode(0o0)).unwrap();
     // Keep a lease across close so the test can inspect modes and contents
     // even after the seat has exited.
-    fs::set_permissions(&target, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o0)).unwrap();
     let out = sampled_turn(
         &rig,
         &agent,
@@ -1702,6 +1702,7 @@ fn real_iso_rootpack_worker_shapes() {
     let prompt = probe["prompt"].as_str().unwrap();
     assert!(prompt.contains("dead-end evidence 5 [unverified, no source]"));
     assert!(!prompt.contains("dead-end evidence 4 [unverified, no source]"));
+    assert!(prompt.contains("dead-end evidence 24 [unverified, no source]\n... 5 more"));
     let path = prompt
         .lines()
         .find_map(|line| line.split_once(" - full dead ends"))

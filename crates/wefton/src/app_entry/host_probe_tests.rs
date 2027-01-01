@@ -2490,6 +2490,32 @@ fn d46_setup_copilot(reviewed_hash: &str) -> super::HostProbeResult {
     result
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn registry_only_probe_judges_a_link_target_without_running_it() {
+    let mut h = harness();
+    let link = h.root.path().join("linked-program");
+    std::os::unix::fs::symlink(&h.binary, &link).unwrap();
+    let target = std::mem::replace(&mut h.binary, link);
+    let probe = FakeProbe::good();
+    let run = || {
+        d46_run_copilot_on(
+            &h,
+            floor_for(&[identity(SCRIPT_HASH)]),
+            Arc::new(ViaProbe(probe.clone())),
+            SCRIPT_HASH,
+        )
+    };
+    assert_eq!(
+        run().reason.as_deref(),
+        Some("runtime_signed_entry_missing")
+    );
+    std::fs::remove_file(target).unwrap();
+    assert_eq!(run().reason.as_deref(), Some("runtime_binary_unreadable"));
+    assert_eq!(probe.calls(), 0);
+    assert!(rows(&h).is_empty());
+}
+
 #[test]
 fn d46_setup_names_the_missing_signed_entry_when_the_file_matches_the_reviewed_table() {
     let result = d46_setup_copilot(SCRIPT_HASH);
@@ -2813,6 +2839,7 @@ fn agy_admission_requires_the_listed_executable_even_with_confirmation() {
 fn failed_snapshot_pruning_writes_one_audit_record_and_continues() {
     use std::os::unix::fs::MetadataExt as _;
     if std::fs::metadata("/proc/self").is_ok_and(|meta| meta.uid() == 0) {
+        eprintln!("SKIP: privileged user bypasses file permissions");
         return; // root can unlink from a read-only folder; nothing fails
     }
     let h = harness();

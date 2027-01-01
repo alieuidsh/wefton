@@ -1,5 +1,7 @@
 #[path = "../../../sessions/tests/it/run_host_launch_support/mod.rs"]
 mod run_host_launch_support;
+#[path = "split_findings.rs"]
+mod split_findings;
 #[path = "verdict_intake/mod.rs"]
 mod verdict_harness;
 
@@ -14,6 +16,7 @@ const PROJECT: &str = "project_0000000000000000000000000000bb01";
 const AUTHOR: &str = "agent_0000000000000000000000000000bb02";
 const REVIEWER_A: &str = "agent_0000000000000000000000000000bb03";
 const REVIEWER_B: &str = "agent_0000000000000000000000000000bb04";
+const REVIEWER_C: &str = "agent_0000000000000000000000000000bb08";
 const LEADER: &str = "agent_0000000000000000000000000000bb05";
 const TASK_PASS: &str = "task_0000000000000000000000000000bb06";
 const TASK_FAIL: &str = "task_0000000000000000000000000000bb07";
@@ -234,6 +237,7 @@ fn seed_two_area_project(dir: &Path) -> PathBuf {
         (AUTHOR, "worker", "gpt-5.6-terra", "openai"),
         (REVIEWER_A, "reviewer", "gpt-5.6-terra", "openai"),
         (REVIEWER_B, "reviewer", "claude-opus-4", "anthropic"),
+        (REVIEWER_C, "reviewer", "gpt-5.6-terra", "openai"),
         (LEADER, "leader", "gpt-5.6-terra", "openai"),
     ] {
         put(
@@ -511,6 +515,69 @@ fn windows_review_record_refuses_only_an_actual_repair() {
             assert!(!review.contains_key("repairRefused"), "{review:?}");
         }
     }
+}
+
+#[test]
+fn manual_parts_reject_a_second_open_assignment_and_infer_the_earlier_request() {
+    let root = temp_root();
+    let dir = root.path();
+    seed_reviewable_project(dir);
+    let store = project_store(dir);
+    let first = assign_part(dir, TASK_PASS, REVIEWER_A, "p1", "docs");
+    let request = first["review_request"]["message_id"].as_str().unwrap();
+    let conflict = run(
+        dir,
+        &[
+            "review",
+            "assign",
+            TASK_PASS,
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:operator",
+            "--reviewer",
+            REVIEWER_A,
+            "--part",
+            "p2",
+            "--area",
+            "lib",
+        ],
+    );
+    assert!(!conflict.status.success());
+    assert!(
+        conflict.stderr_str().contains("only one open part"),
+        "{}",
+        conflict.stderr_str()
+    );
+    let task = store.get("tasks", TASK_PASS).unwrap().unwrap();
+    assert!(
+        matches!(&task.fields["reviewParts"], JsonValue::Object(parts) if !parts.contains_key("p2"))
+    );
+    assign_part(dir, TASK_PASS, REVIEWER_B, "p2", "lib");
+    let signer = format!("agent:{REVIEWER_A}");
+    let args = [
+        "review",
+        "record",
+        TASK_PASS,
+        "--project",
+        PROJECT,
+        "--actor",
+        &signer,
+        "--reviewer",
+        REVIEWER_A,
+        "--verdict",
+        "PASS",
+        "--summary",
+        "docs look good",
+    ];
+    successful(dir, &args);
+    successful(dir, &args);
+    let task = store.get("tasks", TASK_PASS).unwrap().unwrap();
+    let JsonValue::Object(done) = &task.fields["reviewPartVerdicts"] else {
+        panic!()
+    };
+    assert_eq!(done.len(), 1);
+    assert!(matches!(&done["p1"], JsonValue::Object(row) if row["request"] == text(request)));
 }
 
 #[test]
@@ -1148,6 +1215,34 @@ fn review_part_repairs_on_same_line_fail_together() {
         matches!(review.get("summary"), Some(JsonValue::String(s)) if s.contains("p1") && s.contains("p2") && s.contains("docs/a.txt"))
     );
     assert!(!review.contains_key("repair"));
+    assert!(
+        matches!(review.get("summary"), Some(JsonValue::String(s)) if s.contains("one reviewer") && s.contains("一位審查者"))
+    );
+    assert!(wefton_feature_ports::review_freshness::selected_pass(&task.fields).is_none());
+    assert!(!task.fields.contains_key("repairCommit"));
+    let JsonValue::Object(parts) = &task.fields["reviewPartVerdicts"] else {
+        panic!("parts")
+    };
+    assert_eq!(parts.len(), 2);
+    for part in parts.values() {
+        let JsonValue::Object(part) = part else {
+            panic!("part")
+        };
+        let JsonValue::Object(repair) = &part["repairEvidence"] else {
+            panic!("repair evidence")
+        };
+        assert!(
+            repair.contains_key("repair"),
+            "a taken repair conflicts, not a refused proposal"
+        );
+        assert_eq!(part["verdict"], text("PASS"));
+    }
+    let fix = store.get("review_fix_loops", TASK_PASS).unwrap().unwrap();
+    assert_eq!(fix.fields["status"], text("open"));
+    assert_eq!(
+        fix.fields["charged"],
+        JsonValue::Number(JsonNumber::Unsigned(1))
+    );
     assert_eq!(head(), submitted);
     assert_eq!(
         std::fs::read_to_string(worktree.join("docs/a.txt")).unwrap(),
@@ -1157,8 +1252,116 @@ fn review_part_repairs_on_same_line_fail_together() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn conflicting_pass_repairs_at_the_limit_tell_the_leader_once() {
+    let root = temp_root();
+    let dir = root.path();
+    seed_reviewable_project(dir);
+    bind(dir)
+        .update("projects", PROJECT, None, &mut |row| {
+            let Some(JsonValue::Object(policy)) = row.fields.get_mut("policy") else {
+                panic!("missing policy")
+            };
+            let Some(JsonValue::Object(review)) = policy.get_mut("review") else {
+                panic!("missing review policy")
+            };
+            review.insert(
+                "max_rework_rounds".into(),
+                JsonValue::Number(JsonNumber::Unsigned(0)),
+            );
+            Ok(None)
+        })
+        .unwrap();
+    let a = assign_part(dir, TASK_PASS, REVIEWER_A, "p1", "docs");
+    let b = assign_part(dir, TASK_PASS, REVIEWER_B, "p2", "lib");
+    for (assigned, content) in [(&a, "first\n"), (&b, "second\n")] {
+        let copy = Path::new(assigned["reviewCopy"]["dir"].as_str().unwrap());
+        std::fs::write(copy.join("docs/a.txt"), content).unwrap();
+    }
+    let first = a["reviewRequestMessageId"].as_str().unwrap();
+    let last = b["reviewRequestMessageId"].as_str().unwrap();
+    record_part_ok(
+        dir,
+        TASK_PASS,
+        REVIEWER_A,
+        "PASS",
+        first,
+        "first\nCHECK unit: exit 0",
+    );
+    let store = project_store(dir);
+    for _ in 0..2 {
+        let result = record_part_ok(
+            dir,
+            TASK_PASS,
+            REVIEWER_B,
+            "PASS",
+            last,
+            "second\nCHECK unit: exit 0",
+        );
+        assert_eq!(result["recorded_review"]["verdict"], "FAIL");
+        assert_eq!(result["reworkLimitReached"], true);
+        let fix = store.get("review_fix_loops", TASK_PASS).unwrap().unwrap();
+        assert_eq!(fix.fields["status"], text("needs_owner"));
+        assert_eq!(
+            fix.fields["charged"],
+            JsonValue::Number(JsonNumber::Unsigned(0))
+        );
+        let wefton_state_ports::store::Bounded::Complete(notices) = store
+            .list_bounded(
+                "messages",
+                &|row| {
+                    matches!(row.fields.get("body"), Some(JsonValue::Object(body))
+                    if body.get("kind") == Some(&text("rework_limit")))
+                },
+                2,
+                32,
+            )
+            .unwrap()
+        else {
+            panic!("notice scan exceeded its bound")
+        };
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].fields["to"], text(LEADER));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn last_part_pass_prints_rework_for_a_consolidated_fail() {
+    let root = temp_root();
+    let dir = root.path();
+    seed_reviewable_project(dir);
+    let a = assign_part(dir, TASK_PASS, REVIEWER_A, "p1", "docs");
+    let b = assign_part(dir, TASK_PASS, REVIEWER_B, "p2", "lib");
+    record_part_ok(
+        dir,
+        TASK_PASS,
+        REVIEWER_A,
+        "FAIL",
+        a["reviewRequestMessageId"].as_str().unwrap(),
+        "docs broken",
+    );
+    let out = record_part(
+        dir,
+        TASK_PASS,
+        REVIEWER_B,
+        "PASS",
+        b["reviewRequestMessageId"].as_str().unwrap(),
+        "lib ok",
+    );
+    assert!(out.status.success(), "{}", out.stderr_str());
+    let said = out.stderr_str();
+    assert_eq!(json(out)["recorded_review"]["verdict"], "FAIL");
+    assert!(
+        said.contains(&format!("next: wefton task report {TASK_PASS}")),
+        "{said}"
+    );
+    assert!(!said.contains("next: wefton review verify"), "{said}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn review_three_parts_publish_all_repairs() {
-    const THIRD: &str = "agent_0000000000000000000000000000bb08";
+    const THIRD: &str = "agent_0000000000000000000000000000bb0c";
     let root = temp_root();
     let dir = root.path();
     let worktree = seed_reviewable_project(dir);
@@ -1336,6 +1539,10 @@ fn review_part_repair_that_no_longer_applies_fails() {
         matches!(review.get("summary"), Some(JsonValue::String(s)) if s.contains("p1") && s.contains("p2") && s.contains("docs/a.txt"))
     );
     assert!(!review.contains_key("repair"));
+    assert!(
+        matches!(review.get("summary"), Some(JsonValue::String(s)) if s.contains("one reviewer") && s.contains("一位審查者"))
+    );
+    assert!(wefton_feature_ports::review_freshness::selected_pass(&task.fields).is_none());
     assert_eq!(head(), submitted);
 }
 

@@ -122,7 +122,11 @@ pub fn tell(
     let mut left = 8;
     loop {
         left -= 1;
-        match store.commit_batch(&build()?) {
+        let changes = build()?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        match store.commit_batch(&changes) {
             Err(error) if error.code == ErrorCode::Conflict && left > 0 => {}
             result => return result.map(drop),
         }
@@ -192,7 +196,7 @@ pub fn enqueue(
     project: &str,
     notice: Notice,
 ) -> Result<AuditedChange, WeftonError> {
-    plan_enqueue(store, project, notice)
+    plan_enqueue(pending_row(store, project)?, project, notice)
 }
 
 /// A receipt can accompany this change only when it retains the payload in
@@ -203,7 +207,28 @@ pub fn enqueue_payload(
     project: &str,
     notice: Notice,
 ) -> Result<Option<AuditedChange>, WeftonError> {
-    Ok(Some(plan_enqueue(store, project, notice)?))
+    enqueue(store, project, notice).map(Some)
+}
+
+fn pending_row(
+    store: &dyn StorePort,
+    project: &str,
+) -> Result<(Option<StoredRecord>, Inbox), WeftonError> {
+    let row = store.get(COLLECTION, project)?;
+    let inbox = row.as_ref().map(decode).transpose()?.unwrap_or_default();
+    Ok((row, inbox))
+}
+
+/// For producers with one stable id per outstanding notice. Check every
+/// page on the very version being replaced, including on conflict retry.
+pub fn tell_once(store: &dyn StorePort, project: &str, notice: &Notice) -> Result<(), WeftonError> {
+    tell(store, || {
+        let current = pending_row(store, project)?;
+        if current.1.pending.iter().any(|n| n.id == notice.id) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![plan_enqueue(current, project, notice.clone())?])
+    })
 }
 
 fn truncate_notice(notice: &mut Notice) {
@@ -220,12 +245,10 @@ fn truncate_notice(notice: &mut Notice) {
 }
 
 fn plan_enqueue(
-    store: &dyn StorePort,
+    (row, mut inbox): (Option<StoredRecord>, Inbox),
     project: &str,
     mut notice: Notice,
 ) -> Result<AuditedChange, WeftonError> {
-    let row = store.get(COLLECTION, project)?;
-    let mut inbox: Inbox = row.as_ref().map(decode).transpose()?.unwrap_or_default();
     truncate_notice(&mut notice);
     inbox.pending.push(notice);
     match row {
@@ -283,19 +306,21 @@ pub fn remove_where(
 /// The timer item one notice warns about: a timer alert id is
 /// `{kind}:{item}:{step}` (one notice per alert step), and the same
 /// stuck item must show once. `None` for any other notice.
-fn timer_item(notice: &Notice) -> Option<(&str, &str)> {
+fn timer_item(notice: &Notice) -> Option<(&str, &str, &str)> {
     if notice.kind != "timer_alert" {
         return None;
     }
-    let (kind, rest) = notice.id.split_once(':')?;
-    if !matches!(kind, "message" | "review_request" | "rework_request") {
-        return None;
-    }
-    let (item, step) = rest.rsplit_once(':')?;
-    if item.is_empty() || step.parse::<u64>().is_err() {
-        return None;
-    }
-    Some((kind, item))
+    let (kind, item) = crate::reminders::timer_cause(&notice.id)?;
+    Some((kind, item, &notice.agent))
+}
+
+fn timer_order(notice: &Notice) -> (u64, u64) {
+    let step = notice
+        .id
+        .rsplit_once(':')
+        .and_then(|(_, step)| step.parse().ok())
+        .unwrap_or(0);
+    (notice.at_ms, step)
 }
 
 /// One notice per waiting thing: timer alerts about the same item
@@ -305,23 +330,14 @@ fn timer_item(notice: &Notice) -> Option<(&str, &str)> {
 /// the position of their newest member.
 pub fn collapse_timer_alerts(notices: Vec<Notice>) -> Vec<Notice> {
     use std::collections::{BTreeMap, BTreeSet};
-    let step_of = |notice: &Notice| {
-        notice
-            .id
-            .rsplit_once(':')
-            .and_then(|(_, step)| step.parse::<u64>().ok())
-            .unwrap_or(0)
-    };
-    let mut newest: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut newest = BTreeMap::new();
     for (index, notice) in notices.iter().enumerate() {
         let Some(key) = timer_item(notice) else {
             continue;
         };
         let better = match newest.get(&key) {
             None => true,
-            Some(&kept) => {
-                (notice.at_ms, step_of(notice)) > (notices[kept].at_ms, step_of(&notices[kept]))
-            }
+            Some(&kept) => timer_order(notice) > timer_order(&notices[kept]),
         };
         if better {
             newest.insert(key, index);
@@ -342,8 +358,25 @@ pub fn collapse_timer_alerts(notices: Vec<Notice>) -> Vec<Notice> {
 /// Read the pending notices without claiming them, oldest first, plus the
 /// overflow count. `status` and `inbox` show what waits; `wait` delivers it.
 pub fn peek(store: &dyn StorePort, project: &str) -> (Vec<Notice>, u64) {
-    let (pending, overflow) = peek_result(store, project).unwrap_or_default();
-    (collapse_timer_alerts(pending), overflow)
+    peek_result(store, project).unwrap_or_default()
+}
+
+/// Retention needs dependencies from the whole pending queue, including
+/// notices beyond the first delivery page. None means defer the sweep.
+pub fn pending_bounded(
+    store: &dyn StorePort,
+    project: &str,
+    max_notices: usize,
+) -> Result<Option<Vec<Notice>>, WeftonError> {
+    let Some(row) = store.get(COLLECTION, project)? else {
+        return Ok(Some(Vec::new()));
+    };
+    if matches!(row.fields.get("payload"), Some(JsonValue::String(s)) if s.len() > 16 * 1024 * 1024)
+    {
+        return Ok(None);
+    }
+    let pending = decode(&row)?.pending;
+    Ok((pending.len() <= max_notices).then_some(pending))
 }
 
 /// The same read, with a store or decode error kept as an error: a
@@ -352,15 +385,27 @@ pub fn peek_result(
     store: &dyn StorePort,
     project: &str,
 ) -> Result<(Vec<Notice>, u64), WeftonError> {
+    peek_matching(store, project, |_| true)
+}
+
+/// Select and coalesce before paging. Otherwise a full page of unrelated
+/// notices can permanently hide a watched seat or a later timer step.
+pub fn peek_matching(
+    store: &dyn StorePort,
+    project: &str,
+    keep: impl Fn(&Notice) -> bool,
+) -> Result<(Vec<Notice>, u64), WeftonError> {
     let Some(row) = store.get(COLLECTION, project)? else {
         return Ok((Vec::new(), 0));
     };
     let inbox: Inbox = decode(&row)?;
-    let mut pending: Vec<_> = inbox
+    let pending = inbox
         .pending
         .into_iter()
+        .filter(keep)
         .filter_map(|notice| present(store, &notice).map(|(shown, _)| shown))
         .collect();
+    let mut pending = collapse_timer_alerts(pending);
     let more = pending.len().saturating_sub(CAPACITY);
     pending.truncate(CAPACITY);
     Ok((pending, more as u64))
@@ -401,6 +446,16 @@ pub fn plan_seen(
     };
     let mut inbox: Inbox = decode(&row)?;
     let mut shown = notices.to_vec();
+    // A displayed timer stands for earlier steps only if its exact
+    // occurrence is still here. Never receipt an append after that step.
+    let mut timers = std::collections::BTreeMap::new();
+    for seen in notices {
+        if let Some(key) = timer_item(seen)
+            && let Some(index) = inbox.pending.iter().position(|n| n == *seen)
+        {
+            timers.insert(key, (index, timer_order(seen)));
+        }
+    }
     let mut changed = false;
     let mut rest = Vec::new();
     for (index, notice) in inbox.pending.into_iter().enumerate() {
@@ -423,6 +478,15 @@ pub fn plan_seen(
             }
             continue;
         };
+        if !bad
+            && let Some(key) = timer_item(&notice)
+            && let Some(&(end, order)) = timers.get(&key)
+            && index < end
+            && timer_order(&notice) < order
+        {
+            changed = true;
+            continue;
+        }
         let Some(position) = shown.iter().position(|n| **n == candidate) else {
             rest.push(notice);
             continue;

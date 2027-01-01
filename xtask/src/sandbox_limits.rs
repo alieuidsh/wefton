@@ -105,7 +105,7 @@ const MUST_CONTAIN: [(&str, &str, &str, &str); 4] = [
         "the catalog probe spawns with the seal's filter in its controls",
     ),
     (
-        "crates/process/src/host_git.rs",
+        "crates/process/src/host_git/workspace.rs",
         "--seccomp",
         "prlimit",
         "confined host git keeps its filter and its prlimit caps (no scope: dependency rule)",
@@ -488,7 +488,7 @@ mod tests {
         let rel = "crates/transports/src/acp_open.rs";
         assert!(violations_in(rel, "with_spawn_controls\nSpawnControls").is_empty());
         assert_eq!(violations_in(rel, "build_transport").len(), 2);
-        let git = "crates/process/src/host_git.rs";
+        let git = "crates/process/src/host_git/workspace.rs";
         assert!(violations_in(git, "--seccomp\nprlimit").is_empty());
         assert_eq!(violations_in(git, "--seccomp").len(), 1);
     }

@@ -135,6 +135,15 @@ impl FileStore {
     pub(crate) fn must_exist_pin(&self) -> Option<&crate::st_must_exist::DataDirPin> {
         self.must_exist_pin.as_ref()
     }
+
+    fn recovery_ledger_dir(
+        &self,
+    ) -> Result<&std::path::Path, wefton_foundation::core_error::WeftonError> {
+        if let Some(pin) = self.must_exist_pin() {
+            pin.check()?;
+        }
+        Ok(&self._options.dir)
+    }
 }
 
 impl PartialEq for FileStore {
@@ -864,13 +873,13 @@ impl wefton_state_ports::store::StorePort for FileStore {
         _kind: &str,
         _marker: &str,
     ) -> Result<u64, wefton_foundation::core_error::WeftonError> {
-        recovery_ledger::note(&self._options.dir, _task_id, _kind, _marker)
+        recovery_ledger::note(self.recovery_ledger_dir()?, _task_id, _kind, _marker)
     }
     fn clear_unstored_recovery_deferral(
         &self,
         _task_id: &str,
     ) -> Result<(), wefton_foundation::core_error::WeftonError> {
-        recovery_ledger::clear(&self._options.dir, _task_id)
+        recovery_ledger::clear(self.recovery_ledger_dir()?, _task_id)
     }
     fn unstored_recovery_deferrals(
         &self,
@@ -878,7 +887,50 @@ impl wefton_state_ports::store::StorePort for FileStore {
         Vec<wefton_state_ports::store::UnstoredDeferral>,
         wefton_foundation::core_error::WeftonError,
     > {
-        recovery_ledger::list(&self._options.dir)
+        recovery_ledger::list(self.recovery_ledger_dir()?)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_JSON_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Keep the previous file until its replacement has been written and synced.
+/// The temporary file owns cleanup on every error, including a failed rename.
+/// Each caller handles the directory sync according to its durability contract.
+pub(crate) fn replace_json(
+    dir: &std::path::Path,
+    name: &str,
+    value: &serde_json::Value,
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!("{name}.tmp."))
+        .tempfile_in(dir)?;
+    serde_json::to_writer(&mut file, value)?;
+    file.write_all(b"\n")?;
+    #[cfg(test)]
+    if FAIL_JSON_SYNC.replace(false) {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    file.as_file().sync_all()?;
+    let mut tmp = file.into_temp_path();
+    let destination = dir.join(name);
+    let mut retries = 3;
+    loop {
+        match tmp.persist(&destination) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if error.error.kind() == std::io::ErrorKind::PermissionDenied && retries > 0 =>
+            {
+                retries -= 1;
+                tmp = error.path;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => return Err(error.error),
+        }
     }
 }
 
@@ -895,8 +947,6 @@ mod recovery_ledger {
     const LEDGER_FILE: &str = "review-recovery-deferrals.local.json";
     const MAX_ENTRIES: usize = 1024;
     const MAX_BYTES: u64 = 1024 * 1024;
-
-    static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     fn io(reason: &str) -> WeftonError {
         WeftonError {
@@ -959,21 +1009,6 @@ mod recovery_ledger {
         Ok(decode(&bytes))
     }
 
-    fn rename(from: &std::path::Path, to: &std::path::Path) -> Result<(), WeftonError> {
-        for attempt in 0..=3 {
-            match std::fs::rename(from, to) {
-                Ok(()) => return Ok(()),
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::PermissionDenied && attempt < 3 =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Err(_) => return Err(io("ledger_write")),
-            }
-        }
-        Err(io("ledger_write"))
-    }
-
     fn save(dir: &std::path::Path, entries: &[UnstoredDeferral]) -> Result<(), WeftonError> {
         let keep = entries.len().saturating_sub(MAX_ENTRIES);
         let entries = &entries[keep..];
@@ -984,27 +1019,9 @@ mod recovery_ledger {
             })
             .collect();
         let value = serde_json::json!({"version": 1, "entries": list});
-        let id = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = dir.join(format!("{LEDGER_FILE}.tmp.{}.{}", std::process::id(), id));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp).map_err(|_| io("ledger_write"))?;
-        serde_json::to_writer(&mut file, &value).map_err(|_| io("ledger_write"))?;
-        use std::io::Write;
-        file.write_all(b"\n").map_err(|_| io("ledger_write"))?;
-        file.sync_all().map_err(|_| io("ledger_write"))?;
-        let saved = rename(&tmp, &dir.join(LEDGER_FILE));
-        if saved.is_ok() {
-            let _ = crate::st_audit_log::sync_directory(dir);
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        saved
+        super::replace_json(dir, LEDGER_FILE, &value).map_err(|_| io("ledger_write"))?;
+        let _ = crate::st_audit_log::sync_directory(dir);
+        Ok(())
     }
 
     pub(super) fn note(
@@ -1055,6 +1072,69 @@ mod recovery_ledger {
 
     pub(super) fn list(dir: &std::path::Path) -> Result<Vec<UnstoredDeferral>, WeftonError> {
         load(dir)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn recovery_ledger_sync_failure_keeps_the_count_and_removes_the_temp() {
+        use wefton_state_ports::store::StorePort;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::open_file_store(super::FileStoreOptions {
+            dir: dir.path().into(),
+            lock_timeout: std::time::Duration::ZERO,
+            max_cache_bytes: 0,
+        });
+        let note = || store.note_unstored_recovery_deferral("t", "part-join", "a");
+        assert_eq!(note().unwrap(), 1);
+        super::FAIL_JSON_SYNC.set(true);
+        assert_eq!(note().unwrap_err(), io("ledger_write"));
+        assert_eq!(dir.path().read_dir().unwrap().take(2).count(), 1);
+        assert_eq!(store.unstored_recovery_deferrals().unwrap()[0].lost, 1);
+        assert_eq!(note().unwrap(), 2);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn recovery_ledger_refuses_a_replaced_data_root() {
+        use super::{FileStoreOptions, open_file_store, open_pinned_file_store};
+        use crate::st_must_exist::{is_data_dir_gone, pin_data_dir};
+        use wefton_state_ports::store::StorePort;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("data");
+        let dir = root.join("projects/p1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = FileStoreOptions {
+            dir: dir.clone(),
+            lock_timeout: std::time::Duration::ZERO,
+            max_cache_bytes: 0,
+        };
+        let store = open_pinned_file_store(&pin_data_dir(&root).unwrap(), options.clone());
+        store
+            .note_unstored_recovery_deferral("old", "part-join", "a")
+            .unwrap();
+        std::fs::rename(&root, scratch.path().join("old")).unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let replacement = open_file_store(options);
+        replacement
+            .note_unstored_recovery_deferral("new", "part-join", "b")
+            .unwrap();
+
+        assert!(is_data_dir_gone(
+            &store.unstored_recovery_deferrals().unwrap_err()
+        ));
+        assert!(is_data_dir_gone(
+            &store.clear_unstored_recovery_deferral("new").unwrap_err()
+        ));
+        assert!(is_data_dir_gone(
+            &store
+                .note_unstored_recovery_deferral("new", "part-join", "b")
+                .unwrap_err()
+        ));
+        let rows = replacement.unstored_recovery_deferrals().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].lost, 1);
     }
 }
 

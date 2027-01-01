@@ -601,6 +601,7 @@ pub(super) fn execute_manifest_steps(
             refs: Vec::new(),
             cancel_ref: Some(task_id.to_owned()),
             cancel_phase: crate::verify_copy_holds::CheckTaskPhase::BeforeReport,
+            hidden: None,
         };
         match run_checks(executor.as_ref(), &req) {
             Ok(mut rows) => {
@@ -626,6 +627,7 @@ pub(super) fn execute_manifest_steps(
                 let synthetic = CheckRunEvidence {
                     name: step.step_id.clone(),
                     argv: step.argv.clone(),
+                    hidden: None,
                     exit_code: None,
                     timed_out: false,
                     duration_ms: 0,

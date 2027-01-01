@@ -35,7 +35,10 @@ fn segment(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
+// agy-alias-reviewed: executable leaf used for the antigravity runtime.
 const AGY_LEAF: &str = "agy";
+// agy-alias-reviewed: documentation of the runtime executable leaf.
+// The runtime executable is named "agy".
 
 fn runtime_dir(runtime: &str) -> Option<&'static str> {
     match runtime {

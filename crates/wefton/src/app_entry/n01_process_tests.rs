@@ -1621,6 +1621,7 @@ fn r5_close_without_usage_file_live_pid_keeps_breach() {
     let limits =
         wefton_isolation_backends::bwrap_launch::ScopeLimits::from_policy("256m", 2, 1.0).unwrap();
     let Some(mut child) = spawn_scoped(limits, "sleep 3 & sleep 3 & sleep 3 & sleep 3") else {
+        eprintln!("SKIP: cannot start a scoped process");
         return; // Host without usable scopes: nothing to pin here.
     };
     let root_pid = child.id();
@@ -1910,6 +1911,7 @@ fn left_out_is_computed_from_every_planner_root() {
 
 #[cfg(target_os = "linux")]
 #[test]
+// gitrepo-reviewed: the_factory_hands_git_identity_to_the_launch_owner
 fn the_factory_hands_git_identity_to_the_launch_owner() {
     // Through a real bind: the planned project root gets a distinctive git
     // identity, and the environment bind hands its owner must carry exactly

@@ -40,6 +40,7 @@ pub struct EffectiveReview {
     pub mode: String,
     pub mode_source: SettingSource,
     pub max_rework_rounds: u32,
+    pub second_look_percent: u8,
     pub rounds_source: SettingSource,
     /// What blocks from the second round on: `all` or `serious`.
     pub blocks_after_first: String,
@@ -171,6 +172,15 @@ pub fn task_review(policy: &JsonValue, recorded: Option<&JsonValue>) -> Effectiv
         } else {
             SettingSource::Mod
         },
+        second_look_percent: match own("second_look_percent") {
+            None => selection.as_ref().map_or(0, |s| s.second_look_percent),
+            Some(JsonValue::Number(n)) => n
+                .as_u64()
+                .filter(|n| *n <= 100)
+                .and_then(|n| u8::try_from(n).ok())
+                .unwrap_or_default(),
+            Some(_) => 0,
+        },
         max_rework_rounds: project_rounds.unwrap_or(mod_rounds),
         rounds_source: if project_rounds.is_some() {
             SettingSource::Project
@@ -239,6 +249,7 @@ mod tests {
             digest: "d".repeat(64),
             mode: mode.into(),
             max_rework_rounds: rounds,
+            second_look_percent: 0,
             blocks_after_first: "all".into(),
             rerun_failed_once: false,
         }
@@ -347,6 +358,7 @@ mod tests {
     #[test]
     fn the_project_goes_before_the_mod_for_blocking_and_rerun() {
         let builtin = effective_review(&policy_with(vec![]));
+        assert_eq!(builtin.second_look_percent, 0);
         assert_eq!(builtin.blocks_after_first, "serious");
         assert!(builtin.rerun_failed_once);
         let mut selected = ModSelection::from_json(
@@ -356,6 +368,7 @@ mod tests {
                 digest: "d".into(),
                 mode: "standard".into(),
                 max_rework_rounds: 3,
+                second_look_percent: 12,
                 blocks_after_first: "all".into(),
                 rerun_failed_once: false,
             }
@@ -364,6 +377,7 @@ mod tests {
         .unwrap();
         selected.id = "mine".into();
         let chosen = effective_review(&policy_with(vec![("mod", selected.to_json())]));
+        assert_eq!(chosen.second_look_percent, 12);
         assert_eq!(chosen.blocks_after_first, "all");
         assert!(!chosen.rerun_failed_once);
         let own = JsonValue::Object(BTreeMap::from([
@@ -372,6 +386,10 @@ mod tests {
                 JsonValue::String("serious".into()),
             ),
             ("rerun_failed_once".to_owned(), JsonValue::Bool(true)),
+            (
+                "second_look_percent".to_owned(),
+                JsonValue::Number(wefton_foundation::core_error::JsonNumber::Unsigned(0)),
+            ),
         ]));
         for policy in [
             policy_with(vec![("mod", selected.to_json()), ("review", own.clone())]),
@@ -384,6 +402,7 @@ mod tests {
             ]),
         ] {
             let effective = effective_review(&policy);
+            assert_eq!(effective.second_look_percent, 0);
             assert_eq!(effective.blocks_after_first, "serious");
             assert!(effective.rerun_failed_once);
         }

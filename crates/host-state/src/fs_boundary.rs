@@ -412,6 +412,8 @@ mod streamed;
 #[cfg(windows)]
 pub(crate) mod win;
 #[cfg(windows)]
+pub use win::DiskEntry;
+#[cfg(windows)]
 pub(crate) use win::{BoundaryLease, acquire_boundary};
 #[cfg(all(test, windows))]
 pub(crate) mod swap_tests;

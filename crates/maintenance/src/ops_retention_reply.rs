@@ -14,6 +14,7 @@ use wefton_state_ports::store::{
 
 pub(super) const RULE: (&str, &str, &str) = ("reply_evidence", "reports_days", "reports_max_mb");
 const SWEEP_BUDGET: Duration = Duration::from_secs(1);
+const MESSAGE_SCAN_LIMIT: usize = 1_000_000;
 pub(super) const STATE: &str = "reply-retention";
 pub(super) const CAP_PROTECTED: &str = "capProtected";
 const AFTER: &str = "after";
@@ -108,11 +109,42 @@ fn review_message<'a>(task: &StoredRecord, binding: &'a StoredRecord) -> Option<
     (text(task, "reviewRequestMessageId") == Some(message)).then_some(message)
 }
 
-fn review_pending(row: &StoredRecord) -> bool {
+fn message_pending(row: &StoredRecord) -> bool {
     !matches!(
         text(row, "delivery_state"),
         Some("ACKNOWLEDGED" | "FAILED" | "EXPIRED" | "WITHDRAWN")
     )
+}
+
+// Forwarded settlement markers can be the recipient's only link to the
+// saved bytes, even after the task has closed. Match a whole turn argument
+// in the printed command, including when it ends at a marker's bracket.
+fn reply_turns(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split("wefton task reply ")
+        .skip(1)
+        .filter_map(|rest| {
+            let turn = rest
+                .trim_start()
+                .trim_start_matches(['\'', '"'])
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .next()?;
+            evidence::valid_id(turn).then_some(turn)
+        })
+}
+
+fn pending_reply_turns(row: &StoredRecord) -> impl Iterator<Item = &str> {
+    let body = match row.fields.get("body") {
+        Some(JsonValue::Object(body)) if message_pending(row) => Some(body),
+        _ => None,
+    };
+    body.into_iter()
+        .flat_map(|body| body.values())
+        .filter_map(|value| match value {
+            JsonValue::String(value) => Some(value),
+            _ => None,
+        })
+        .flat_map(|value| reply_turns(value))
 }
 
 fn is_protected(store: &dyn StorePort, binding: &StoredRecord) -> Result<bool, WeftonError> {
@@ -131,7 +163,7 @@ fn is_protected(store: &dyn StorePort, binding: &StoredRecord) -> Result<bool, W
     };
     Ok(store
         .get("messages", message)?
-        .is_some_and(|row| review_pending(&row)))
+        .is_some_and(|row| message_pending(&row)))
 }
 
 fn file_turn(file: &File) -> Option<&str> {
@@ -197,31 +229,51 @@ fn protection_snapshot<'a>(
             return Ok(None);
         }
     }
-    let mut reviews = Vec::new();
+    let mut reviews = HashMap::<&str, Vec<&str>>::new();
     for binding in &bindings {
         if let Some(task) = text(binding, "taskId").and_then(|id| task_by_id.get(id)) {
             if task_is_open(task) {
                 keep_turns.insert(&binding.id);
             } else if let Some(message) = review_message(task, binding) {
-                reviews.push((binding.id.as_str(), message));
+                reviews.entry(message).or_default().push(&binding.id);
             }
         }
     }
-    if budget.remaining().is_zero() {
+    let Some(notices) =
+        wefton_state_ports::leader_inbox::pending_bounded(store, project, evidence::MAX_FILES)?
+    else {
         return Ok(None);
+    };
+    for notice in notices {
+        keep_turns.extend(reply_turns(&notice.text).filter_map(|turn| turns.get(turn).copied()));
     }
-    let ids = reviews.iter().map(|(_, message)| *message).collect();
-    let messages = store.list_ids("messages", &ids)?;
-    let pending: HashSet<_> = messages
-        .iter()
-        .filter(|message| review_pending(message))
-        .map(|message| message.id.as_str())
-        .collect();
-    keep_turns.extend(
-        reviews
-            .into_iter()
-            .filter_map(|(turn, message)| pending.contains(message).then_some(turn)),
-    );
+    cursor.clear();
+    const MESSAGE_PAGES: usize = MESSAGE_SCAN_LIMIT / PAGE;
+    for page in 0..MESSAGE_PAGES {
+        if budget.remaining().is_zero() {
+            return Ok(None);
+        }
+        let messages = store.list_page("messages", &cursor, PAGE)?;
+        for message in &messages {
+            if budget.remaining().is_zero() {
+                return Ok(None);
+            }
+            if message_pending(message)
+                && let Some(bound) = reviews.remove(message.id.as_str())
+            {
+                keep_turns.extend(bound);
+            }
+            keep_turns
+                .extend(pending_reply_turns(message).filter_map(|turn| turns.get(turn).copied()));
+        }
+        if messages.len() < PAGE {
+            break;
+        }
+        if page + 1 == MESSAGE_PAGES {
+            return Ok(None);
+        }
+        cursor.clone_from(&messages[PAGE - 1].id);
+    }
     if budget.remaining().is_zero() {
         return Ok(None);
     }
@@ -280,10 +332,10 @@ fn candidate_binding(
     if store.get("turn-intents", turn)?.is_some() {
         return Ok(None);
     }
-    // A task may have begun using the reply since the unlocked inventory.
+    // A task or message may have begun using the reply since inventory.
     // Fail closed if the recheck runs out of budget.
     if let Some(budget) = budget
-        && !matches!(
+        && (!matches!(
             store.list_bounded(
                 "tasks",
                 &|task| budget.remaining().is_zero()
@@ -292,7 +344,25 @@ fn candidate_binding(
                 2 * evidence::MAX_FILES,
             )?,
             Bounded::Complete(_)
-        )
+        ) || !matches!(
+            store.list_bounded(
+                "messages",
+                &|message| budget.remaining().is_zero()
+                    || pending_reply_turns(message).any(|id| id == turn),
+                0,
+                MESSAGE_SCAN_LIMIT,
+            )?,
+            Bounded::Complete(_)
+        ) || wefton_state_ports::leader_inbox::pending_bounded(
+            store,
+            project,
+            evidence::MAX_FILES,
+        )?
+        .is_none_or(|notices| {
+            notices.iter().any(|notice| {
+                budget.remaining().is_zero() || reply_turns(&notice.text).any(|id| id == turn)
+            })
+        }))
     {
         return Ok(None);
     }

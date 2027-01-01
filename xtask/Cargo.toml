@@ -16,6 +16,8 @@ wefton-process = { path = "../crates/process", features = ["test-door"] }
 workspace = true
 
 [dependencies]
+quick-xml = { version = "=0.42.0", features = ["serialize"] }
+tempfile = "=3.27.0"
 sha2 = { version = "=0.11.1", default-features = false }
 wefton-foundation = { path = "../crates/foundation" }
 wefton-process = { path = "../crates/process" }

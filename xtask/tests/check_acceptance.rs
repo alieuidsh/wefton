@@ -157,6 +157,7 @@ fn unreadable_subdirectory_fails_closed() {
         && fs::read_dir(&sub).is_err();
     if !denied {
         let _ = Command::new("chmod").args(["755"]).arg(&sub).output();
+        eprintln!("SKIP: chmod did not prevent directory access");
         return;
     }
     let (output, text) = tree.run();

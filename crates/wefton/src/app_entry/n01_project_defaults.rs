@@ -35,6 +35,7 @@ fn repo_git_error(error: WeftonError, needs_repo: &str) -> WeftonError {
     invalid(&format!("{needs_repo}; {}", one_line(&error.message, 300)))
 }
 
+// gitrepo-reviewed: repo
 pub(crate) fn repo(cwd: &Path) -> Result<String, WeftonError> {
     // A value that is not text is skipped; `env::vars` would panic on it.
     let env = std::env::vars_os()
@@ -59,6 +60,17 @@ pub(crate) fn repo(cwd: &Path) -> Result<String, WeftonError> {
     )
     .map_err(|error| repo_git_error(error, needs_repo()))?;
     if output.exit_code != 0 {
+        if wefton_process::worktree_git::run_git_output(
+            cwd,
+            &["rev-parse".into(), "--is-inside-work-tree".into()],
+            &env,
+            None,
+            &whose,
+        )
+        .is_ok_and(|probe| probe.exit_code == 0 && probe.stdout.trim_ascii() == b"false")
+        {
+            return Err(crate::project_main::worktree_required(cwd));
+        }
         let said = one_line(&String::from_utf8_lossy(&output.stderr), 200);
         let message = if said.is_empty() {
             needs_repo().to_owned()
@@ -92,7 +104,16 @@ fn strip_verbatim(path: &Path) -> String {
 }
 
 pub(crate) fn name(repo: &str) -> Result<String, WeftonError> {
-    let name = Path::new(repo)
+    // A literal "." or ".." has no file name until it is resolved.
+    let path = Path::new(repo);
+    let resolved = if path.file_name().is_none() {
+        path.canonicalize().ok()
+    } else {
+        None
+    };
+    let name = resolved
+        .as_deref()
+        .unwrap_or(path)
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| {
@@ -139,8 +160,20 @@ pub(crate) fn existing_for_repo(
     store: &wefton_projects::project_store::ProjectStore,
     repo: &str,
 ) -> Result<Option<wefton_feature_ports::projects::ProjectRecord>, WeftonError> {
-    let canonical =
-        |path: &str| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let canonical = |path: &str| {
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+        absolute.canonicalize().unwrap_or_else(|_| {
+            // A moved checkout has no real path. Its parent can still resolve,
+            // including when the caller used a relative path to the old folder.
+            if let Some(name) = absolute.file_name()
+                && let Some(parent) = absolute.parent()
+                && let Ok(parent) = parent.canonicalize()
+            {
+                return parent.join(name);
+            }
+            absolute
+        })
+    };
     let wanted = canonical(repo);
     use wefton_foundation::core_error::JsonValue;
     use wefton_state_ports::store::Bounded;
@@ -158,6 +191,12 @@ pub(crate) fn existing_for_repo(
         )));
     };
     rows.sort_by(|a, b| a.id.cmp(&b.id));
+    if let [first, second, ..] = &rows[..] {
+        return Err(invalid(&format!(
+            "Projects '{}' and '{}' both point to '{repo}'. Use `wefton project move` to relink the moved project before reopening. / 專案 '{}' 和 '{}' 都指向 '{repo}'，請先用 `wefton project move` 重新連結已搬移的專案。",
+            first.id, second.id, first.id, second.id
+        )));
+    }
     if let Some(row) = rows.first() {
         return wefton_projects::project_store::get_project(store, &row.id).map(Some);
     }

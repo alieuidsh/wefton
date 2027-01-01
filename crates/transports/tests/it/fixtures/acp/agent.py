@@ -51,6 +51,8 @@ for line in sys.stdin:
                 "params": (-32602, "thinking level not offered"),
             }[mode]
             send(id=request["id"], error={"code": code, "message": msg})
+        elif mode == "listed-model":
+            answer(request, sessionId=session, models={"availableModels": [{"modelId": "Model-A"}]})
         else:
             answer(request, sessionId=session)
     elif method == "session/load":
@@ -107,6 +109,12 @@ for line in sys.stdin:
             update("agent_message_chunk", content={"type": "text", "text": "Error: You have exceeded your monthly quota (Request ID: DA80:172D92:CA57676:DA3A896:6B31CFF1)"})
             answer(request, stopReason="end_turn")
             continue
+        if mode == "tool_progress":
+            send(method="session/update", params={"sessionId": session, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "build", "kind": "execute", "status": "pending"
+            }})
+            update("tool_call_update", toolCallId="build", status="in_progress")
+            update("tool_call_update", toolCallId="build", status="cancelled")
         if mode in ("cancel", "hang"):
             update("tool_call", toolCallId="first", status="pending")
             update("tool_call", toolCallId="second", status="in_progress")
@@ -125,7 +133,7 @@ for line in sys.stdin:
             send(method="skills/reload", params={})
             update("unknown_update")
         reply = "fixture reply"
-        if mode == "effort":
+        if mode in ("effort", "listed-model"):
             reply = json.dumps({
                 "pid": str(os.getpid()), "loaded": loaded,
                 "args": sys.argv[2:], "config": config,

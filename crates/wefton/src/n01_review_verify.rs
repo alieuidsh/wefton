@@ -57,6 +57,19 @@ fn instructions(
     use wefton_feature_ports::task_wait::{ReviewWait, review_statement};
     let task = &request.task_id;
     let actor = (request.actor != "system:wefton").then_some(request.actor.as_str());
+    if label == "unverifiable"
+        && matches!(row.fields.get("state"), Some(JsonValue::String(value)) if matches!(value.as_str(), "READY" | "PENDING" | "ASSIGNED" | "IN_PROGRESS"))
+    {
+        let show = wefton_feature_ports::task_wait::show_command(task, project, actor);
+        return Ok(vec![format!(
+            "next: {}",
+            crate::next_commands::command_at_data_dir(
+                show,
+                &context.data_dir,
+                &context.data_source,
+            )
+        )]);
+    }
     if row.fields.get("state") == Some(&JsonValue::String("REPORTED".into())) {
         if let Some(JsonValue::String(request_id)) = row.fields.get("reviewRequestMessageId") {
             let mut items = crate::leader_queue::request_lines(
@@ -67,6 +80,7 @@ fn instructions(
                 None,
                 actor,
                 &context.data_dir,
+                |_, _| {},
             )?;
             crate::leader_queue::at_data_dir(&mut items, &context.data_dir, &context.data_source);
             if let Some(item) = items.into_iter().find(|item| item.item_id == *request_id) {
@@ -79,6 +93,21 @@ fn instructions(
         }
         let situation =
             crate::leader_queue::observed_review(store, project, row, &context.data_dir)?;
+        // The runner may still be waiting to pick up the original request.
+        // A missing verdict then does not call for another assignment.
+        if let ReviewWait::Awaiting { request, .. } = &situation
+            && !request.is_empty()
+        {
+            let command = crate::next_commands::command_at_data_dir(
+                crate::leader_queue::runner_status_command(project, actor),
+                &context.data_dir,
+                &context.data_source,
+            );
+            return Ok(vec![
+                "Review assigned, no verdict yet / 已指派審查，尚無結果".into(),
+                format!("next: {command}"),
+            ]);
+        }
         if matches!(
             situation,
             ReviewWait::InProgress { .. }

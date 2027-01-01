@@ -3,6 +3,7 @@
 //! are; any other honours the person's proxy settings (`HTTPS_PROXY`,
 //! `ALL_PROXY`, `NO_PROXY`), because many networks allow nothing else.
 
+use hyper_util::client::proxy::matcher::Matcher;
 use reqwest::{Client, Url};
 
 /// Whether an address is on this machine.
@@ -11,10 +12,12 @@ fn is_loopback(url: &Url) -> bool {
         return false;
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    host.eq_ignore_ascii_case("localhost")
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+            .is_ok_and(|address| address.to_canonical().is_loopback())
 }
 
 /// The clients of one configuration. Neither follows a redirect: the key goes
@@ -69,12 +72,16 @@ pub(crate) fn cause(error: &reqwest::Error) -> String {
 /// The proxy that requests to `address` go through, as `host:port`: never the
 /// name or password a proxy address may carry.
 pub fn proxy_of(address: &str) -> Option<String> {
+    proxy_with(address, &Matcher::from_env())
+}
+
+fn proxy_with(address: &str, matcher: &Matcher) -> Option<String> {
     let url = Url::parse(address).ok()?;
     if is_loopback(&url) {
         return None;
     }
     let destination = url.as_str().parse().ok()?;
-    let proxy = hyper_util::client::proxy::matcher::Matcher::from_env().intercept(&destination)?;
+    let proxy = matcher.intercept(&destination)?;
     let host = proxy.uri().host()?;
     Some(match proxy.uri().port_u16() {
         Some(port) => format!("{host}:{port}"),
@@ -92,6 +99,10 @@ mod tests {
             ("http://127.0.0.1:1/v1/", true),
             ("HTTP://LocalHost:1/v1/", true),
             ("http://[::1]:1/v1/", true),
+            ("http://LocalHost.:9/", true),
+            ("http://[::ffff:127.0.0.1]/", true),
+            ("http://[::ffff:10.0.0.1]/", false),
+            ("http://localhost../", false),
             ("https://127.8.8.8/v1/", true),
             ("https://localhost.example.com/v1/", false),
             ("https://api.example.com/v1/", false),
@@ -104,20 +115,20 @@ mod tests {
 
     #[test]
     fn a_proxy_is_named_without_its_password() {
-        // Each test has a process of its own.
-        std::env::remove_var("NO_PROXY");
-        std::env::remove_var("no_proxy");
-        std::env::set_var(
-            "HTTPS_PROXY",
-            "http://me:secret-word@proxy.example.com:3128",
-        );
-        let of = |address| proxy_of(address);
+        let address = "https://api.example.com/v1/";
+        let configured =
+            || Matcher::builder().https("http://me:secret-word@proxy.example.com:3128");
+        let matcher = configured().build();
         assert_eq!(
-            of("https://api.example.com/v1/").as_deref(),
+            proxy_with(address, &matcher).as_deref(),
             Some("proxy.example.com:3128")
         );
-        assert_eq!(of("https://localhost:9/v1/"), None);
-        std::env::set_var("NO_PROXY", "api.example.com");
-        assert_eq!(of("https://api.example.com/v1/"), None);
+        assert_eq!(proxy_with("https://localhost:9/v1/", &matcher), None);
+        assert_eq!(
+            proxy_with(address, &configured().no("api.example.com").build()),
+            None
+        );
+        let ipv6 = Matcher::builder().https("http://[::1]:3128").build();
+        assert_eq!(proxy_with(address, &ipv6).as_deref(), Some("[::1]:3128"));
     }
 }

@@ -17,7 +17,7 @@ use wefton_messages::task_message::{
     FOR_WORK_OF, REOPENED_TASK, RUNNING_TURN, RUNNING_TURN_MESSAGE, STEER_KIND,
 };
 use wefton_sessions::session_command::steer::{NEXT_TURN, NOT_TAKEN};
-use wefton_state_ports::store::StorePort;
+use wefton_state_ports::store::{StorePort, StoredRecord};
 
 use crate::n01_commands::shared::{
     Flags, agents_of, canonical_actor, inputs_of, io_failure, leadership_of, usage, with_services,
@@ -146,8 +146,8 @@ impl Outcome {
                 "已排入佇列，將在這件任務的下一個回合送達。",
             ),
             Outcome::TurnEnded if scoped => (
-                "The turn ended first. Queued for the next turn of this task.",
-                "回合已先結束。已排入佇列，將在這件任務的下一個回合送達。",
+                "The turn ended. The message is queued for the next turn of this task. A failed turn may already have read it.",
+                "回合已結束。訊息已排入這件任務的下一個回合。失敗的回合可能已讀取訊息。",
             ),
             Outcome::Queued => (
                 "Will be delivered when this turn ends.",
@@ -162,8 +162,8 @@ impl Outcome {
                 "目前沒有回合在進行：下一個回合開始時送達。",
             ),
             Outcome::TurnEnded => (
-                "The turn ended first: will be delivered in the next turn.",
-                "回合已先結束：下一個回合送達。",
+                "The turn ended. The message is queued for the next turn. A failed turn may already have read it.",
+                "回合已結束。訊息已排入下一個回合。失敗的回合可能已讀取訊息。",
             ),
         };
         if !scoped {
@@ -181,19 +181,36 @@ impl Outcome {
     }
 }
 
-/// What the running turn did with the message, or `None` while it has not decided.
-fn seen(store: &dyn StorePort, message: &str, agent: &str, turn: &str) -> Option<Outcome> {
-    let text = |key: &str| match field(store, "messages", message, key) {
-        Some(JsonValue::String(value)) => value,
-        _ => String::new(),
-    };
-    match text("delivery_state").as_str() {
-        "INJECTED" | "ACKNOWLEDGED" => Some(Outcome::Steered),
-        // Put back by the running turn: its tool did not take it.
-        "QUEUED" if field(store, "messages", message, NOT_TAKEN).is_some() => Some(Outcome::Queued),
-        _ if running_turn(store, agent).as_deref() != Some(turn) => Some(Outcome::TurnEnded),
-        _ => None,
+// Read the announcement first and the message second. A turn can inject
+// the sentence and clear its announcement before the sender gets here.
+fn observed(row: Option<&StoredRecord>, otherwise: Option<Outcome>) -> Option<Outcome> {
+    let field = |key: &str| row.and_then(|row| row.fields.get(key));
+    match field("delivery_state") {
+        Some(JsonValue::String(state)) if matches!(state.as_str(), "INJECTED" | "ACKNOWLEDGED") => {
+            Some(Outcome::Steered)
+        }
+        Some(JsonValue::String(state)) if state == "QUEUED" && field(NOT_TAKEN).is_some() => {
+            Some(Outcome::Queued)
+        }
+        _ => otherwise,
     }
+}
+
+fn initial_outcome(
+    steering: bool,
+    turn: Option<&str>,
+    row: Option<&StoredRecord>,
+) -> Option<Outcome> {
+    if !steering {
+        return Some(Outcome::NextTurn);
+    }
+    observed(row, turn.is_none().then_some(Outcome::Idle))
+}
+
+fn seen(store: &dyn StorePort, message: &str, agent: &str, turn: &str) -> Option<Outcome> {
+    let ended = running_turn(store, agent).as_deref() != Some(turn);
+    let row = store.get("messages", message).ok().flatten();
+    observed(row.as_ref(), ended.then_some(Outcome::TurnEnded))
 }
 
 pub(super) fn run(
@@ -239,13 +256,12 @@ pub(super) fn run(
             .resolve_agent_id(agent, Some(&project))
             .map_err(|_| missing())?;
         let (state, _) = inputs_of(set)?;
+        let global_reads = state.state.store().hold_read_connection();
+        let recipient_store = state.state.project_store(&project)?;
+        let project_reads = recipient_store.hold_read_connection();
         // A reference that resolves to nothing comes back as written.
-        if field(
-            state.state.project_store(&project)?,
-            "agents",
-            &recipient,
-            "projectId",
-        ) != Some(JsonValue::String(project.clone()))
+        if field(recipient_store, "agents", &recipient, "projectId")
+            != Some(JsonValue::String(project.clone()))
         {
             return Err(missing());
         }
@@ -328,6 +344,7 @@ pub(super) fn run(
         let limits = handles.effective_project_limits(&project)?;
         let steering = wefton_policy_rules::policy_limits::steering_enabled(&limits);
         let turn = running_turn(store, &recipient);
+        drop((project_reads, global_reads));
         let mut body = std::collections::BTreeMap::from([
             ("kind".to_owned(), JsonValue::String(STEER_KIND.into())),
             ("text".to_owned(), JsonValue::String(text)),
@@ -360,6 +377,22 @@ pub(super) fn run(
             Ok(envelope) => envelope,
             Err(error) => return Err(error),
         };
+        let turn = turn.filter(|id| {
+            task.is_none_or(|task| {
+                let Ok(Some(agent)) = store.get("agents", &recipient) else {
+                    return false;
+                };
+                if agent.fields.get(RUNNING_TURN) != Some(&JsonValue::String(id.clone())) {
+                    return false;
+                }
+                let Some(JsonValue::String(message)) = agent.fields.get(RUNNING_TURN_MESSAGE)
+                else {
+                    return false;
+                };
+                field(store, "messages", message, "task_id").as_ref()
+                    == Some(&JsonValue::String(task.into()))
+            })
+        });
         // What the command promises comes from the stored row, not the
         // flags: the merge wait only when the message really holds the
         // task, the reopen only when this send reopened it.
@@ -377,37 +410,22 @@ pub(super) fn run(
         // No followup is queued: the word itself starts the worker's
         // next turn in the same conversation, carrying every waiting
         // word, and the worker reports again.
-        let turn = turn.filter(|id| {
-            task.is_none_or(|task| {
-                let Ok(Some(agent)) = store.get("agents", &recipient) else {
-                    return false;
-                };
-                if agent.fields.get(RUNNING_TURN) != Some(&JsonValue::String(id.clone())) {
-                    return false;
-                }
-                let Some(JsonValue::String(message)) = agent.fields.get(RUNNING_TURN_MESSAGE)
-                else {
-                    return false;
-                };
-                field(store, "messages", message, "task_id").as_ref()
-                    == Some(&JsonValue::String(task.into()))
-            })
-        });
+        let initial = initial_outcome(steering, turn.as_deref(), stored.as_ref());
         Ok((
             envelope.message_id,
             recipient,
             turn,
-            steering,
+            initial,
             scoped,
             reopened,
         ))
     })?;
-    let (message, recipient, turn, steering, scoped, reopened) = sent;
+    let (message, recipient, turn, initial, scoped, reopened) = sent;
 
-    let outcome = match (turn, steering) {
-        (_, false) => Outcome::NextTurn,
-        (None, true) => Outcome::Idle,
-        (Some(turn), true) => {
+    let outcome = match (turn, initial) {
+        (_, Some(outcome)) => outcome,
+        (None, None) => Outcome::Idle,
+        (Some(turn), None) => {
             let started = Instant::now();
             loop {
                 let found = with_services(context, Some(&project), |set, _| {
@@ -447,6 +465,39 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleared_announcement_does_not_hide_delivery() {
+        for state in ["INJECTED", "ACKNOWLEDGED", "QUEUED"] {
+            let row = StoredRecord {
+                id: "message".into(),
+                version: 1,
+                fields: [("delivery_state".into(), JsonValue::String(state.into()))].into(),
+            };
+            assert_eq!(
+                initial_outcome(true, None, Some(&row)),
+                Some(if state == "QUEUED" {
+                    Outcome::Idle
+                } else {
+                    Outcome::Steered
+                })
+            );
+            assert_eq!(
+                initial_outcome(false, None, Some(&row)),
+                Some(Outcome::NextTurn)
+            );
+            for fallback in [None, Some(Outcome::TurnEnded)] {
+                assert_eq!(
+                    observed(Some(&row), fallback),
+                    if state == "QUEUED" {
+                        fallback
+                    } else {
+                        Some(Outcome::Steered)
+                    }
+                );
+            }
+        }
+    }
 
     #[cfg(unix)]
     #[test]

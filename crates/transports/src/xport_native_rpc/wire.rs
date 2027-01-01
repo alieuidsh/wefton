@@ -355,7 +355,10 @@ impl<'a> CodexWire<'a> {
         let bound = RequestBound::Outer(deadline.clone());
         let params = object([(
             "clientInfo",
-            object([("name", text("wefton")), ("version", text("0.1.0"))]),
+            object([
+                ("name", text("wefton")),
+                ("version", text(env!("CARGO_PKG_VERSION"))),
+            ]),
         )]);
         let response = self.channel.request(codex::INITIALIZE, &params, &bound)?;
         for key in ["codexHome", "platformFamily", "platformOs", "userAgent"] {

@@ -150,6 +150,7 @@ pub fn runnable_commands() -> Vec<RunnableCommand> {
         // Anything else (`Installed wefton to ...`) is output prose.
         let head = text.strip_suffix(tail).unwrap_or("").trim();
         let launched = head.is_empty()
+            || program_path(head)
             || head.starts_with("ssh ")
             || (head.starts_with("wsl.exe") && head.ends_with("--"));
         // A bare `wefton` or prose (`wefton CLI`) is skipped: commands
@@ -375,16 +376,24 @@ pub fn shell_segments(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// Find the `wefton` program word in a shell segment and return everything
-/// from it onward. Matches only the bare word, never `wefton_foo` or
-/// `my-wefton`.
+/// Explicit executable paths, excluding URLs and owner/repository slugs.
+fn program_path(prefix: &str) -> bool {
+    prefix.ends_with('/')
+        && !prefix.contains(char::is_whitespace)
+        && !prefix.contains("://")
+        && ["./", "../", "/", "~/", "target/", "bin/"]
+            .iter()
+            .any(|dir| prefix.starts_with(dir))
+}
+
+/// Find the program word, returning a bare command for the shared tokenizer.
 pub fn wefton_tail(segment: &str) -> Option<&str> {
     let bytes = segment.as_bytes();
     for (index, _) in segment.match_indices("wefton") {
         let end = index + "wefton".len();
-        // A `/` on the left is an owner/repo slug (`alieuidsh/wefton ...`),
-        // never an invocation.
-        let left_ok = index == 0 || (!is_word_byte(bytes[index - 1]) && bytes[index - 1] != b'/');
+        let left_ok = index == 0
+            || (!is_word_byte(bytes[index - 1]) && bytes[index - 1] != b'/')
+            || program_path(&segment[..index]);
         let right_ok = end == bytes.len() || !is_word_byte(bytes[end]);
         if left_ok && right_ok {
             return Some(segment[index..].trim());

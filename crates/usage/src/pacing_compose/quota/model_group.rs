@@ -95,6 +95,8 @@ fn listed_name_in(catalog: &[JsonValue], runtime: &str, id: &str) -> Option<Stri
     // Two programs may give different models one id.
     let own = |entry: &JsonValue| {
         text(entry, "cli")
+            .filter(|name| !name.is_empty())
+            .or_else(|| text(entry, "runtime"))
             .is_some_and(|cli| canonical_runtime_id(cli) == canonical_runtime_id(runtime))
     };
     if let Some(name) = catalog
@@ -239,6 +241,24 @@ mod tests {
             ]
             .into(),
         )
+    }
+
+    #[test]
+    fn runtime_namespace_selects_its_own_quota_group() {
+        let mut row = entry("", "Listed", "id", &["high"], &[]);
+        let JsonValue::Object(fields) = &mut row else {
+            unreachable!()
+        };
+        fields.insert("runtime".into(), value("google.agy"));
+        let catalog = [row, entry("grok", "Other", "id", &["high"], &[])];
+        assert_eq!(
+            listed_name_in(&catalog, "agy", "id-high").as_deref(),
+            Some("Listed")
+        );
+        assert_eq!(
+            listed_name_in(&catalog, "xai.grok", "id").as_deref(),
+            Some("Other")
+        );
     }
 
     #[test]

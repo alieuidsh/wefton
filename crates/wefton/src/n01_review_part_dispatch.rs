@@ -1,6 +1,6 @@
 use super::*;
 
-fn review_task_scope_error() -> WeftonError {
+pub(super) fn review_task_scope_error() -> WeftonError {
     failure(
         ErrorCode::NotFound,
         wefton_cli::ui_text::pick(

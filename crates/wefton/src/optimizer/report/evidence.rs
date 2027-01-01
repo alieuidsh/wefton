@@ -178,6 +178,32 @@ struct Turn<'a> {
     tokens_out: Option<u64>,
 }
 
+impl Turn<'_> {
+    fn costs(&self) -> Tokens {
+        // Shared turns don't have per-task counters to apportion.
+        if let [_] = self.task_ids.as_slice() {
+            let input = if self.runtime_id.as_deref() == Some("openai.codex")
+                && self.tokens_providers.as_ref().is_none_or(Vec::is_empty)
+            {
+                self.tokens_in
+                    .zip(self.tokens_cache_read)
+                    .and_then(|(input, cached)| input.checked_sub(cached))
+            } else {
+                self.tokens_in
+            };
+            [
+                input,
+                self.tokens_cache_write,
+                self.tokens_cache_read,
+                self.tokens_out,
+            ]
+            .map(|count| count.map(u128::from))
+        } else {
+            UNKNOWN_TOKENS
+        }
+    }
+}
+
 impl Task {
     fn observe_turn(&mut self, turn: &Turn<'_>, id: &str, costs: Tokens) {
         let prior = self.tokens.get_or_insert([Some(0); 4]);
@@ -305,7 +331,9 @@ pub(super) fn collect(
     scan_snapshot(&dir, end, |snapshot| {
         let mut tasks = HashMap::new();
         snapshot.visit_records("tasks", budget, |row| {
-            if field(&row, "projectId") == Some(project) {
+            if field(&row, "projectId") == Some(project)
+                && !row.fields.contains_key("second_look_of")
+            {
                 let task = load_task(&row);
                 tasks.insert(row.id, task);
             }
@@ -403,27 +431,7 @@ pub(super) fn collect(
                 incomplete_links |= turn
                     .task_ids_total
                     .is_some_and(|total| total > turn.task_ids.len());
-                // Shared turns don't have per-task counters to apportion.
-                let costs = if let [_] = turn.task_ids.as_slice() {
-                    let input = if turn.runtime_id.as_deref() == Some("openai.codex")
-                        && turn.tokens_providers.as_ref().is_none_or(Vec::is_empty)
-                    {
-                        turn.tokens_in
-                            .zip(turn.tokens_cache_read)
-                            .and_then(|(input, cached)| input.checked_sub(cached))
-                    } else {
-                        turn.tokens_in
-                    };
-                    [
-                        input,
-                        turn.tokens_cache_write,
-                        turn.tokens_cache_read,
-                        turn.tokens_out,
-                    ]
-                    .map(|count| count.map(u128::from))
-                } else {
-                    UNKNOWN_TOKENS
-                };
+                let costs = turn.costs();
                 for task_id in &turn.task_ids {
                     if let Some(task) = tasks.get_mut(task_id.as_ref()) {
                         task.observe_turn(&turn, id, costs);
@@ -447,4 +455,134 @@ pub(super) fn collect(
         Ok(())
     })?;
     Ok(())
+}
+
+/// One query on a pinned snapshot. The model is the one that signed the
+/// sampled PASS, even if the seat changed models or was retired later.
+pub(in crate::optimizer) fn second_looks(
+    context: &super::GlobalContext,
+    project: &str,
+    json: bool,
+    out: &mut dyn super::Write,
+) -> Result<super::ExitCode> {
+    use wefton_review_rules::second_look::{Comparison, compare};
+    if !project_id(project) {
+        return Err(super::super::invalid());
+    }
+    #[derive(Default, serde::Serialize)]
+    struct Counts {
+        second_looks: u64,
+        agreed: u64,
+        missed: u64,
+        pending: u64,
+        cancelled: u64,
+        weighted_tokens: Option<f64>,
+    }
+    let mut budget = super::SCAN_ROWS;
+    let mut groups = std::collections::BTreeMap::<String, Counts>::new();
+    let dir = context.data_dir.join("projects").join(project);
+    scan_snapshot(&dir, Instant::now() + super::SCAN_TIME, |snapshot| {
+        let mut samples = HashMap::new();
+        snapshot.visit_records("tasks", &mut budget, |row| {
+            if field(&row, "projectId") == Some(project)
+                && field(&row, "second_look_of").is_some()
+                && let Some(first) = field(&row, "sampleReview")
+            {
+                let verdict = match row.fields.get("reviews") {
+                    Some(JsonValue::Array(rows)) => rows.first().and_then(|v| match v {
+                        JsonValue::Object(v) => match v.get("verdict") {
+                            Some(JsonValue::String(s)) if s == "PASS" || s == "FAIL" => {
+                                Some(compare(s == "PASS"))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                samples.insert(row.id.clone(), (first.to_owned(), verdict, load_task(&row)));
+            }
+            Ok(())
+        })?;
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let mut models = HashMap::new();
+        snapshot.visit_records("review-records", &mut budget, |row| {
+            if let Some(model) = field(&row, "reviewerModel") {
+                models.insert(row.id.clone(), model.to_owned());
+            }
+            Ok(())
+        })?;
+        let mut incomplete = false;
+        snapshot.visit(
+            wefton_usage::scorecard::TURN_COLLECTION,
+            &mut budget,
+            |id, _, body| {
+                let turn: Turn<'_> = serde_json::from_str(body).map_err(unavailable)?;
+                if turn.project_id.as_deref() == Some(project)
+                    && turn.kind.as_deref() == Some("native-rpc")
+                    && turn.action.as_deref() == Some("send_turn")
+                    && turn.turn_id.as_deref().is_some_and(|id| !id.is_empty())
+                {
+                    incomplete |= turn
+                        .task_ids_total
+                        .is_some_and(|count| count > turn.task_ids.len());
+                    for key in &turn.task_ids {
+                        if let Some((_, _, task)) = samples.get_mut(key.as_ref()) {
+                            task.observe_turn(&turn, id, turn.costs());
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        for (first, verdict, task) in samples.into_values() {
+            let model = models.get(&first).map_or("unknown", String::as_str);
+            let counts = groups.entry(model.into()).or_insert_with(|| Counts {
+                weighted_tokens: Some(0.0),
+                ..Counts::default()
+            });
+            match verdict {
+                Some(Comparison::Agrees) => counts.agreed += 1,
+                Some(Comparison::Missed) => counts.missed += 1,
+                None if task.finished => counts.cancelled += 1,
+                None => counts.pending += 1,
+            }
+            counts.second_looks = counts.agreed + counts.missed;
+            counts.weighted_tokens = counts
+                .weighted_tokens
+                .zip(task.weighted_cost.flatten())
+                .filter(|_| !incomplete)
+                .map(|(old, cost)| old + cost as f64 / 100.0);
+        }
+        Ok(())
+    })?;
+    if json {
+        writeln!(
+            out,
+            "{}",
+            serde_json::json!({"project":project,"reviewers":groups})
+        )
+        .map_err(unavailable)?;
+    } else {
+        writeln!(out,"First reviewer model | Second looks | Agreed | Missed | Pending | Cancelled | Extra weighted tokens / 初審模型 | 複審 | 一致 | 漏失 | 進行中 | 取消 | 額外加權權杖").map_err(unavailable)?;
+        for (model, c) in groups {
+            let cost = c
+                .weighted_tokens
+                .map_or_else(|| "unknown / 未知".into(), |v| format!("{v:.2}"));
+            writeln!(
+                out,
+                "{} | {} | {} | {} | {} | {} | {cost}",
+                model.escape_debug(),
+                c.second_looks,
+                c.agreed,
+                c.missed,
+                c.pending,
+                c.cancelled
+            )
+            .map_err(unavailable)?;
+        }
+    }
+    Ok(super::ExitCode::Success)
 }

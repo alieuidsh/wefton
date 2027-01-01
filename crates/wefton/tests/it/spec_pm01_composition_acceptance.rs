@@ -312,3 +312,43 @@ fn cli_context_show_serves_bounded_l2_pages_with_next_page_hint() {
         "/tmp".into(),
     ]));
 }
+
+#[test]
+fn context_role_pages_obey_the_requested_byte_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let read = |args: &[&str]| {
+        crate::harness::ext::wefton_command()
+            .args(["context", "show", "--role", "worker"])
+            .args(args)
+            .env("HOME", tmp.path())
+            .env("WEFTON_DATA_DIR", tmp.path())
+            .output()
+            .unwrap()
+    };
+    for cap in ["0", "1", "bad"] {
+        let out = read(&["--max-bytes", cap]);
+        assert!(!out.status.success() && out.stdout.is_empty(), "cap {cap}");
+    }
+    let full = l2_details("worker").unwrap();
+    let plain = read(&["--max-bytes", "600"]);
+    assert!(plain.status.success() && plain.stdout.len() <= 600);
+    let text = String::from_utf8(plain.stdout).unwrap();
+    let (body, hint) = text.split_once("\n[L2_PAGE_TRUNCATED").unwrap();
+    assert!(full.starts_with(body) && !body.is_empty());
+    assert!(hint.contains(&format!("--offset {}", body.len())));
+    let mut offset = 0;
+    for _ in 0..2 {
+        let out = read(&["--json", "--max-bytes=600", "--offset", &offset.to_string()]);
+        assert!(out.status.success() && out.stdout.len() <= 600);
+        let page: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let next = page["nextOffset"].as_u64().unwrap() as usize;
+        assert!(next > offset && page["offset"] == offset);
+        assert!(
+            page["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(&full[offset..next])
+        );
+        offset = next;
+    }
+}

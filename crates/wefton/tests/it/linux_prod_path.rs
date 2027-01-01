@@ -929,6 +929,20 @@ fn seed_project(
     close(&mut services);
 }
 
+/// Poll a private fixture's project without composing the entire CLI for
+/// every collection. A held reader reuses the connection, but each read
+/// still sees new commits from the installed program.
+fn project_reader(root: &Path) -> wefton_storage::st_store::FileStore {
+    wefton_storage::st_store::open_pinned_file_store(
+        &wefton_storage::st_must_exist::pin_data_dir(root).unwrap(),
+        wefton_storage::st_store::FileStoreOptions {
+            dir: root.join("projects").join(PROJECT),
+            lock_timeout: std::time::Duration::from_secs(5),
+            max_cache_bytes: 0,
+        },
+    )
+}
+
 pub(crate) fn compose(root: &Path) -> wefton_cli::compose::ServiceSet {
     let context = GlobalContext {
         data_dir: root.into(),
@@ -4589,9 +4603,10 @@ fn real_iso_manyseats_twenty_workers_commit_once() {
     if count >= 20 {
         cli(&["settings", "set", "runner.maxConcurrent", "default"]);
     }
-    // Keep the startup burst below the store lock contention threshold.
+    // Three simultaneous admissions can leave a worker waiting for budget
+    // recovery from the turns already held at the barrier on four cores.
     // Every turn still has to overlap every other turn at the barrier.
-    cli(&["settings", "set", "runner.maxStartsPerRound", "3"]);
+    cli(&["settings", "set", "runner.maxStartsPerRound", "2"]);
     let workers: Vec<_> = (1..=20)
         .map(|n| {
             id_in(
@@ -4670,6 +4685,11 @@ fn real_iso_manyseats_twenty_workers_commit_once() {
         root.to_str().unwrap(),
     ]
     .map(str::to_owned);
+    let read_trace = |seat: &Path| {
+        let file = fs::File::open(seat.join(TRACE)).ok()?;
+        let bytes = crate::harness::ext::command_output(file, 8 << 20);
+        String::from_utf8(bytes).ok()
+    };
     let start = Instant::now();
     std::thread::scope(|scope| {
         let run = scope.spawn(|| run_child(&root, args.into(), 80));
@@ -4680,19 +4700,16 @@ fn real_iso_manyseats_twenty_workers_commit_once() {
             .state
             .project_store(PROJECT)
             .unwrap();
-        let mut ready = 0;
-        while start.elapsed() < Duration::from_secs(45) && !run.is_finished() {
-            ready = seats
-                .iter()
-                .filter(|(p, _)| {
-                    fs::read_to_string(p.join(TRACE)).is_ok_and(|s| s.contains("stall-ready"))
-                })
-                .count();
-            if ready == 20 {
-                break;
+        // These traces grow on every heartbeat. Poll one outstanding
+        // arrival, then recheck the entire barrier before releasing anyone.
+        let arrived = |seat: &Path| read_trace(seat).is_some_and(|s| s.contains("stall-ready"));
+        for (seat, _) in &seats {
+            while start.elapsed() < Duration::from_secs(45) && !run.is_finished() && !arrived(seat)
+            {
+                std::thread::sleep(Duration::from_millis(50));
             }
-            std::thread::sleep(Duration::from_millis(50));
         }
+        let ready = seats.iter().filter(|(seat, _)| arrived(seat)).count();
         eprintln!(
             "manyseats {} default={count} ready={ready} elapsed={:?}",
             env!("CARGO_BIN_EXE_wefton"),
@@ -4758,7 +4775,7 @@ fn real_iso_manyseats_twenty_workers_commit_once() {
                 .any(|r| r.fields.get("requestMessageId") == Some(&text(msg))
                     && r.fields.get("agentId") == Some(&text(&id)))
         );
-        let trace = fs::read_to_string(path.join(TRACE)).unwrap();
+        let trace = read_trace(path).expect("worker trace");
         assert_eq!(trace.matches("workerCommit").count(), 1);
         assert_eq!(row.fields["to"], text(&id));
         assert_eq!(row.fields["delivery_state"], text("ACKNOWLEDGED"));

@@ -36,6 +36,7 @@ struct Tree {
     awake: AtomicU64,
     now: AtomicU64,
     cpu: AtomicU64,
+    late_child: AtomicBool,
     readable: AtomicBool,
     signalled: AtomicBool,
 }
@@ -51,6 +52,13 @@ impl wefton_execution_ports::process::ProcessPort for Process {
             .readable
             .load(Ordering::SeqCst)
             .then(|| self.0.cpu.load(Ordering::SeqCst)))
+    }
+    fn tool_cpu_ms(&self, pid: u32) -> Result<Option<u64>, WeftonError> {
+        if self.0.late_child.load(Ordering::SeqCst) {
+            self.tree_cpu_ms(pid)
+        } else {
+            Ok(None)
+        }
     }
     // Records only: no process is ever signalled by this test.
     fn signal_tree(
@@ -207,6 +215,47 @@ fn run(tree: &Tree, service: &RunnerService, from: u64, until: u64, cpu_ms: u64)
 }
 
 #[test]
+fn runner_status_requires_a_current_tool_for_busy_descendants() {
+    let (tree, state) = stored(true);
+    let actor = "human:test";
+    let service = started(&tree, &state);
+    let set_tool = |since: Option<u64>| {
+        let mut row = state.store.get_rec("runner-running", "p:agent_a").unwrap();
+        let time = |at| JsonValue::Number(JsonNumber::Unsigned(at));
+        row.fields.insert("started_at".into(), time(START));
+        row.fields.insert("last_activity_at".into(), time(START));
+        row.fields
+            .insert("tool_since_ms".into(), since.map_or(JsonValue::Null, time));
+        state.store.put("runner-running", row);
+    };
+    let status = || {
+        let result = wefton_agents::runner_svc::runner_status(&service, "p", actor).unwrap();
+        assert!(!result.running[0].stalled);
+        result.running[0].work
+    };
+    // Even a host crediting a late helper with all the CPU cannot prove a tool started.
+    tree.late_child.store(true, Ordering::SeqCst);
+    set_tool(None);
+    run(&tree, &service, 1, 3, 50_000);
+    assert_eq!(status(), Some(false));
+    set_tool(Some(START - 1));
+    assert_eq!(status(), Some(false));
+    set_tool(Some(START + 3 * MINUTE + 1));
+    assert_eq!(status(), Some(false));
+    // A foreground tool reported by the runtime needs no inference from process age.
+    tree.late_child.store(false, Ordering::SeqCst);
+    set_tool(Some(START + 3 * MINUTE));
+    run(&tree, &service, 4, 5, 50_000);
+    assert_eq!(status(), Some(true));
+    set_tool(None);
+    assert_eq!(status(), Some(false));
+    tree.now.store(START + 7 * MINUTE, Ordering::SeqCst);
+    set_tool(Some(START + 3 * MINUTE));
+    let result = wefton_agents::runner_svc::runner_status(&service, "p", actor).unwrap();
+    assert_eq!(result.running[0].work, None);
+}
+
+#[test]
 fn a_working_tree_is_left_alone_until_it_has_waited_the_limit() {
     let (tree, service) = rig(true);
     run(&tree, &service, 1, 180, 50_000);
@@ -292,4 +341,108 @@ fn a_clock_put_back_does_not_hold_up_the_limit() {
         }
     }
     panic!("a clock put back held the limit up");
+}
+
+#[test]
+fn runner_status_ignores_a_shortening_flag_left_after_compaction() {
+    use wefton_execution_ports::clock::ClockPort;
+    use wefton_usage::accounting::{
+        ReceiptOpenRequest, ReceiptOutcome, ReceiptPurpose, compaction_attempt, open_receipt,
+        receipt_store,
+    };
+    let (tree, state) = stored(false);
+    let actor = "human:test";
+    let service = started(&tree, &state);
+    let clock = Clock(tree.clone());
+    let mut turn = state.store.get_rec("runner-running", "p:agent_a").unwrap();
+    turn.fields.extend([
+        (
+            "started_at".into(),
+            JsonValue::Number(JsonNumber::Unsigned(START)),
+        ),
+        ("run_id".into(), JsonValue::String("r1".into())),
+        ("message_id".into(), JsonValue::String("m1".into())),
+        ("shortening_context".into(), JsonValue::Bool(true)),
+    ]);
+    state.store.put("runner-running", turn.clone());
+    let receipt = open_receipt(
+        &receipt_store(state.clone()),
+        &ReceiptOpenRequest {
+            project_id: "p".into(),
+            agent_id: "agent_a".into(),
+            run_id: Some("r1".into()),
+            request_id: Some("m1".into()),
+            attempt_id: Some(compaction_attempt("m1")),
+            collector_instance_id: None,
+            purpose: ReceiptPurpose::Compaction,
+            started_at: None,
+            task_id: None,
+            runtime: None,
+            host_id: None,
+            session_id: None,
+            turn_id: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let status = || {
+        wefton_agents::runner_svc::runner_status(&service, "p", actor)
+            .unwrap()
+            .running
+            .remove(0)
+    };
+    tree.now.store(
+        START + wefton_agents::runner_svc::stall::stalled_threshold_ms(&service),
+        Ordering::SeqCst,
+    );
+    let active = status();
+    assert!(active.shortening_context && !active.stalled);
+    turn.fields
+        .insert("run_id".into(), JsonValue::String("other".into()));
+    state.store.put("runner-running", turn.clone());
+    assert!(!status().shortening_context);
+    turn.fields
+        .insert("run_id".into(), JsonValue::String("r1".into()));
+    state.store.put("runner-running", turn);
+    // Leave the hint set, just as if the host's clear hit a busy store.
+    receipt.mark_degraded("refused").unwrap();
+    assert!(status().stalled);
+    receipt.finish(ReceiptOutcome::Failed, clock.now()).unwrap();
+    let ended = status();
+    assert!(!ended.shortening_context && ended.stalled);
+}
+
+#[cfg(feature = "stall-zero-c")]
+#[test]
+fn runner_board_tracks_a_live_tool_turn_without_a_dispatch() {
+    let (tree, state) = stored(true);
+    let actor = "human:test";
+    let service = started(&tree, &state).with_project_owner("p", Some(actor.into()));
+    state.store.put(
+        "agents",
+        StoredRecord {
+            id: "agent_a".into(),
+            version: 1,
+            fields: BTreeMap::from([("projectId".into(), JsonValue::String("p".into()))]),
+        },
+    );
+    let mut turn = state.store.get_rec("runner-running", "p:agent_a").unwrap();
+    let number = JsonValue::Number(JsonNumber::Unsigned(START));
+    for key in ["started_at", "last_activity_at", "tool_since_ms"] {
+        turn.fields.insert(key.into(), number.clone());
+    }
+    state.store.put("runner-running", turn);
+    let board = || {
+        wefton_agents::runner_svc::runner_board(&service, "p", actor)
+            .unwrap()
+            .1
+            .unwrap()
+    };
+    let active = board();
+    let agent = &active.agents[0];
+    assert_eq!(agent.state, "running");
+    assert_eq!(agent.state_since, Some(START));
+    assert_eq!(agent.last_activity_at, Some(START));
+    tree.signalled.store(true, Ordering::SeqCst);
+    assert_eq!(board().agents[0].state, "idle");
 }

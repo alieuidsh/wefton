@@ -75,9 +75,17 @@ elif job == "loss":
         call("text_buffer_set_text", buffer, "second", -1)
         return 0
 
+    @c.CFUNCTYPE(I, P)
+    def add_suffix(_):
+        call("text_buffer_insert_at_cursor", buffer, "+", -1)
+        return 0
+
     def changed(*_):
-        if call("text_buffer_get_char_count", buffer, result=I) == 13:
+        count = call("text_buffer_get_char_count", buffer, result=I)
+        if count == 13:
             gtk.g_timeout_add(I(50), lose_line, P())
+        elif count == 7:
+            gtk.g_timeout_add(I(50), add_suffix, P())
         return 0
 
     bind(buffer, "changed", changed)

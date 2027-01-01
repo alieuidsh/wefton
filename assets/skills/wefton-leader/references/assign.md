@@ -1,6 +1,6 @@
 # Give one seat a task
 
-For a saved task, create an idle worker with `--seat` instead of giving a task title. Immediately open one reviewer seat using the queue command. Pick a signed-in vendor with allowance left that wrote none of the tasks. If the worker asks to split the task, reply to keep the same worker or open separate tasks and cancel the original.
+For a saved task, create an idle worker with `--seat` instead of giving a task title. If no suitable reviewer seat is idle or on its way, open one using the queue command. Prefer a signed-in vendor with allowance left that wrote none of the tasks. With just one vendor, get consent for same-vendor review and set review.diversity to prefer as in the first-run guide. Use a separate reviewer seat on the same runtime. Both seats share quota. If the worker asks to split the task, reply to keep the same worker or open separate tasks and cancel the original.
 
 Keep the brief within 4,096 bytes. Put long specifications or findings in a repository file, project memory or a library. Link the source in the brief.
 Use the returned agentId for every agent actor, including a bound leader. Seat names work for the agent and name flags and for messages. Export WEFTON_PROJECT to omit the project flag, but keep the actor. Replace demo, agent_lead and task-7 throughout. The seat needs a ready runtime.

@@ -6,7 +6,7 @@ The default task allowance is 20 model calls with no token cap. At dispatch_budg
 - `wefton usage alerts --project demo` — See warnings before launching. Avoid using stale readings.
 - `wefton usage report --project demo --group-by runtime` — Compare input and cache by runtime. Avoid inferring actual cost from raw input.
 - `wefton scorecard --project demo --actor agent:agent_lead --since 24h` — Compare recent outcomes. Avoid conclusions from small samples.
-- `wefton runtime-hold clear --pool codex --project demo --actor human:you` — Only after the person verifies recovery. Never bypass an active limit.
+- `wefton runtime-hold clear --pool openai.codex --group default --actor human:you` — Wait for automatic retry at reset. Only clear early after the person verifies recovery. Copy the pool and group from runner status. Adding `--project` also lifts pacing.
 - `wefton settings set task_budget '{"max_model_calls":40}' --project demo --actor agent:agent_lead` — Raise the project default with approval. Avoid extending a loop that makes no progress.
 
 More topics for `wefton guide` — [Choose a model for the next turn](models.md), [A job is stuck](stuck.md).

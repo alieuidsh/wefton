@@ -71,6 +71,240 @@ fn status_json(h: &Prod, actor: &str) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+fn lease(h: &Prod) -> wefton_state_ports::store::StoredRecord {
+    h.state_inputs()
+        .state
+        .project_store(PROJECT)
+        .unwrap()
+        .get("leases", PROJECT)
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn explicit_leader_commands_write_only_the_grant_they_print() {
+    let h = rig();
+    let actor = holder_actor(LEADER);
+    for action in ["acquire", "renew"] {
+        let out = run_wefton(
+            h.data_dir(),
+            &[
+                "leader",
+                action,
+                "--agent",
+                LEADER,
+                "--project",
+                PROJECT,
+                "--actor",
+                &actor,
+                "--ttl",
+                "180",
+            ],
+        );
+        assert!(out.status.success(), "{}", out.stderr_str());
+        let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = lease(&h);
+        assert_eq!(
+            row.fields["expiresAt"],
+            text(answer["expiresAt"].as_str().unwrap()),
+            "{action}"
+        );
+        let renewed = h
+            .state_inputs()
+            .state
+            .audit()
+            .read_tail(20, &mut |_| {})
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.action == "leader.renewed")
+            .count();
+        assert_eq!(renewed, usize::from(action == "renew"), "{action}");
+    }
+}
+
+#[test]
+fn mail_reads_refresh_only_the_live_holders_lease() {
+    use wefton_foundation::core_error::JsonValue;
+    use wefton_state_ports::store::InsertRecord;
+    let h = rig();
+    let actor = holder_actor(LEADER);
+    assert!(acquire(&h, LEADER, &actor, Some("180")).status.success());
+    let message = "msg_0000000000000000000000000000aa01";
+    h.state_inputs()
+        .state
+        .project_store(PROJECT)
+        .unwrap()
+        .insert(
+            "messages",
+            &InsertRecord {
+                id: message.into(),
+                fields: [
+                    ("project_id".into(), text(PROJECT)),
+                    ("to".into(), text(LEADER)),
+                    ("from".into(), text(AUTHOR)),
+                    ("delivery_state".into(), text("ACKNOWLEDGED")),
+                    ("seq".into(), crate::harness::review_loop::number(1)),
+                    ("queued_at".into(), text("2026-12-31T00:00:00.000Z")),
+                    (
+                        "body".into(),
+                        JsonValue::Object([("text".into(), text("hello"))].into()),
+                    ),
+                ]
+                .into(),
+            },
+        )
+        .unwrap();
+    for command in [
+        &["inbox"][..],
+        &["message", "show", message],
+        &["runner", "status"],
+    ] {
+        for reader in ["human:observer", actor.as_str()] {
+            let before = lease(&h);
+            let mut args = command.to_vec();
+            args.extend(["--project", PROJECT, "--actor", reader]);
+            let out = run_wefton(h.data_dir(), &args);
+            assert!(out.status.success(), "{args:?}: {}", out.stderr_str());
+            let after = lease(&h);
+            assert_eq!(
+                after.version,
+                before.version + u64::from(reader == actor),
+                "{args:?}"
+            );
+            assert_eq!(after.fields["ttlMs"], before.fields["ttlMs"]);
+        }
+    }
+}
+
+#[test]
+fn bound_holder_refreshes_without_an_actor_flag() {
+    let h = rig();
+    assert!(
+        acquire(&h, LEADER, &holder_actor(LEADER), None)
+            .status
+            .success()
+    );
+    for id in [AUTHOR, LEADER] {
+        let before = lease(&h);
+        let mut command = crate::harness::mcp_cmd::isolated_command(h.data_dir(), h.data_dir());
+        command
+            .env("WEFTON_AGENT_ID", id)
+            .args(["task", "list", "--project", PROJECT]);
+        let result = crate::harness::ext::run_command_timeout(
+            &mut command,
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(lease(&h).version > before.version, id == LEADER);
+    }
+}
+
+#[test]
+fn mcp_renews_once_for_success_and_never_for_refusals() {
+    use std::time::Duration;
+    use wefton_process::bounded::{BoundedSpec, BoundedStdin, run_bounded};
+    let h = rig();
+    let actor = holder_actor(LEADER);
+    assert!(acquire(&h, LEADER, &actor, None).status.success());
+    let call = |name: &str, args: &[&str], refused: bool| {
+        let before = lease(&h);
+        let mut args = args.to_vec();
+        args.extend(["--actor", &actor, "--project", PROJECT]);
+        let request = serde_json::json!({
+            "jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":{"name":name,"arguments":{"args":args}}
+        });
+        let root = h.data_dir().to_str().unwrap();
+        let result = run_bounded(BoundedSpec {
+            program: env!("CARGO_BIN_EXE_wefton").into(),
+            args: ["mcp", "--mcp-surface", "legacy", "--data-dir", root]
+                .map(String::from)
+                .into(),
+            env: [
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("HOME".into(), root.into()),
+                (
+                    crate::harness::ext::RUNNER_AUTO_START_ENV.into(),
+                    "0".into(),
+                ),
+            ]
+            .into(),
+            cwd: h.data_dir().into(),
+            stdin: BoundedStdin::Bytes(format!("{request}\n").into_bytes()),
+            timeout: Duration::from_secs(30),
+            cleanup: Duration::from_secs(5),
+            max_output: 65536,
+            stdout_cap: 32768,
+            stderr_cap: 32768,
+            appcontainer_sid: None,
+        });
+        assert_eq!(result.exit_code(), Some(0), "{result:?}");
+        let reply: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(reply["result"]["isError"], refused, "{reply}");
+        assert_eq!(
+            lease(&h).version,
+            before.version + u64::from(!refused),
+            "{request}"
+        );
+    };
+    call("wait", &["--since", "m1.a2", "--timeout", "1"], true);
+    call("task", &["list", "--bogus"], true);
+    call("task", &["list"], false);
+    call("leader", &["renew", "--agent", LEADER], false);
+}
+
+#[test]
+fn project_help_does_not_extend_a_lease() {
+    let h = rig();
+    let actor = holder_actor(LEADER);
+    assert!(acquire(&h, LEADER, &actor, None).status.success());
+    let before = lease(&h);
+    let out = run_wefton(
+        h.data_dir(),
+        &[
+            "task",
+            "list",
+            "--project",
+            PROJECT,
+            "--actor",
+            &actor,
+            "--help",
+        ],
+    );
+    assert!(out.status.success(), "{}", out.stderr_str());
+    assert_eq!(lease(&h).version, before.version);
+}
+
+#[test]
+fn refused_wait_does_not_extend_the_holders_lease() {
+    let h = rig();
+    let actor = holder_actor(LEADER);
+    assert!(acquire(&h, LEADER, &actor, None).status.success());
+    let before = lease(&h);
+    let out = run_wefton(
+        h.data_dir(),
+        &[
+            "wait",
+            "--actor",
+            &actor,
+            "--project",
+            PROJECT,
+            "--since",
+            "m1.a2",
+            "--timeout",
+            "1",
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(
+        out.stderr_str().contains("wait_cursor_invalid"),
+        "{}",
+        out.stderr_str()
+    );
+    assert_eq!(lease(&h).version, before.version);
+}
+
 #[test]
 fn leaselife_default_lease_lasts_fifteen_minutes() {
     let h = rig();

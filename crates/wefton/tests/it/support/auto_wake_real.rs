@@ -417,6 +417,91 @@ fn c5_quota_hold_waits() {
     assert!(store.list("runs", &|_| true).unwrap().is_empty());
 }
 #[test]
+fn runner_counts_a_foreground_route_without_a_reserved_run() {
+    use wefton_execution_ports::runner_host::RunnerHostPort;
+    let Some(f) = Fixture::new() else { return };
+    let store = store(&f);
+    let set = f.run(&[
+        "settings",
+        "set",
+        "runner.maxConcurrent",
+        "1",
+        "--actor",
+        "human:test",
+    ]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let a = "agent_10000000000000000000000000000001";
+    let b = "agent_10000000000000000000000000000002";
+    let first = "msg_00000000000000000000000000000031";
+    let second = "msg_00000000000000000000000000000032";
+    let turn = "turn_00000000000000000000000000000033";
+    let run = "run_00000000000000000000000000000034";
+    agent(&f, &store, a, "worker", true);
+    agent(&f, &store, b, "worker", false);
+    message(&store, a, first, "TASK_ASSIGN", "", 1);
+    message(&store, b, second, "TASK_ASSIGN", "", 2);
+    // A foreground session owns its message without a runner child.
+    let pid = std::process::id();
+    let start = wefton_process::native_runner_host(None)
+        .unwrap()
+        .route_process_start_identity(pid, Duration::from_secs(2))
+        .unwrap()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let number = |n| JsonValue::Number(JsonNumber::Unsigned(n));
+    store
+        .insert(
+            "message-route-runs",
+            &InsertRecord {
+                id: turn.into(),
+                fields: [
+                    ("run_id".into(), text(run)),
+                    ("message_id".into(), text(first)),
+                    ("status".into(), text("running")),
+                    ("pid".into(), number(u64::from(pid))),
+                    ("start_secs".into(), number(start.as_secs())),
+                    (
+                        "start_nanos".into(),
+                        number(u64::from(start.subsec_nanos())),
+                    ),
+                ]
+                .into(),
+            },
+        )
+        .unwrap();
+    store
+        .update("messages", first, None, &mut |row| {
+            row.fields.insert("delivery_state".into(), text("ROUTED"));
+            row.fields.insert("route_turn_id".into(), text(turn));
+            row.fields.insert("route_run_id".into(), text(run));
+            Ok(None)
+        })
+        .unwrap();
+    let result = f.run(&["runner", "run", "--once"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let status = f.run(&["runner", "status", "--json"]);
+    let json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert!(
+        json["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["agent_id"] == b && row["reason"] == "limit_global"),
+        "{json}"
+    );
+    assert!(store.list("runs", &|_| true).unwrap().is_empty());
+}
+
+#[test]
 fn c2_two_start_third_waits() {
     let Some(f) = Fixture::new() else { return };
     println!("data directory: {}", f.data.display());
@@ -529,6 +614,7 @@ impl wefton_state_ports::store::StatePorts for ScopedState {
 #[test]
 fn daemon_test_entry() {
     let Ok(data) = std::env::var("WAKE_TEST_DATA") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let project = std::env::var("WAKE_TEST_PROJECT").unwrap();

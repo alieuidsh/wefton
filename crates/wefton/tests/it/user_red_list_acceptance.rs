@@ -293,6 +293,7 @@ fn cli_add_list_remove_persists_audits_and_refuses_sandbox_worker_mode() {
 #[test]
 fn real_iso_user_red_list_entry_hides_project_and_reveals_after_remove() {
     if !bwrap_usable() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let temp = wefton_testkit::InView::new();
@@ -395,6 +396,7 @@ fn real_iso_user_red_list_entry_added_by_link_hides_target() {
     use std::os::unix::fs::symlink;
 
     if !bwrap_usable() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let temp = wefton_testkit::InView::new();
@@ -1009,6 +1011,7 @@ fn real_iso_user_red_list_refused_inside_real_bubblewrap() {
     use wefton_contracts::isolation_plan::{MountAccess, MountPlanEntry};
 
     if !bwrap_usable() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let temp = wefton_testkit::InView::new();

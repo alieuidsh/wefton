@@ -1,7 +1,6 @@
 use super::{
     AuditLog, audit_io_error, genesis_hash, integrity, parent, record_hash, sync_directory,
 };
-use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wefton_foundation::core_error::{JsonNumber, JsonValue, WeftonError};
@@ -46,10 +45,10 @@ fn invalid() -> WeftonError {
 fn io() -> WeftonError {
     audit_io_error("audit_write_failed")
 }
+const MANIFEST_FILE: &str = "audit-segments.json";
 fn manifest_path(log: &AuditLog) -> Result<std::path::PathBuf, WeftonError> {
-    Ok(parent(log)?.join("audit-segments.json"))
+    Ok(parent(log)?.join(MANIFEST_FILE))
 }
-static MANIFEST_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(super) fn segment_dir(log: &AuditLog) -> Result<std::path::PathBuf, WeftonError> {
     let dir = parent(log)?.join("audit-segments");
     match std::fs::symlink_metadata(&dir) {
@@ -216,27 +215,30 @@ fn manifest_value(manifest: &Manifest) -> serde_json::Value {
 }
 
 fn save(log: &AuditLog, manifest: &Manifest) -> Result<(), WeftonError> {
-    let value = manifest_value(manifest);
-    let path = manifest_path(log)?;
-    let id = MANIFEST_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = parent(log)?.join(format!(
-        "audit-segments.json.tmp.{}.{id}",
-        std::process::id()
-    ));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp).map_err(|_| io())?;
-    serde_json::to_writer(&mut file, &value).map_err(|_| io())?;
-    file.write_all(b"\n").map_err(|_| io())?;
-    file.sync_all().map_err(|_| io())?;
-    rename(&tmp, &path)?;
-    sync_directory(parent(log)?)
+    let dir = parent(log)?;
+    crate::st_store::replace_json(dir, MANIFEST_FILE, &manifest_value(manifest))
+        .map_err(|_| io())?;
+    sync_directory(dir)
 }
+
+#[cfg(test)]
+#[test]
+fn failed_manifest_replacement_removes_its_temp() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = super::open_audit_log(super::AuditLogOptions {
+        file: dir.path().join("audit.log"),
+        lock_timeout: Duration::ZERO,
+        max_segment_bytes: 4096,
+    });
+    let destination = manifest_path(&log).unwrap();
+    std::fs::create_dir(&destination).unwrap();
+    assert_eq!(save(&log, &Manifest::default()).unwrap_err(), io());
+    assert_eq!(dir.path().read_dir().unwrap().take(2).count(), 1);
+    std::fs::remove_dir(&destination).unwrap();
+    save(&log, &Manifest::default()).unwrap();
+    assert!(destination.is_file());
+}
+
 pub(super) fn scan(
     bytes: &[u8],
     seq: &mut u64,
@@ -566,7 +568,7 @@ pub fn prune_sealed_segments_pinned(
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(pinned_io(error)),
     };
-    let raw = root.read("audit-segments.json");
+    let raw = root.read(MANIFEST_FILE);
     let read_error = raw.as_ref().err().map(io::Error::to_string);
     let mut manifest = decode_manifest(
         raw,
@@ -576,8 +578,7 @@ pub fn prune_sealed_segments_pinned(
     let save = |manifest: &Manifest| {
         let mut bytes = serde_json::to_vec(&manifest_value(manifest)).map_err(|_| invalid())?;
         bytes.push(b'\n');
-        root.replace("audit-segments.json", &bytes)
-            .map_err(pinned_io)
+        root.replace(MANIFEST_FILE, &bytes).map_err(pinned_io)
     };
     if root.names().map_err(pinned_io)?.iter().any(|name| {
         (name.starts_with("audit-")

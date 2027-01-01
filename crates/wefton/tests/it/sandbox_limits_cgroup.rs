@@ -2,9 +2,14 @@
 //! read its cgroup limits from /sys/fs/cgroup while it lives.
 #![cfg(target_os = "linux")]
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+/// Only the `test-runtime` poll below stamps instants.
+#[cfg(feature = "test-runtime")]
+use std::time::Instant;
 
-/// PIDs whose command line contains `needle`.
+/// PIDs whose command line contains `needle`. Only the `test-runtime`
+/// scoped-tools tests below poll for helpers.
+#[cfg(feature = "test-runtime")]
 pub(crate) fn pids_with_cmdline(needle: &str) -> Vec<u32> {
     let mut found = Vec::new();
     let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -30,7 +35,9 @@ pub(crate) fn pids_with_cmdline(needle: &str) -> Vec<u32> {
 }
 
 /// Poll until a process with `needle` in its command line exists, or the
-/// timeout passes. Returns whatever matched (possibly empty).
+/// timeout passes. Returns whatever matched (possibly empty). Only the
+/// `test-runtime` scoped-tools tests below poll.
+#[cfg(feature = "test-runtime")]
 pub(crate) fn poll_for_cmdline(needle: &str, timeout: Duration) -> Vec<u32> {
     let end = Instant::now() + timeout;
     loop {

@@ -35,7 +35,7 @@ pub enum BoundedStdin {
     Bytes(Vec<u8>),
     File(std::fs::File),
     /// Bytes for a child that answers only while its input stays open: the
-    /// pipe is closed once a whole stdout line carries `until` as a whole
+    /// pipe is closed once a whole stdout line or frame carries `until` as a whole
     /// id (see `until_line_matches`), or when the child is done. On
     /// Windows the pipe is closed after the bytes.
     Held {
@@ -113,13 +113,18 @@ impl BoundedOutcome {
     }
 }
 
-/// Whether one complete output line carries the held-stdin end mark: the
-/// usage probe's `"id":N` mark matches only as a whole id (id 20 never
-/// matches `"id":2`) on a whole line. A mark that starts or ends in
-/// digits never matches inside a longer number. Both the Linux stream
-/// watcher below and the Windows `line_holds` sibling decide through
-/// this, so the two never disagree.
+/// Both the Linux watcher and Windows line reader match a probe id only
+/// at the top level of a complete JSON object. Other marks are literal.
 pub fn until_line_matches(line: &[u8], marker: &[u8]) -> bool {
+    if let Some(id) = marker_id(marker) {
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            id: u64,
+        }
+        // Serde also accepts a sequence for a struct. Only objects are replies.
+        return line.trim_ascii_start().starts_with(b"{")
+            && serde_json::from_slice::<Reply>(line).is_ok_and(|reply| reply.id == id);
+    }
     if marker.is_empty() || line.len() < marker.len() {
         return false;
     }
@@ -135,159 +140,94 @@ pub fn until_line_matches(line: &[u8], marker: &[u8]) -> bool {
     })
 }
 
-/// The longest unfinished line the held-stdin watcher keeps: the probe's
-/// answer is one short JSON line, so a longer fragment without a newline
-/// is not it, and the tail stays bounded however long the child runs.
-#[cfg(not(windows))]
-const MAX_HELD_LINE: usize = 64 * 1024;
-
-/// The id digits a held-stdin marker waits for: `"id":2` waits for 2.
-/// A marker of another shape waits for nothing framed.
-#[cfg(not(windows))]
-fn marker_id(marker: &[u8]) -> Option<&[u8]> {
-    let at = marker.iter().rposition(|byte| *byte == b':')?;
-    let (head, digits) = marker.split_at(at);
-    let digits = digits.get(1..)?;
-    if !head.ends_with(b"\"id\"") || digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+fn marker_id(marker: &[u8]) -> Option<u64> {
+    let digits = marker.strip_prefix(br#""id":"#)?.trim_ascii();
+    if !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    Some(digits)
+    std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
-/// Whether a complete framed body answers the awaited id: `"id"` followed
-/// by the same digits, with any white space around the colon, as whole
-/// numbers on both sides.
 #[cfg(not(windows))]
-fn framed_id_matches(body: &[u8], digits: &[u8]) -> bool {
-    let mut at = 0;
-    while let Some(found) = body
-        .get(at..)
-        .and_then(|rest| rest.windows(4).position(|window| window == b"\"id\""))
-    {
-        let mut pos = at + found + 4;
-        while body.get(pos).is_some_and(u8::is_ascii_whitespace) {
-            pos += 1;
-        }
-        if body.get(pos) != Some(&b':') {
-            at = at + found + 1;
-            continue;
-        }
-        pos += 1;
-        while body.get(pos).is_some_and(u8::is_ascii_whitespace) {
-            pos += 1;
-        }
-        let start = pos;
-        while body.get(pos).is_some_and(u8::is_ascii_digit) {
-            pos += 1;
-        }
-        // The char before `"id"` and after the digits is never a digit or
-        // part of a longer key: id 2 never matches `"idx":2` or `"id":20`.
-        let head_ok = at + found == 0 || !body[at + found - 1].is_ascii_alphanumeric();
-        if head_ok && body.get(start..pos) == Some(digits) {
-            return true;
-        }
-        at = at + found + 1;
-    }
-    false
+#[derive(Default)]
+enum ReplyPart {
+    #[default]
+    Line,
+    Headers(usize),
+    Body(usize),
 }
 
-/// Scan `tail` for a complete `Content-Length` frame answering the
-/// marker: headers, then exactly the named number of body bytes (the
-/// length counts bytes), with or without a line break after the body.
-/// Only a complete frame with the awaited id counts; a partial frame or
-/// another id keeps the input open. Also reports where the first
-/// unfinished frame starts, so its bytes are never drained as lines.
+/// Consume bytes once. Inside a frame, even a complete JSON line may
+/// just be part of a larger object. Wait for the declared byte count.
 #[cfg(not(windows))]
-fn scan_frames(tail: &[u8], marker: &[u8]) -> (bool, Option<usize>) {
-    let Some(digits) = marker_id(marker) else {
-        return (false, None);
-    };
-    let mut at = 0;
-    let mut unfinished = None;
-    while let Some(found) = tail.get(at..).and_then(|rest| {
-        rest.windows(15)
-            .position(|window| window.eq_ignore_ascii_case(b"content-length:"))
-    }) {
-        let header_at = at + found;
-        let head = header_at + 15;
-        let rest = &tail[head..];
-        // The header block ends at the first empty line.
-        let mut end = None;
-        let mut scan = 0;
-        while scan < rest.len() {
-            if rest[scan..].starts_with(b"\r\n\r\n") {
-                end = Some((scan, 4));
-                break;
-            }
-            if rest[scan] == b'\n' && rest.get(scan + 1) == Some(&b'\n') {
-                end = Some((scan, 2));
-                break;
-            }
-            scan += 1;
-        }
-        let Some((len_end, sep)) = end else {
-            unfinished = unfinished.or(Some(header_at));
-            at = head;
-            continue;
-        };
-        let line = rest[..len_end]
-            .split(|byte| *byte == b'\r' || *byte == b'\n')
-            .next()
-            .unwrap_or_default();
-        let mut length = 0usize;
-        let mut digit_count = 0u32;
-        let mut bad = false;
-        for byte in line.iter().filter(|byte| !byte.is_ascii_whitespace()) {
-            let Some(digit) = byte.checked_sub(b'0').filter(|_| byte.is_ascii_digit()) else {
-                bad = true;
-                break;
+#[derive(Default)]
+struct ReplyWatch {
+    part: ReplyPart,
+    tail: Vec<u8>,
+}
+
+#[cfg(not(windows))]
+impl ReplyWatch {
+    fn push(&mut self, mut bytes: &[u8], marker: &[u8]) -> bool {
+        while !bytes.is_empty() {
+            let count = match self.part {
+                ReplyPart::Body(len) => (len - self.tail.len()).min(bytes.len()),
+                _ => bytes
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .map_or(bytes.len(), |i| i + 1),
             };
-            digit_count += 1;
-            match length
-                .checked_mul(10)
-                .and_then(|length| length.checked_add(usize::from(digit)))
-            {
-                Some(next) => length = next,
-                None => {
-                    bad = true;
-                    break;
+            self.tail.extend_from_slice(&bytes[..count]);
+            bytes = &bytes[count..];
+            match self.part {
+                ReplyPart::Body(len) => {
+                    if self.tail.len() < len {
+                        return false;
+                    }
+                    if until_line_matches(&self.tail, marker) {
+                        return true;
+                    }
+                    self.part = ReplyPart::Line;
+                }
+                _ if !self.tail.ends_with(b"\n") => return false,
+                ReplyPart::Headers(len) => {
+                    if self.tail.trim_ascii().is_empty() {
+                        self.part = if len == 0 {
+                            ReplyPart::Line
+                        } else {
+                            ReplyPart::Body(len)
+                        };
+                    }
+                }
+                ReplyPart::Line => {
+                    let line = &self.tail[..self.tail.len() - 1];
+                    if marker_id(marker).is_some()
+                        && let Some((header, value)) = line
+                            .trim_ascii_start()
+                            .split_at_checked(b"Content-Length:".len())
+                        && header.eq_ignore_ascii_case(b"Content-Length:")
+                        && let Some(len) = std::str::from_utf8(value.trim_ascii())
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                    {
+                        self.part = ReplyPart::Headers(len);
+                    } else if until_line_matches(line, marker) {
+                        return true;
+                    }
                 }
             }
+            self.tail.clear();
         }
-        if bad || digit_count == 0 {
-            at = head;
-            continue;
-        }
-        let body_at = head + len_end + sep;
-        let body_end = body_at.saturating_add(length);
-        if body_end > tail.len() {
-            // A frame cut across reads: wait for its rest.
-            unfinished = unfinished.or(Some(header_at));
-            at = head;
-            continue;
-        }
-        if framed_id_matches(&tail[body_at..body_end], digits) {
-            return (true, None);
-        }
-        at = body_end;
+        false
     }
-    (false, unfinished)
 }
 
-/// Where the newest possibly unfinished frame starts, so an overlong tail
-/// keeps it and drops only older bytes.
-#[cfg(not(windows))]
-fn last_frame_start(tail: &[u8]) -> Option<usize> {
-    tail.windows(15)
-        .rposition(|window| window.eq_ignore_ascii_case(b"content-length:"))
-}
-
-/// Says once when the marker has passed through on a whole line.
 #[cfg(not(windows))]
 struct Watched<R> {
     inner: R,
     answered: Option<(std::sync::mpsc::Sender<()>, Vec<u8>)>,
-    tail: Vec<u8>,
+    watch: ReplyWatch,
+    remaining: usize,
 }
 
 #[cfg(not(windows))]
@@ -295,36 +235,19 @@ impl<R: Read> Read for Watched<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let read = self.inner.read(buffer)?;
         if let Some((sender, marker)) = &self.answered {
-            self.tail.extend_from_slice(&buffer[..read]);
-            let complete = self
-                .tail
-                .iter()
-                .rposition(|byte| *byte == b'\n')
-                .map_or(0, |at| at + 1);
-            let (framed, unfinished) = scan_frames(&self.tail, marker);
-            let seen = framed
-                || self.tail[..complete]
-                    .split(|byte| *byte == b'\n')
-                    .any(|line| until_line_matches(line, marker));
+            // Observe exactly the prefix retained by the capture worker.
+            let take = read.min(self.remaining);
+            self.remaining -= take;
+            let seen = self.watch.push(&buffer[..take], marker);
             if seen {
                 let _ = sender.send(());
+            }
+            // Once stdout overflows, no complete answer can be captured.
+            // Disconnect the writer so a child waiting for EOF can finish
+            // and report overflow instead of timing out.
+            if seen || take < read {
                 self.answered = None;
-                self.tail = Vec::new();
-            } else {
-                // Complete lines drain, but never the bytes of a frame
-                // still on its way.
-                let keep = unfinished.unwrap_or(complete).min(complete);
-                self.tail.drain(..keep);
-                if self.tail.len() > MAX_HELD_LINE {
-                    // A frame without any line break may still be on
-                    // its way: keep it from its newest header.
-                    match last_frame_start(&self.tail) {
-                        Some(at) if at > 0 => {
-                            self.tail.drain(..at);
-                        }
-                        _ => self.tail.clear(),
-                    }
-                }
+                self.watch = ReplyWatch::default();
             }
         }
         Ok(read)
@@ -921,7 +844,8 @@ pub(crate) fn spawn_bounded_as(
                 let stdout = Watched {
                     inner: stdout,
                     answered,
-                    tail: Vec::new(),
+                    watch: ReplyWatch::default(),
+                    remaining: stdout_cap,
                 };
                 let (bytes, over, failed) =
                     read_capped_cancelled(stdout, out_fd, stdout_cap, &out_cancelled);
@@ -1287,8 +1211,138 @@ mod held_stdin_tests {
         );
     }
 
+    fn scan_frames(bytes: &[u8], marker: &[u8]) -> (bool, bool) {
+        let mut watch = ReplyWatch::default();
+        let seen = watch.push(bytes, marker);
+        (seen, !matches!(watch.part, ReplyPart::Line))
+    }
+
+    #[test]
+    fn a_nested_line_in_a_split_frame_never_releases_input() {
+        let marker = br#""id":2"#;
+        let frame = frame_of("{\"id\":1,\"result\":\n{\"id\":2}\n}");
+        let mut watch = ReplyWatch::default();
+        for byte in frame.chunks(1) {
+            assert!(!watch.push(byte, marker));
+        }
+        assert!(watch.push(&frame_of(r#"{"id":2}"#), marker));
+    }
+
     fn frame_of(body: &str) -> Vec<u8> {
         format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    #[test]
+    fn only_the_top_level_integer_id_releases_input() {
+        let marker = br#""id":2"#;
+        for body in [
+            r#"{"id":1,"result":{"id":2}}"#,
+            r#"{"params":[{"id":2}]}"#,
+            r#"{"id":2.5}"#,
+            r#"{"id":2e1}"#,
+            r#"{"id":2e0}"#,
+            r#"log "id":2"#,
+            r#"{"id":2,"id":1}"#,
+            r#"[2]"#,
+        ] {
+            assert!(!until_line_matches(body.as_bytes(), marker), "{body}");
+            assert!(!scan_frames(&frame_of(body), marker).0, "{body}");
+        }
+        assert!(until_line_matches(br#"{"result":{}, "id" : 2}"#, marker));
+    }
+
+    fn echo_reply(reply: &[u8], stdout_cap: usize) -> BoundedOutcome {
+        run_bounded(BoundedSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("head -c {}; cat >/dev/null", reply.len()),
+            ],
+            env: ChildEnvironment::new(),
+            cwd: "/".into(),
+            stdin: BoundedStdin::Held {
+                bytes: reply.to_vec(),
+                until: br#""id":2"#.to_vec(),
+            },
+            timeout: Duration::from_secs(5),
+            cleanup: Duration::from_secs(2),
+            max_output: 1024 * 1024,
+            stdout_cap,
+            stderr_cap: 2048,
+            appcontainer_sid: None,
+        })
+    }
+
+    #[test]
+    fn overflow_releases_input_even_without_an_answer() {
+        let outcome = echo_reply(b"unfinished", 9);
+        assert!(!outcome.timed_out);
+        assert!(outcome.output_overflow);
+        assert_eq!(outcome.stdout, b"unfinishe");
+    }
+
+    #[test]
+    fn large_replies_release_input_within_the_capture_cap() {
+        let body = format!(r#"{{"id":2,"result":"{}"}}"#, "x".repeat(96 * 1024));
+        for reply in [format!("{body}\n").into_bytes(), frame_of(&body)] {
+            let outcome = echo_reply(&reply, reply.len());
+            assert!(!outcome.timed_out);
+            assert!(!outcome.output_overflow);
+            assert_eq!(outcome.exit_code(), Some(0));
+            assert_eq!(outcome.stdout, reply);
+        }
+    }
+
+    #[test]
+    fn only_a_complete_reply_with_the_top_level_integer_id_closes_input() {
+        let marker = br#""id":2"#;
+        for body in [
+            r#"{"id":1,"result":{"id":2}}"#,
+            r#"{"id":2.5}"#,
+            r#"{"id":2e1}"#,
+            r#"{"id":2,"id":1}"#,
+            r#"log "id":2"#,
+            r#"[2]"#,
+        ] {
+            assert!(!until_line_matches(body.as_bytes(), marker), "{body}");
+            assert!(
+                !ReplyWatch::default().push(&frame_of(body), marker),
+                "{body}"
+            );
+        }
+        let mut replies = ReplyWatch::default();
+        assert!(!replies.push(b"Content-Length: 10\r\n\r\n{\"id\":2}\n", marker));
+        assert!(replies.push(b" ", marker));
+        assert!(until_line_matches(br#"{"id" : 2}"#, marker));
+    }
+
+    #[test]
+    fn large_usage_replies_close_the_real_pipe_within_the_capture_cap() {
+        for header in ["", "printf 'Content-Length: 81938\\r\\n\\r\\n';"] {
+            let script = format!(
+                r#"{header} printf '{{"id":2,"data":"'; head -c 81920 /dev/zero | tr '\0' x; printf '"}}'; {} cat >/dev/null"#,
+                if header.is_empty() { "echo;" } else { "" }
+            );
+            let outcome = run_bounded(BoundedSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                env: ChildEnvironment::new(),
+                cwd: "/".into(),
+                stdin: BoundedStdin::Held {
+                    bytes: b"ask\n".to_vec(),
+                    until: br#""id":2"#.to_vec(),
+                },
+                timeout: Duration::from_secs(5),
+                cleanup: Duration::from_secs(2),
+                max_output: 1024 * 1024,
+                stdout_cap: 1024 * 1024,
+                stderr_cap: 2048,
+                appcontainer_sid: None,
+            });
+            assert!(!outcome.timed_out, "header={header:?}");
+            assert_eq!(outcome.exit_code(), Some(0));
+            assert!(outcome.stdout.len() > 81920);
+        }
     }
 
     #[test]
@@ -1320,7 +1374,7 @@ mod held_stdin_tests {
     fn framed_reply_for_another_id_keeps_waiting() {
         let (seen, unfinished) = scan_frames(&frame_of(r#"{"id":1,"result":{}}"#), b"\"id\":2");
         assert!(!seen);
-        assert_eq!(unfinished, None);
+        assert!(!unfinished);
         for body in [r#"{"id":20,"result":{}}"#, r#"{"idx":2}"#] {
             let (seen, _) = scan_frames(&frame_of(body), b"\"id\":2");
             assert!(!seen, "{body}");
@@ -1333,13 +1387,16 @@ mod held_stdin_tests {
         let cut = frame.len() - 3;
         let (seen, unfinished) = scan_frames(&frame[..cut], b"\"id\":2");
         assert!(!seen);
-        assert_eq!(unfinished, Some(0));
+        assert!(unfinished);
+        let mut watch = ReplyWatch::default();
+        assert!(!watch.push(&frame[..cut], br#""id":2"#));
+        assert!(watch.push(&frame[cut..], br#""id":2"#));
         // Only the named number of body bytes counts: a shorter body that
         // already carries the id is not the answer yet.
         let short = b"Content-Length: 100\r\n\r\n{\"id\":2}".to_vec();
         let (seen, unfinished) = scan_frames(&short, b"\"id\":2");
         assert!(!seen);
-        assert_eq!(unfinished, Some(0));
+        assert!(unfinished);
     }
 
     #[test]
@@ -1353,12 +1410,15 @@ mod held_stdin_tests {
     #[test]
     fn watched_reader_unblocks_across_split_reads() {
         use std::io::Read;
-        let frame = frame_of(r#"{"jsonrpc":"2.0","id" : 2,"result":{}}"#);
+        let mut frame = frame_of(r#"{"id":1,"result":{"id":2}}"#);
+        let first = frame.len();
+        frame.extend(frame_of(r#"{"jsonrpc":"2.0","id" : 2,"result":{}}"#));
         let (sender, receiver) = std::sync::mpsc::channel::<()>();
         let mut watched = Watched {
             inner: std::io::Cursor::new(frame),
             answered: Some((sender, b"\"id\":2".to_vec())),
-            tail: Vec::new(),
+            watch: ReplyWatch::default(),
+            remaining: 2048,
         };
         let mut buf = [0u8; 7];
         let mut fired = false;
@@ -1368,6 +1428,7 @@ mod held_stdin_tests {
                 break;
             }
             if receiver.try_recv().is_ok() {
+                assert!(watched.inner.position() > first as u64);
                 fired = true;
             }
         }

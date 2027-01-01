@@ -1,5 +1,9 @@
 use super::WorktreeKeptReason as Reason;
 
+#[cfg(target_os = "linux")]
+#[path = "ops_fresh_orphan.rs"]
+mod fresh_orphan;
+
 #[path = "ops_copy_keep.rs"]
 pub(crate) mod copy_keep;
 use super::{host_error, same_protected_path};
@@ -33,6 +37,7 @@ fn decode_host_agent(row: &wefton_foundation::core_error::JsonValue) -> Option<H
         return None;
     }
     let worktree = string("worktree")
+        .or_else(|| string("worktreePath"))
         .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from);
     let retired_at = string("retiredAt")
@@ -209,8 +214,7 @@ fn keep(
     });
 }
 
-/// Folders in one project's seat-copy folder that no seat owns, at most: keep
-/// and tell, never removed.
+/// Folders in one project's seat-copy folder that no seat owns, at most.
 const ORPHAN_SCAN_MOST: usize = 128;
 
 fn unknown_seat_copies(
@@ -227,9 +231,32 @@ fn unknown_seat_copies(
     {
         return Vec::new();
     }
-    let folder = data_dir
-        .join(wefton_foundation::core_path_key::WORKTREES_DIR_NAME)
-        .join(project);
+    let mut found = unknown_in(
+        state,
+        wefton_foundation::core_path_key::writer_worktree_root(data_dir, project),
+        trees,
+        false,
+    );
+    if found.len() < ORPHAN_SCAN_MOST && wefton_foundation::core_ids::validate_id(project).is_ok() {
+        // The legacy parent can also hold unrelated project data.
+        // Only our generated siblings are candidates there.
+        found.extend(unknown_in(
+            state,
+            wefton_foundation::core_path_key::legacy_writer_worktree_root(data_dir, project),
+            trees,
+            true,
+        ));
+        found.truncate(ORPHAN_SCAN_MOST);
+    }
+    found
+}
+
+fn unknown_in(
+    state: &dyn StatePorts,
+    folder: PathBuf,
+    trees: &BTreeMap<PathBuf, Tree>,
+    legacy: bool,
+) -> Vec<PathBuf> {
     // A folder that cannot be pinned or listed is none of this pass's business;
     // the next pass looks again.
     let mut orphans = Vec::new();
@@ -254,7 +281,16 @@ fn unknown_seat_copies(
     let Ok(boundary) = boundary else {
         return Vec::new();
     };
-    let entries = boundary.list_entries(Path::new("")).unwrap_or_default();
+    let entries = boundary
+        .list_entries_bounded(Path::new(""), 16_384, 4 * 1024 * 1024)
+        .or_else(|error| {
+            if error.code == wefton_foundation::core_error::ErrorCode::Unsupported {
+                boundary.list_entries(Path::new(""))
+            } else {
+                Err(error)
+            }
+        })
+        .unwrap_or_default();
     let _ = boundary.close();
     for entry in entries {
         if orphans.len() >= ORPHAN_SCAN_MOST {
@@ -265,6 +301,15 @@ fn unknown_seat_copies(
             continue;
         }
         if entry.name.components().count() != 1 || entry.name.file_name().is_none() {
+            continue;
+        }
+        if legacy
+            && entry
+                .name
+                .to_str()
+                .and_then(wefton_foundation::core_path_key::fresh_worktree_parts)
+                .is_none()
+        {
             continue;
         }
         let path = folder.join(&entry.name);
@@ -357,16 +402,26 @@ pub(super) fn prune_worktrees(
                 path,
                 reason,
                 Some(agent.id.clone()),
-                Some(agent.status == "BUSY"),
+                // A stale roster status says nothing about a running turn.
+                // Missing activity evidence must not fail the cleanup pass.
+                _state
+                    .project_store(&_request.project.id)
+                    .and_then(|store| {
+                        crate::ops_retention_data::retention_busy(
+                            store,
+                            &_request.project.id,
+                            &agent.id,
+                        )
+                    })
+                    .ok(),
             ),
             LockOutcome::Failed(reason) => {
                 outcome.failed.push(WorktreeRemovalFailure { path, reason })
             }
         }
     }
-    // Folders no seat owns (after a crash the seat is unknown): keep and
-    // tell, never removed. Only the project's own seat-copy folder is looked
-    // at; anything else in the data folder is none of this pass's business.
+    // Only a provably disposable fresh allocation can leave this scan.
+    // Unknown folders and all unfinished work stay and are reported.
     for orphan in unknown_seat_copies(_state, &_request.data_dir, &_request.project.id, &trees) {
         use wefton_foundation::fs_tree_size::{WalkBudget, measure_tree};
         let measured = measure_tree(&orphan, WalkBudget::default());
@@ -374,6 +429,12 @@ pub(super) fn prune_worktrees(
         outcome.bytes_before = outcome.bytes_before.saturating_add(measured.bytes);
         if _request.dry_run {
             keep(&mut outcome.kept, orphan, Reason::SeatUnknown, None, None);
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        if fresh_orphan::remove(&pre, _agents, &orphan, &mut budget).is_some() {
+            reclaimed = reclaimed.saturating_add(measured.bytes);
+            outcome.removed.push(orphan);
             continue;
         }
         match pre.note_orphan(&orphan, measured.bytes) {
@@ -424,6 +485,7 @@ struct PreLock<'a> {
 }
 
 impl<'a> PreLock<'a> {
+    // gitrepo-reviewed: copy
     fn copy<'b>(&'b self, root: &'b Path, path: &'b Path) -> Result<SeatCopy<'b>, WeftonError> {
         let row = self
             .state
@@ -644,15 +706,9 @@ impl<'a> PreLock<'a> {
         }
         let whose =
             crate::ops_cleanup::whose_for_leftover(path, self.request.project.repo.as_deref());
-        match crate::ops_cleanup::git_output_at(
-            self.process,
-            &root,
-            path,
-            &["status", "--porcelain"],
-            &whose,
-        ) {
-            Ok(status) if status.trim().is_empty() => {}
-            Ok(_) => {
+        match crate::ops_cleanup::git_dirty(self.process, &root, path, &whose) {
+            Ok(false) => {}
+            Ok(true) => {
                 return Ok(Some(Classified::plain(
                     WorktreeKeptReason::UncommittedChanges,
                 )));

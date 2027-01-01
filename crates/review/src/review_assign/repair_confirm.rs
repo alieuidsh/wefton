@@ -7,12 +7,13 @@ use std::time::Duration;
 use wefton_contracts::proto_envelope::EnvelopeInput;
 use wefton_contracts::proto_vocab::{ContextPolicy, MessageType};
 use wefton_feature_ports::review_freshness::{
-    REPAIR_CORRECTION, REPAIR_DEADLINE, REPAIR_LEADER, REPAIR_PENDING, REPAIR_RECHECK,
-    REPAIR_WORKER, clear_repair_confirmation, repair_question_session, repair_tip,
+    OPEN_REPAIRS, REPAIR_ANSWERS, REPAIR_CORRECTION, REPAIR_DEADLINE, REPAIR_LEADER,
+    REPAIR_PENDING, REPAIR_RECHECK, REPAIR_WORKER, clear_repair_confirmation,
+    repair_question_session, repair_tip,
 };
 use wefton_foundation::core_error::{ErrorCode, JsonNumber, JsonValue, WeftonError};
 use wefton_state_ports::store::{
-    AuditedChange, Bounded, StorePort, StoredRecord, project_lock::ProjectLock,
+    AuditedChange, StorePort, StoredRecord, project_lock::ProjectLock,
 };
 
 use super::ReviewCoordinator;
@@ -46,6 +47,16 @@ fn now_ms(now: std::time::SystemTime) -> u64 {
     wefton_state_ports::stall_zero_results::epoch_ms(now)
 }
 
+#[cfg(target_os = "linux")]
+fn checkout_failure_reason() -> &'static str {
+    "cannot fast-forward the worker worktree safely (check for uncommitted changes or a different branch) / 無法安全快轉工作者的工作樹，請檢查未提交的變更或分支"
+}
+
+#[cfg(not(target_os = "linux"))]
+fn checkout_failure_reason() -> &'static str {
+    "the worker worktree cannot be updated on this host / 無法在此主機上更新工作者的工作樹"
+}
+
 fn final_confirmation(
     store: &dyn StorePort,
     project: &str,
@@ -67,20 +78,19 @@ fn final_confirmation(
                     .is_some_and(|at| now_ms(at) <= by)
             })
     };
-    let Bounded::Complete(rows) = store.list_bounded("settled-replies", &matching, 16, 20_000)?
-    else {
-        return Err(super::err_with_reason(
-            ErrorCode::LimitExceeded,
-            "Too many confirmation replies",
-            "confirmation_reply_limit",
-        ));
+    let Some(answer) = store.get(REPAIR_ANSWERS, request)? else {
+        return Ok(None);
     };
-    Ok(rows.first().map(|row| {
-        string(&row.fields, "reply").is_some_and(|reply| {
-            reply.len() <= wefton_feature_ports::messages::MAX_SETTLEMENT_REPLY_BYTES
-                && reply.trim() == "CONFIRM"
-        })
-    }))
+    let id = string(&answer.fields, "reply").ok_or_else(pending_error)?;
+    Ok(store
+        .get("settled-replies", id)?
+        .filter(matching)
+        .map(|row| {
+            string(&row.fields, "reply").is_some_and(|reply| {
+                reply.len() <= wefton_feature_ports::messages::MAX_SETTLEMENT_REPLY_BYTES
+                    && reply.trim() == "CONFIRM"
+            })
+        }))
 }
 
 fn worker_session(
@@ -157,30 +167,34 @@ impl ReviewCoordinator {
         now: std::time::SystemTime,
         host_pid: u32,
     ) -> Result<(), WeftonError> {
-        let Bounded::Complete(tasks) = store.list_bounded(
-            "tasks",
-            &|task| string(&task.fields, REPAIR_PENDING).is_some(),
-            4096,
-            20_000,
-        )?
-        else {
-            return Err(super::err_with_reason(
-                ErrorCode::LimitExceeded,
-                "Too many tasks to recover repair confirmations / 任務過多，無法復原修補確認",
-                "repair_confirmation_task_limit",
-            ));
-        };
-        for task in tasks {
-            if let Err(error) =
-                self.progress_repair_confirmation(store, project, &task.id, now, host_pid)
-                && error.code != ErrorCode::Conflict
-            {
-                wefton_foundation::eprintln_clean!(
-                    "repair confirmation for {}: {:?} / 任務 {} 的修補確認發生錯誤",
-                    task.id,
-                    error.code,
-                    task.id
-                );
+        let mut after = String::new();
+        loop {
+            let page = store.list_page(OPEN_REPAIRS, &after, 128)?;
+            if page.is_empty() {
+                break;
+            }
+            for entry in page {
+                after.clone_from(&entry.id);
+                let task = string(&entry.fields, "task").ok_or_else(pending_error)?;
+                if !store.get("tasks", task)?.is_some_and(|row| {
+                    string(&row.fields, REPAIR_PENDING) == Some(entry.id.as_str())
+                }) {
+                    // A crash before cleanup only leaves a stale ID. A new
+                    // review of the same task has a different key.
+                    store.delete(OPEN_REPAIRS, &entry.id, Some(entry.version))?;
+                    continue;
+                }
+                if let Err(error) =
+                    self.progress_repair_confirmation(store, project, task, now, host_pid)
+                    && error.code != ErrorCode::Conflict
+                {
+                    wefton_foundation::eprintln_clean!(
+                        "repair confirmation for {}: {:?} / 任務 {} 的修補確認發生錯誤",
+                        task,
+                        error.code,
+                        task
+                    );
+                }
             }
         }
         Ok(())
@@ -275,7 +289,13 @@ impl ReviewCoordinator {
             } else if worker.is_none() {
                 Some("original worker is unavailable / 原工作者無法回覆")
             } else if deadline.is_some_and(|by| now_ms(now) >= by) {
-                Some("worker confirmation expired / 工作者確認已逾時")
+                if current.is_none() {
+                    Some(
+                        "the confirmation question was never sent before the deadline. Check the worker's branch and uncommitted changes before applying the repair / 期限前未能送出確認問題。套用修補前請檢查工作者的分支及未提交的變更",
+                    )
+                } else {
+                    Some("worker confirmation expired / 工作者確認已逾時")
+                }
             } else if session.is_none()
                 || current.as_ref().is_some_and(|row| {
                     repair_question_session(row) != session.as_deref()
@@ -289,6 +309,35 @@ impl ReviewCoordinator {
                 Some("the original conversation is unavailable / 原對話無法繼續")
             } else {
                 None
+            };
+            let leader_reason = if leader_reason.is_none() && current.is_none() {
+                let worker = worker.as_ref().ok_or_else(pending_error)?;
+                if deadline.is_none() {
+                    let by =
+                        now_ms(now).saturating_add(wefton_contracts::stall_zero::ADMISSION_MAX_MS);
+                    task = store
+                        .update("tasks", task_id, Some(task.version), &mut |row| {
+                            row.fields.insert(
+                                REPAIR_DEADLINE.into(),
+                                JsonValue::Number(JsonNumber::Unsigned(by)),
+                            );
+                            Ok(Some(row.clone()))
+                        })?
+                        .value;
+                }
+                if self.checkout_repair(project, &task, worker, id, host_pid)? {
+                    project_lock.release()?;
+                    return self.ask_worker(
+                        project,
+                        task_id,
+                        (&reviewer, &worker_id),
+                        request,
+                        session.as_deref().ok_or_else(pending_error)?,
+                    );
+                }
+                Some(checkout_failure_reason())
+            } else {
+                leader_reason
             };
             if let Some(reason) = leader_reason {
                 task.fields.insert(REPAIR_LEADER.into(), text(reason));
@@ -308,32 +357,6 @@ impl ReviewCoordinator {
                     record: task.clone(),
                 });
                 store.commit_batch(&changes)?;
-            } else if current.is_none() {
-                let worker = worker.as_ref().ok_or_else(pending_error)?;
-                if deadline.is_none() {
-                    let by =
-                        now_ms(now).saturating_add(wefton_contracts::stall_zero::ADMISSION_MAX_MS);
-                    task = store
-                        .update("tasks", task_id, Some(task.version), &mut |row| {
-                            row.fields.insert(
-                                REPAIR_DEADLINE.into(),
-                                JsonValue::Number(JsonNumber::Unsigned(by)),
-                            );
-                            Ok(Some(row.clone()))
-                        })?
-                        .value;
-                }
-                if !self.checkout_repair(project, &task, worker, id, host_pid)? {
-                    return Ok(());
-                }
-                project_lock.release()?;
-                return self.ask_worker(
-                    project,
-                    task_id,
-                    (&reviewer, &worker_id),
-                    request,
-                    session.as_deref().ok_or_else(pending_error)?,
-                );
             } else {
                 return Ok(());
             }

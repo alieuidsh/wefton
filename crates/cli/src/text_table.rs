@@ -6,24 +6,28 @@
 //! [`localize`]. A text without an entry is printed as it is.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::cli_output::Language;
 
 /// The embedded tables, one per area; `incoming.json` holds texts of code that
 /// is still on its way, so an entry there may have no text yet.
-pub const TABLES: &[&str] = &[
-    include_str!("../../../assets/locales/text/incoming.json"),
-    include_str!("../../../assets/locales/text/knowledge.json"),
-    include_str!("../../../assets/locales/text/other.json"),
-    include_str!("../../../assets/locales/text/review.json"),
-    include_str!("../../../assets/locales/text/sandbox.json"),
-    include_str!("../../../assets/locales/text/session.json"),
-    include_str!("../../../assets/locales/text/setup.json"),
-    include_str!("../../../assets/locales/text/state.json"),
-    include_str!("../../../assets/locales/text/work.json"),
-];
+pub const TABLES: &[&str] = include!(concat!(env!("OUT_DIR"), "/text_sources.rs"));
+
+// One string and byte lengths keep the templates borrowable without
+// a pointer (and a loader relocation) for every field.
+fn pairs() -> impl Iterator<Item = [&'static str; 3]> {
+    const LENGTHS: &[[u32; 3]] = include!(concat!(env!("OUT_DIR"), "/text_lengths.rs"));
+    let mut text = include_str!(concat!(env!("OUT_DIR"), "/text_pairs.txt"));
+    LENGTHS.iter().map(move |row| {
+        row.map(|len| {
+            let (part, tail) = text.split_at(len as usize);
+            text = tail;
+            part
+        })
+    })
+}
 
 enum Piece {
     Fixed(String),
@@ -31,15 +35,15 @@ enum Piece {
 }
 
 struct Entry {
-    reason: String,
+    reason: &'static str,
     pieces: Vec<Piece>,
     fixed_len: usize,
-    zh: String,
+    zh: &'static str,
 }
 
 #[derive(Default)]
 struct Index {
-    exact: HashMap<String, String>,
+    exact: HashMap<&'static str, &'static str>,
     patterns: Vec<Entry>,
 }
 
@@ -79,39 +83,25 @@ fn index() -> &'static Index {
     static INDEX: OnceLock<Index> = OnceLock::new();
     INDEX.get_or_init(|| {
         let mut index = Index::default();
-        for table in TABLES {
-            // The table test reads every file; a damaged one only loses Chinese.
-            let Ok(table) =
-                serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(table)
-            else {
+        for [reason, english, zh] in pairs() {
+            let pieces = pieces(english);
+            if pieces.iter().all(|p| matches!(p, Piece::Fixed(_))) {
+                index.exact.insert(english, zh);
                 continue;
-            };
-            let (Some(en), Some(zh)) = (table.get("en"), table.get("zh-TW")) else {
-                continue;
-            };
-            for (key, english) in en {
-                let Some(chinese) = zh.get(key) else {
-                    continue;
-                };
-                let pieces = pieces(english);
-                if pieces.iter().all(|p| matches!(p, Piece::Fixed(_))) {
-                    index.exact.insert(english.clone(), chinese.clone());
-                    continue;
-                }
-                let fixed_len = pieces
-                    .iter()
-                    .map(|p| match p {
-                        Piece::Fixed(text) => text.len(),
-                        Piece::Slot(_) => 0,
-                    })
-                    .sum();
-                index.patterns.push(Entry {
-                    reason: key.split('#').next().unwrap_or_default().to_owned(),
-                    pieces,
-                    fixed_len,
-                    zh: chinese.clone(),
-                });
             }
+            let fixed_len = pieces
+                .iter()
+                .map(|p| match p {
+                    Piece::Fixed(text) => text.len(),
+                    Piece::Slot(_) => 0,
+                })
+                .sum();
+            index.patterns.push(Entry {
+                reason,
+                pieces,
+                fixed_len,
+                zh,
+            });
         }
         index
     })
@@ -154,7 +144,7 @@ fn capture<'a>(pieces: &'a [Piece], message: &'a str) -> Option<Vec<(&'a str, &'
 fn translate(reason: &str, message: &str) -> Option<String> {
     let index = index();
     if let Some(chinese) = index.exact.get(message) {
-        return Some(chinese.clone());
+        return Some((*chinese).to_owned());
     }
     let (entry, values) = index
         .patterns
@@ -162,7 +152,7 @@ fn translate(reason: &str, message: &str) -> Option<String> {
         .filter_map(|entry| Some((entry, capture(&entry.pieces, message)?)))
         .max_by_key(|(entry, _)| (entry.fixed_len, entry.reason == reason))?;
     let mut out = String::new();
-    for piece in pieces(&entry.zh) {
+    for piece in pieces(entry.zh) {
         match piece {
             Piece::Fixed(text) => out.push_str(&text),
             Piece::Slot(slot) => {
@@ -176,7 +166,7 @@ fn translate(reason: &str, message: &str) -> Option<String> {
                     out.push_str(value);
                 } else {
                     // A wrapped message that has its own entry is translated too.
-                    out.push_str(index.exact.get(value).map_or(value, String::as_str));
+                    out.push_str(index.exact.get(value).copied().unwrap_or(value));
                 }
             }
         }
@@ -215,6 +205,28 @@ pub fn localize_error(error: &wefton_foundation::core_error::WeftonError) -> Cow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_pairs_match_the_source_tables_in_order() {
+        use std::collections::BTreeMap;
+
+        let mut rows = pairs();
+        for source in TABLES {
+            let table: BTreeMap<String, BTreeMap<String, String>> =
+                serde_json::from_str(source).unwrap();
+            for (key, english) in &table["en"] {
+                let reason = key
+                    .split_once('#')
+                    .map_or(key.as_str(), |(reason, _)| reason);
+                assert_eq!(
+                    rows.next(),
+                    Some([reason, english.as_str(), table["zh-TW"][key].as_str()]),
+                    "{key}"
+                );
+            }
+        }
+        assert_eq!(rows.next(), None);
+    }
 
     #[test]
     fn known_text_is_translated_and_the_rest_is_left_alone() {

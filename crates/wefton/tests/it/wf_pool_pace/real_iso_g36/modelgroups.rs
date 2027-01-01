@@ -85,8 +85,18 @@ fn the_daily_count_asks_about_the_group_of_the_model() {
         [("fallbackTurnsPerDay".into(), num(1))].into(),
     ));
     let now = SystemTime::now();
-    report(&h, "3p", "Claude Opus 5.5", now - Duration::from_secs(7200));
-    report(&h, "gemini", "Gemini Neon", now);
+    // One answer carries both groups: separate whole answers would replace
+    // each other, and an older answer never wins over a newer attempt. The
+    // 3p group's reset already passed, so its reading is stale and only its
+    // daily count can hold it; the gemini group's reading is current.
+    report(
+        &h,
+        &[
+            ("3p", "Claude Opus 5.5", now - Duration::from_secs(3600)),
+            ("gemini", "Gemini Neon", now + Duration::from_secs(86_400)),
+        ],
+        now,
+    );
     let state = h.set.state_inputs().unwrap().state.clone();
     for pool in ["3p", "gemini"] {
         state
@@ -122,14 +132,14 @@ fn the_daily_count_asks_about_the_group_of_the_model() {
             )
             .unwrap()
     };
-    let hold = held("claude-opus-5-5").expect("its own reading is old and its count used up");
+    let hold = held("claude-opus-5-5").expect("its own reading is expired and its count used up");
     assert_eq!(hold.window, "turns_today");
     assert_eq!(hold.pool, "3p");
     assert!(held("gemini-4-neon").is_none(), "its own reading is good");
 }
 
-/// Saves what one group of Antigravity's answer says.
-fn report(h: &PaceHarness, group: &str, model: &str, at: SystemTime) {
+/// Saves one Antigravity answer with the given groups and resets.
+fn report(h: &PaceHarness, groups: &[(&str, &str, SystemTime)], at: SystemTime) {
     use wefton_usage_rules::read_parse::{
         normalize_read, parse_source_output, select_family, source_families,
     };
@@ -158,12 +168,18 @@ fn report(h: &PaceHarness, group: &str, model: &str, at: SystemTime) {
         latest_admitted_turn_start: None,
         configured: true,
     };
-    let reset = wefton_usage_rules::present::quota_utc_timestamp(
-        SystemTime::now() + Duration::from_secs(86_400),
-    );
-    let answer = format!(
-        r#"{{"status":"SUCCESS","command":{{"data":{{"groups":[{{"name":"{group}","description":"Models within this group: {model}","buckets":[{{"id":"{group}-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"{reset}"}}]}}]}}}}}}"#
-    );
+    let answer_groups = groups
+        .iter()
+        .map(|(group, model, reset_at)| {
+            let reset = wefton_usage_rules::present::quota_utc_timestamp(*reset_at);
+            format!(
+                r#"{{"name":"{group}","description":"Models within this group: {model}","buckets":[{{"id":"{group}-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"{reset}"}}]}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let answer =
+        format!(r#"{{"status":"SUCCESS","command":{{"data":{{"groups":[{answer_groups}]}}}}}}"#);
     let family = select_family(&source_families().unwrap(), "google.agy").unwrap();
     let read = normalize_read(
         &binding,

@@ -7,6 +7,7 @@ mod repair_confirm;
 pub use repair_apply::RECHECK as REPAIR_RECHECK;
 mod eligibility;
 pub(crate) mod instruction_files;
+pub(crate) mod second_look;
 mod takeover;
 pub use takeover::recover_takeovers;
 
@@ -188,6 +189,7 @@ impl ReviewCoordinator {
 /// Whose repository a git call in `seat` runs for: the seat plus the project
 /// record it verifies against, read from the machine-wide projects row; a row that
 /// names no repository keeps the old no-record road, plain git in the seat's folder.
+// gitrepo-reviewed: seat_repo_for
 pub(crate) fn seat_repo_for(
     coordinator: &ReviewCoordinator,
     project: &str,
@@ -746,6 +748,41 @@ impl ReviewCoordinator {
         lifecycle::choose_reviewer(self, task_id)
     }
 
+    /// With no seat named, still prefer a free independent reviewer.
+    /// A one-task override lets a free seat take the review instead of waiting.
+    pub fn choose_reviewer_with_override(
+        &self,
+        task_id: &str,
+        actor: &str,
+    ) -> Result<wefton_contracts::review_choice::ReviewDecision, WeftonError> {
+        use wefton_contracts::review_choice::{ChoiceSeatState, ReviewChoice, StoredAnswer};
+        use wefton_review_rules::review_choice::review_choice;
+        let (project, task) = lifecycle::scope(self, task_id)?;
+        lifecycle::require_override_authority(self, &project, actor)?;
+        let mut facts = lifecycle::choice_facts(self, &project, &task, None)?;
+        let decision = review_choice(&facts);
+        if !matches!(decision.choice, ReviewChoice::Assign { .. }) {
+            facts
+                .seats
+                .retain(|seat| seat.state == ChoiceSeatState::Free);
+            if !facts.seats.is_empty() {
+                facts.answer = StoredAnswer::Off;
+                return Ok(review_choice(&facts));
+            }
+        }
+        Ok(decision)
+    }
+
+    /// Keep the manual request even when there is no reviewer to name yet.
+    pub fn wait_for_reviewer(
+        &self,
+        task_id: &str,
+        actor: &str,
+        part: Option<(&str, &str)>,
+    ) -> Result<Option<String>, WeftonError> {
+        lifecycle::tell_choice(self, task_id, actor, part, None, true)
+    }
+
     /// Ask it for an explicit exact reviewer: a person or leader's wish
     /// goes first on line 1 when it qualifies.
     pub fn choose_reviewer_for(
@@ -895,6 +932,12 @@ impl ReviewCoordinator {
                     &task,
                 )?
                 .require_start(task_id)?;
+                let part_request = crate::review::parts::part_request(
+                    &task.fields,
+                    reviewer_agent_id,
+                    request_message_id,
+                )?;
+                let request_message_id = part_request.as_deref();
                 let request = request_message_id
                     .or_else(|| lifecycle::string(&task.fields, "reviewRequestMessageId"));
                 let review_id = request
@@ -906,16 +949,20 @@ impl ReviewCoordinator {
                     .transpose()?
                     .flatten();
                 let verdict = &verdict;
-                let restarted = crate::review::loop_sync::restart_legacy_loop(
-                    store,
-                    self.messages.as_ref(),
-                    &project,
-                    task_id,
-                    actor,
-                    verdict,
-                    &review_id,
-                    max_rounds,
-                )?;
+                let restarted = if task.fields.contains_key("second_look_of") {
+                    false
+                } else {
+                    crate::review::loop_sync::restart_legacy_loop(
+                        store,
+                        self.messages.as_ref(),
+                        &project,
+                        task_id,
+                        actor,
+                        verdict,
+                        &review_id,
+                        max_rounds,
+                    )?
+                };
                 let task = lifecycle::task(store, &project, task_id)?;
                 let author = lifecycle::worker(store, &project, &task)?;
                 let reviewer = lifecycle::reviewer(store, &project, &task, reviewer_agent_id)?;
@@ -966,6 +1013,7 @@ impl ReviewCoordinator {
                             findings: findings.clone(),
                         }),
                     counted_as_pass,
+                    stored_request.is_some(),
                 ) {
                     Ok(outcome) => outcome,
                     Err(CheckError::Refused(r)) => {
@@ -994,7 +1042,7 @@ impl ReviewCoordinator {
                     || (!crate::review::loop_sync::loop_recorded_review(
                         store, task_id, &review_id,
                     )? && (restarted
-                        || (*verdict == Verdict::Fail
+                        || (decided == Verdict::Fail
                             && task_awaits_rework(&task.fields, &review_id))));
                 if owed
                     && outcome.recorded.is_some()
@@ -1002,6 +1050,7 @@ impl ReviewCoordinator {
                         if wefton_feature_ports::review_freshness::repair_confirmation_pending(fields))
                     && !scoped_restack_verdict(&task.fields)
                     && !join_scoped(&task.fields)
+                    && !task.fields.contains_key("second_look_of")
                 {
                     self.advance_loop(
                         &project,
@@ -1123,12 +1172,15 @@ impl ReviewCoordinator {
             pause();
         }
         let stored_task = store.get("tasks", task_id)?;
-        let sync_verdict = if let Some(record) = &stored_task
+        // Callers pass the settled verdict. Even unanimous PASS parts
+        // can settle as FAIL when their repairs conflict. Check that this
+        // request finished the set without voting on the parts again.
+        if let Some(record) = &stored_task
             && let Some(state) = crate::review::parts::parts_state(&record.fields)
         {
-            let Some(aggregated) = crate::review::parts::aggregate_verdict(&state) else {
+            if !crate::review::parts::pending_parts(&state).is_empty() {
                 return Ok(());
-            };
+            }
             let request = request_message_id
                 .or_else(|| lifecycle::string(&record.fields, "reviewRequestMessageId"));
             let Some(id) = request.map(crate::review::loop_sync::stable_review_id) else {
@@ -1140,15 +1192,8 @@ impl ReviewCoordinator {
             {
                 return Ok(());
             }
-            match aggregated.as_str() {
-                "PASS" => Verdict::Pass,
-                "FAIL" => Verdict::Fail,
-                _ => verdict.clone(),
-            }
-        } else {
-            verdict.clone()
-        };
-        if sync_verdict == Verdict::Fail
+        }
+        if verdict == Verdict::Fail
             && let Some(task) = &stored_task
             && task.fields.get("reworkLimitReached") == Some(&JsonValue::Bool(true))
             && let Some(review_id) = lifecycle::string(&task.fields, "lastReworkReviewId")
@@ -1191,7 +1236,7 @@ impl ReviewCoordinator {
             task_id,
             actor,
             reviewer_agent_id,
-            sync_verdict,
+            verdict,
             request_message_id,
             &self.models,
             &self.loop_sync_hooks,
@@ -1244,6 +1289,10 @@ impl ReviewCoordinator {
         let Some(state) = crate::review::parts::parts_state(&task.fields) else {
             return Ok(false);
         };
+        let input = wefton_feature_ports::review_intake_failure::parts_key(&task.fields);
+        if wefton_feature_ports::review_intake_failure::blocked(&task.fields, &input).is_some() {
+            return Ok(false);
+        }
         let mut deferred = false;
         for part in &state.parts {
             if !crate::review::parts::export_reask(&task.fields, &part.part) {
@@ -1352,6 +1401,19 @@ impl ReviewCoordinator {
         }) {
             Ok(_) => Ok(deferred),
             Err(error) if check_busy(&error) => Ok(true),
+            Err(wefton_feature_ports::CheckError::Machine(error))
+                if wefton_feature_ports::review_intake_failure::is_data_error(&error) =>
+            {
+                wefton_feature_ports::review_intake_failure::remember(
+                    store,
+                    (
+                        lifecycle::string(&task.fields, "projectId").unwrap_or_default(),
+                        task,
+                    ),
+                    (&input, &part.reviewer, &error.message),
+                )?;
+                Ok(deferred)
+            }
             Err(error) => {
                 wefton_foundation::eprintln_clean!(
                     "split review join of {} not finished: {:?}",
@@ -1703,6 +1765,9 @@ impl wefton_feature_ports::review::ReviewService for ReviewCoordinator {
         reviewer_agent_id: &str,
     ) -> Result<bool, WeftonError> {
         lifecycle::can_take_review_part(self, task_id, reviewer_agent_id)
+    }
+    fn reviewer_signed_out(&self, runtime: &str) -> bool {
+        lifecycle::signed_out(self, runtime)
     }
     fn cross_vendor(&self, task_id: &str, reviewer_agent_id: &str) -> Result<bool, WeftonError> {
         lifecycle::cross_vendor(self, task_id, reviewer_agent_id)

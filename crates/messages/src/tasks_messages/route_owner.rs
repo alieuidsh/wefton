@@ -493,7 +493,15 @@ pub fn recover_routes(
             },
         };
         if let Err(error) = result {
-            first_error.get_or_insert(error);
+            // Leave the damaged route untouched. Session recovery must
+            // still reach the individual holds and other staged work.
+            if matches!(error.details.get("reason"), Some(JsonValue::String(reason))
+                if reason == "reply_stage_unreadable")
+            {
+                pending = true;
+            } else {
+                first_error.get_or_insert(error);
+            }
         }
     }
     first_error.map_or(Ok(pending), Err)

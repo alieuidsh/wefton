@@ -1,6 +1,16 @@
 pub fn help_topic(argv: &[String]) -> Vec<String> {
-    argv.iter()
-        .skip(usize::from(argv.first().is_some_and(|s| s == "help")))
+    // Flag-first help must resolve the entire route, including notices
+    // specific to a subcommand. A data directory is never a topic word.
+    let mut args = argv;
+    while let [first, rest @ ..] = args {
+        args = match first.as_str() {
+            "--data-dir" => rest.get(1..).unwrap_or_default(),
+            "help" => rest,
+            flag if flag.starts_with('-') => rest,
+            _ => break,
+        };
+    }
+    args.iter()
         .take_while(|s| !s.starts_with('-'))
         .cloned()
         .collect()

@@ -228,6 +228,19 @@ fn send(context: &GlobalContext, project: &str, notes: Vec<(String, String)>) ->
     )
 }
 
+pub(super) fn switch_on(
+    root: &Path,
+    project: &str,
+) -> wefton_foundation::next_command::PrintedCommand {
+    wefton_foundation::next_command::PrintedCommand::wefton(&["settings", "set"])
+        .arg("optimize.mode")
+        .arg("auto")
+        .flag("project", project)
+        .flag("actor", "human:<name>")
+        .arg("--data-dir")
+        .arg_bytes(root.as_os_str())
+}
+
 pub(super) fn status(
     root: &Path,
     project: &str,
@@ -252,11 +265,7 @@ pub(super) fn status(
         return writeln!(out, "{value}").map_err(unavailable);
     }
     if mode == Mode::Off {
-        let switch = wefton_foundation::next_command::PrintedCommand::wefton(&["settings", "set"])
-            .arg("optimize.mode")
-            .arg("auto")
-            .flag("project", project)
-            .flag("actor", "human:<name>");
+        let switch = switch_on(root, project);
         return writeln!(
             out,
             "Optimization is off for this project. Switch it on with `{switch}`. / 此專案已關閉最佳化。開啟方式：`{switch}`。 {}", super::MODE_NOTICE

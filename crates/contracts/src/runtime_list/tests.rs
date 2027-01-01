@@ -226,6 +226,17 @@ fn production_floor_pins_the_reviewed_0_163_0_row_and_keys() {
 }
 
 #[test]
+fn production_floor_keeps_caller_changes_out_of_the_next_read() {
+    let mut local = floor();
+    local.clis.clear();
+    local.policies.clear();
+
+    let mut expected = parse_document(FLOOR_JSON.as_bytes()).unwrap();
+    expected.policies = policy::compiled_policies().unwrap();
+    assert_eq!(floor(), expected);
+}
+
+#[test]
 fn floor_renders_and_parses_back_to_the_same_document() {
     let floor = floor();
     assert_eq!(parse_document(&render_document(&floor)).unwrap(), floor);

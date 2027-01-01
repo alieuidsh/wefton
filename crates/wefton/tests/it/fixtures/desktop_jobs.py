@@ -220,6 +220,85 @@ def floor_replay(job):
 
 
 def replay(job):
+    if job == "Woperands":
+        start("python3", "panel.py", "Save")
+        field = ref("type")
+        act(field, "type", "Original")
+        for bad in [f"{field} type --append", f"{field} type --replace",
+                    f"{field} type --replace --append", 'click ""', 'act "" type lost']:
+            cmd("batch", "-", stdin=f"{field} type WRONG\n{bad}\n", code=2)
+            assert 'value="Original"' in cmd("tree"), bad
+        cmd("act", "click", "", code=2)
+        return
+    if job in ("Wscope", "Wmenu"):
+        for name in ("list.py", "spins.py"):
+            Path(name).write_bytes(Path("windows.py").read_bytes())
+            start("python3", name)
+        box, write = ref("list box"), ref("Write")
+        if job == "Wscope":
+            cmd("act", box, "select", write, code=1)
+            cmd("act", box, "select", "75,85", code=1)
+            cmd("act", "1270,790", "select", "Write", code=2)
+            act(box, "select", "quince")
+            act("menu", "Actions > Choose")
+            check("chosen.txt", "quince")
+        else:
+            cmd("act", box, "menu", "Actions > Write", code=1)
+            cmd("act", "menu", "Write > Pending", code=1)
+            assert not Path("sizes.txt").exists(), "activated a button as a menu"
+            cmd("act", "menu", "Actions > Choose > Wrong", code=1)
+            assert not Path("chosen.txt").exists(), "activated a leaf as a submenu"
+            key("Escape")
+            result = json.loads(cmd("batch", "-", "--json", code=1,
+                stdin='menu "Actions > Write"\nclick Write'))
+            assert [s["status"] for s in result["steps"]] == ["stopped", "skipped"], result
+        assert not Path("sizes.txt").exists(), "clicked Write in the other application"
+        return
+    if job == "Wmiss":
+        start("python3", "panel.py", "Save")
+        act("20,15", "type", "Original")
+        cmd("act", "1270,790", "type", "WRONG", code=1)
+        cmd("act", "1270,790", "key", "BackSpace", code=1)
+        assert 'value="Original"' in cmd("tree")
+        return
+    if job == "Wpoint":
+        panel = Path("panel.py").read_text().replace("for child in (entry,button)",
+            'other = P(call("entry_new", P))\nfor child in (entry,other,button)')
+        Path("pair.py").write_text(panel)
+        start("python3", "pair.py", "Save")
+        first, second = ref("type"), ref("type", 1)
+        act("20,15", "click")
+        key("Tab")
+        act("20,15", "type", "chosen")
+        key("Tab")
+        act("20,15", "key", "ctrl+a")
+        act("20,15", "type", "replaced")
+        view = cmd("tree")
+        assert f'{first} text value="replaced"' in view and f'{second} text value=""' in view, view
+        return
+    if job == "Wtitle":
+        panel = Path("panel.py").read_text().replace('call("widget_show_all"',
+            'call("window_set_title", None, win, S(sys.argv[1].encode()))\ncall("widget_show_all"')
+        Path("titled.py").write_text(panel)
+        for name in ("記帳", "報表,會計@台北"):
+            tree = start("python3", "titled.py", name)
+            assert tree["windows"][0].startswith(f'window "{name}"'), tree
+            if name == "記帳":
+                first = ref("type")
+        act("window 記帳", "type", "第一")
+        act("window 報表,會計@台北", "type", "第二")
+        view = cmd("tree")
+        assert f'{first} text value="第一"' in view and 'value="第二"' in view, view
+        return
+    if job == "Winsert":
+        start("python3", "panel.py", "Save")
+        act("20,15", "type", "中文")
+        key("Left")
+        result = batch("type 中文\nkey End")
+        step = result["steps"][0]
+        assert step["value"] == "中中文文" and "otherwise" not in step["change"], step
+        assert 'value="中中文文"' in cmd("tree")
+        return
     if job in ("Wpopup", "Rpopup"):
         if job == "Wpopup":
             start("python3", "panel.py", "Test")
@@ -368,6 +447,9 @@ call("widget_show_all"''')
         reply = cmd("act", ref("first"), "type", "!", code=1)
         assert reply.startswith("WARNING:") and "key ctrl+z" in reply.splitlines()[0], reply
         assert "2 lines -> 1 lines" in reply and "12 characters -> 6 characters" in reply, reply
+        reply = act(ref("second"), "type", "--append", "!")
+        assert "changed otherwise too" in reply and "6 characters -> 8 characters" in reply, reply
+        assert 'value="second!+"' in cmd("tree")
         return
     if job == "Wspins":
         Path("spins.py").write_bytes(Path("windows.py").read_bytes())
@@ -654,6 +736,11 @@ for label in (b"First", b"Same", b"Same"):
         assert '[ ] "Dark"' in cmd("tree")
         change = act(ref("Dark"), "click")
         assert '[x] "Dark"' in change, change
+        check("row.txt", "1")
+        start("python3", "panel.py", "Apply")
+        dark = ref("Dark")
+        failed = json.loads(cmd("batch", "-", "--json", code=1, stdin=f"{dark} click"))
+        assert "needs a single window" in failed["steps"][0]["change"], failed
         check("row.txt", "1")
         return
     if job.startswith("W"):

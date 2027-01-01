@@ -710,10 +710,12 @@ fn aglock_request_threshold_wins() {
 
 #[test]
 fn two_reapers_race_and_exactly_one_wins() {
+    // Only the record changes between races. Each round joins all three
+    // reapers and verifies removal before the next token is published.
+    let env = Env::new();
+    env.probe.dead.lock().unwrap().push(31_337);
     for round in 0..80 {
-        let env = Env::new();
         write_record(&env.file(PROJECT, AGENT), 31_337, &format!("dead-{round}"));
-        env.probe.dead.lock().unwrap().push(31_337);
         let barrier = Arc::new(Barrier::new(3));
         let workers: Vec<_> = (0..3)
             .map(|_| {

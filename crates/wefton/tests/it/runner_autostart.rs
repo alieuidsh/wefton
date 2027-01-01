@@ -2269,9 +2269,15 @@ fn livefinde_f13_start_names_stay_and_status_names_end() {
         String::from_utf8_lossy(&output.stderr)
     );
     let body = String::from_utf8_lossy(&output.stdout).into_owned();
+    let restart = wefton_foundation::next_command::PrintedCommand::wefton(&["runner", "start"])
+        .flag("project", PROJECT)
+        .flag("actor", ACTOR)
+        .flag("data-dir", dir.to_str().unwrap())
+        .to_string();
     assert!(
         body.contains("ended at 07:48 after 10 minutes without work")
-            && body.contains("starts again with `wefton runner start --project project_000000000000000000000000000000a1`"),
+            && body.contains(&format!("starts again with `{restart}`"))
+            && body.contains(&format!("用 `{restart}`")),
         "status says when and why it ended and how to start it: {body}"
     );
 }
@@ -2279,6 +2285,11 @@ fn livefinde_f13_start_names_stay_and_status_names_end() {
 /// Without a systemd user manager `runner start` detaches and says
 /// so: no restart after a crash or a reboot. The seams below only hide
 /// the manager's programs; everything else is the production path.
+/// Needs the `test-runtime` hooks in the driven binary (it answers the
+/// planted `WEFTON_TEST_SYSTEMD_RUN`/`WEFTON_TEST_SYSTEMCTL` only then;
+/// without them the real manager is used and nothing detaches), so the
+/// test exists only with it.
+#[cfg(feature = "test-runtime")]
 #[test]
 fn runner_start_without_user_manager_says_it_is_detached() {
     let root = temp_root();

@@ -33,6 +33,32 @@ mod independence_tests {
     }
 
     #[test]
+    fn unresolved_effort_does_not_ask_grok_to_set_a_separate_level() {
+        let mut policy = policy(false);
+        let author = agent("author", "unknown", "openai.codex");
+        let reviewer = agent("reviewer", "grok-3", "xai.grok");
+        assert_eq!(policy.warning(&author, &reviewer), None);
+        policy
+            .catalog
+            .push(wefton_feature_ports::models::SpawnCatalogEntry {
+                model: "grok-3".into(),
+                runtime: "xai.grok".into(),
+                cli_id: None,
+                efforts: vec!["low".into(), "high".into()],
+                tier: None,
+            });
+        assert_eq!(policy.warning(&author, &reviewer), None);
+        let other = agent("reviewer", "gpt-6", "openai.codex");
+        assert_eq!(
+            policy.warning(&author, &other),
+            Some(EffortWarning::Unresolved)
+        );
+        let mut configured = other;
+        configured.fields.insert("effort".into(), text("high"));
+        assert_eq!(policy.warning(&author, &configured), None);
+    }
+
+    #[test]
     fn require_override_bypasses_and_reports_the_bypass() {
         let author = agent("author", "gpt-5.6-terra", "openai.codex");
         let same = agent("reviewer", "gpt-5.6-sol", "openai.codex");

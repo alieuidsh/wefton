@@ -73,7 +73,7 @@ fn tool_lines(
         (
             tools.batch,
             "batch",
-            "wefton batch --file ops.jsonl (wefton guide batch)",
+            "wefton batch --help (wefton guide batch)",
         ),
     ]
     .into_iter()
@@ -269,7 +269,8 @@ fn recent_seat_work(
     let Ok(Bounded::Complete(mut tasks)) = store.list_bounded(
         "tasks",
         &|row| {
-            sfield(row, "projectId") == Some(project)
+            wefton_feature_ports::task_wait::delivery_task(row)
+                && sfield(row, "projectId") == Some(project)
                 && (sfield(row, "reportedBy").is_some() || sfield(row, "assignee").is_some())
         },
         8_192,
@@ -598,9 +599,6 @@ pub(super) fn build(
             format!("pack ceiling: invalid policy value, using {DEFAULT_PACK_CEILING_BYTES}"),
         ));
     }
-    if let Some(memory) = project_memory_section(coordinator, project, agent_id) {
-        fields.push(("project_memory".into(), memory));
-    }
     let mut must_read: Vec<MustRead> = Vec::new();
     let mut index_items: Vec<IndexItem> = Vec::new();
     let mut dead_ends = None;
@@ -619,6 +617,12 @@ pub(super) fn build(
         request.as_deref(),
         ready.first_prompt(),
     )?;
+    // Shared notes may have been written after the worker's report.
+    if !matches!(&task_record, Some(JsonValue::Object(row)) if row.contains_key("second_look_of"))
+        && let Some(memory) = project_memory_section(coordinator, project, agent_id)
+    {
+        fields.push(("project_memory".into(), memory));
+    }
     let message_task = message
         .as_ref()
         .map(|m| value(m, "task_id"))
@@ -951,7 +955,9 @@ pub(super) fn build(
                 None
             };
             let prior = value(record, "lastReworkFindings");
-            if prior != "unknown" {
+            if prior != "unknown"
+                && !matches!(record, JsonValue::Object(fields) if fields.contains_key("second_look_of"))
+            {
                 must_read.push(MustRead {
                     kind: MustReadKind::PreviousVerdict,
                     label: "previous_verdict".into(),
@@ -1274,6 +1280,7 @@ pub(super) fn build(
     })
 }
 
+// gitrepo-reviewed: pack_index_notice
 fn pack_index_notice(
     coordinator: &SessionCoordinator,
     project: &str,
@@ -1284,39 +1291,30 @@ fn pack_index_notice(
         .get("projects", project)
         .ok()
         .flatten();
-    let repo = row.as_ref().and_then(|row| match row.fields.get("repo") {
-        Some(JsonValue::String(path)) if !path.is_empty() => Some(path.clone()),
-        _ => None,
-    });
-    let verified = row
-        .as_ref()
-        .and_then(|row| wefton_foundation::git_repo::VerifiedGitFolder::from_row(&row.fields));
-    let current = repo.as_ref().and_then(|repo| {
-        let path = std::path::Path::new(repo);
-        let whose =
-            wefton_foundation::git_repo::GitRepo::project_record_or_legacy(verified.clone(), path);
-        let whose = match row.as_ref() {
-            Some(row) => wefton_messages::task_lifecycle::with_project_repair(
-                whose,
-                coordinator._store.store(),
-                row,
-                path,
-            ),
-            None => whose,
+    let current = row.as_ref().and_then(|row| {
+        let JsonValue::String(repo) = row.fields.get("repo")? else {
+            return None;
         };
-        let output = coordinator
-            ._git_run
-            .run_git(
-                std::path::Path::new(repo),
-                &["rev-parse".into(), "HEAD".into()],
+        if repo.is_empty() {
+            return None;
+        }
+        let path = std::path::Path::new(repo);
+        let verified = wefton_foundation::git_repo::VerifiedGitFolder::from_row(&row.fields);
+        let whose = wefton_messages::task_lifecycle::with_project_repair(
+            wefton_foundation::git_repo::GitRepo::project_record_or_legacy(verified, path),
+            coordinator._store.store(),
+            row,
+            path,
+        );
+        index_main_commit(row, |args| {
+            coordinator._git_run.run_git_with_timeout(
+                path,
+                args,
                 &coordinator._child_env,
-                None,
+                std::time::Duration::from_secs(2),
                 &whose,
             )
-            .ok()?;
-        (output.exit_code == 0)
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .filter(|commit| !commit.is_empty())
+        })
     });
     super::index_notice::index_status(
         coordinator._store.filesystem(),
@@ -1325,6 +1323,58 @@ fn pack_index_notice(
         current.as_deref(),
         super::index_notice::notice_lang(&coordinator._child_env),
     )
+}
+
+// Match the base index builder even when another branch is checked out.
+fn index_main_commit(
+    row: &wefton_state_ports::store::StoredRecord,
+    mut git: impl FnMut(&[String]) -> Result<wefton_execution_ports::process::GitRunOutput, WeftonError>,
+) -> Option<String> {
+    wefton_feature_ports::main_ref::resolve_project_row_main(row, |reference| {
+        let output = git(&[
+            "rev-parse".into(),
+            "--verify".into(),
+            "--quiet".into(),
+            format!("{reference}^{{commit}}"),
+        ])?;
+        Ok((output.exit_code == 0)
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
+    })
+    .ok()
+    .map(|main| main.oid)
+}
+
+#[test]
+fn pack_index_checks_configured_main_and_never_falls_back_to_head() {
+    let row = wefton_state_ports::store::StoredRecord {
+        id: "p1".into(),
+        version: 1,
+        fields: [(
+            "mainRef".into(),
+            JsonValue::String("refs/heads/trunk".into()),
+        )]
+        .into(),
+    };
+    let trunk = "a".repeat(40);
+    for exit_code in [0, 1] {
+        let commit = index_main_commit(&row, |args| {
+            assert_eq!(
+                args,
+                [
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/heads/trunk^{commit}"
+                ]
+            );
+            Ok(wefton_execution_ports::process::GitRunOutput {
+                exit_code,
+                stdout: format!("{trunk}\n").into_bytes(),
+                stderr: vec![],
+            })
+        });
+        assert_eq!(commit, (exit_code == 0).then(|| trunk.clone()));
+    }
 }
 
 fn project_memory_section(
@@ -1788,4 +1838,68 @@ fn guide_tools_only_name_available_seat_commands() {
     assert!(lines[0].1.contains("wefton guide web"));
     assert!(lines[1].1.contains("wefton guide docs"));
     assert_eq!(tool_lines(tools(), true).last().unwrap().0, "find");
+    let batch = SeatTools {
+        batch: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        tool_lines(batch, false).next().unwrap().1,
+        "wefton batch --help (wefton guide batch)"
+    );
+}
+
+#[test]
+fn pack_index_follows_project_main_even_when_head_matches_a_stale_index() {
+    use std::sync::Arc;
+    use wefton_testkit::git::{run, write_file};
+    let repo = wefton_testkit::TempDir::new("wefton-pack-main");
+    run(&repo, &["init", "-q", "-b", "trunk"]);
+    run(&repo, &["commit", "--allow-empty", "-qm", "base"]);
+    let base = run(&repo, &["rev-parse", "HEAD"]);
+    run(&repo, &["commit", "--allow-empty", "-qm", "next"]);
+    let tip = run(&repo, &["rev-parse", "HEAD"]);
+    run(&repo, &["checkout", "-q", "-b", "topic", &base]);
+
+    let data = wefton_testkit::TempDir::new("wefton-pack-data");
+    let fs = wefton_host_state::fs_boundary::host_filesystem_adapter(&data).unwrap();
+    let mut graph = wefton_feature_ports::compose::service_graph(1).unwrap();
+    let mut host = super::host_turn_tests::admitted_host_full(
+        &mut graph,
+        "worker",
+        None,
+        None,
+        false,
+        "runtime.r",
+        Some(Arc::new(fs)),
+    );
+    let coordinator = &mut host.coordinator;
+    coordinator._git_run = Arc::new(wefton_process::worktree_git::GitRunAdapter);
+    coordinator._data_dir = data.to_path_buf();
+    coordinator
+        ._store
+        .store()
+        .update("projects", "p1", None, &mut |row| {
+            row.fields.insert(
+                "repo".into(),
+                JsonValue::String(repo.to_str().unwrap().into()),
+            );
+            row.fields.insert(
+                "mainRef".into(),
+                JsonValue::String("refs/heads/trunk".into()),
+            );
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    for (commit, stale) in [(&base, true), (&tip, false)] {
+        write_file(
+            &data.join("index/p1/CURRENT"),
+            serde_json::json!({"commit": commit}).to_string().as_bytes(),
+        );
+        let status = pack_index_notice(coordinator, "p1");
+        assert!(status.present);
+        assert_eq!(status.notice.is_some(), stale, "{:?}", status.notice);
+        if let Some(line) = status.notice {
+            assert!(line.contains(&tip), "{line}");
+        }
+    }
 }

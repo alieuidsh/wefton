@@ -26,7 +26,7 @@ const MAX_DRAIN_TURNS: u32 = 32;
 
 fn str_field(row: &StoredRecord, key: &str) -> Option<String> {
     match row.fields.get(key) {
-        Some(JsonValue::String(value)) => Some(value.clone()),
+        Some(JsonValue::String(value)) if !value.trim().is_empty() => Some(value.clone()),
         _ => None,
     }
 }
@@ -61,6 +61,7 @@ fn sweep_once(runner: &RunnerService, project_id: &str) -> Result<bool, WeftonEr
         Some(holds) => holds(runner._clock.now())?,
         None => Vec::new(),
     };
+    let catalog = super::HoldCatalog::new();
     let mut followup_due = false;
     let tasks = store.list("tasks", &|record| {
         str_field(record, "projectId").as_deref() == Some(project_id)
@@ -87,7 +88,7 @@ fn sweep_once(runner: &RunnerService, project_id: &str) -> Result<bool, WeftonEr
                 park_task(runner, project_id, task, &guard)?;
             }
             NextAction::Continue => {
-                if continue_task(runner, project_id, &holds, task, &guard)? {
+                if continue_task(runner, project_id, &holds, &catalog, task, &guard)? {
                     followup_due = true;
                 }
             }
@@ -179,6 +180,7 @@ fn continue_task(
     runner: &RunnerService,
     project_id: &str,
     holds: &[super::RunnerHold],
+    catalog: &super::HoldCatalog,
     task: &StoredRecord,
     guard: &loopguard::LoopguardState,
 ) -> Result<bool, WeftonError> {
@@ -187,9 +189,8 @@ fn continue_task(
         Some(revision) => revision,
         None => return Ok(false),
     };
-    let assignee = match str_field(task, "assignee") {
-        Some(assignee) if !assignee.is_empty() => assignee,
-        _ => return Ok(false),
+    let Some(assignee) = str_field(task, "assignee") else {
+        return Ok(false);
     };
     if guard.followup_attempts >= loopguard::MAX_FOLLOWUP_ATTEMPTS
         && guard.continued_from_revision == Some(revision)
@@ -199,12 +200,14 @@ fn continue_task(
         return Ok(false);
     }
     if has_queued_followup(RecordReader::Store(store), project_id, &task.id, revision)? {
-        return Ok(!agent_unavailable(runner, holds, project_id, &assignee)?);
+        return Ok(!agent_unavailable(
+            runner, holds, catalog, project_id, &assignee,
+        )?);
     }
     if guard.continued_from_revision == Some(revision) {
         return Ok(false);
     }
-    if agent_unavailable(runner, holds, project_id, &assignee)? {
+    if agent_unavailable(runner, holds, catalog, project_id, &assignee)? {
         return Ok(false);
     }
     let from = followup_sender(store, project_id, task, &assignee)?;
@@ -269,6 +272,7 @@ fn has_queued_followup(
 fn agent_unavailable(
     runner: &RunnerService,
     holds: &[super::RunnerHold],
+    catalog: &super::HoldCatalog,
     project_id: &str,
     assignee: &str,
 ) -> Result<bool, WeftonError> {
@@ -291,7 +295,7 @@ fn agent_unavailable(
     if super::wake::uncertain_row(store, project_id, assignee)?.is_some() {
         return Ok(true);
     }
-    Ok(super::seat_hold(runner, project_id, &agent, holds)?.is_some())
+    Ok(super::seat_hold(runner, project_id, &agent, holds, catalog)?.is_some())
 }
 
 /// Follow-up sender lineage: the original dispatcher recorded on the task,
@@ -380,6 +384,7 @@ pub(super) fn deferred_followup_pending(
         return Ok(false);
     }
     let holds = holds()?;
+    let catalog = super::HoldCatalog::new();
     for task in &candidates {
         let Some(assignee) = str_field(task, "assignee") else {
             continue;
@@ -392,7 +397,7 @@ pub(super) fn deferred_followup_pending(
         {
             continue;
         }
-        if super::seat_hold(runner, project_id, &agent, &holds)?.is_some() {
+        if super::seat_hold(runner, project_id, &agent, &holds, &catalog)?.is_some() {
             return Ok(true);
         }
     }

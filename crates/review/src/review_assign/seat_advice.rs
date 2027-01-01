@@ -15,7 +15,8 @@ pub(crate) fn review_steps(
     let Bounded::Complete(rows) = store.list_bounded(
         "tasks",
         &|task| {
-            string(&task.fields, "projectId") == Some(project)
+            wefton_feature_ports::task_wait::delivery_task(task)
+                && string(&task.fields, "projectId") == Some(project)
                 && string(&task.fields, "state") == Some("REPORTED")
                 && string(&task.fields, "reviewerAgentId").is_none_or(str::is_empty)
                 && wefton_feature_ports::messages::review_waiver_for_current(&task.fields).is_none()

@@ -329,3 +329,41 @@ fn break_wiki_config_read_is_bounded_and_rejects_links() {
         );
     }
 }
+
+#[test]
+fn meaning_off_releases_only_its_own_warm_model() {
+    use wefton_library::embed::{clear_default_embedder_for_test, set_default_embedder_for_test};
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let model = Arc::new(FastEmbedder);
+    let weak = Arc::downgrade(&model);
+    set_default_embedder_for_test(first.path(), model);
+    set_default_embedder_for_test(second.path(), Arc::new(FastEmbedder));
+    assert!(cached_default_ort_present(first.path()).is_some());
+    parts::set_meaning(first.path(), false).unwrap();
+    assert!(weak.upgrade().is_none());
+    assert!(cached_default_ort_present(second.path()).is_some());
+    // Another process can also have switched this directory off.
+    let model = Arc::new(FastEmbedder);
+    let weak = Arc::downgrade(&model);
+    set_default_embedder_for_test(first.path(), model);
+    assert!(cached_default_ort_present(first.path()).is_none());
+    assert!(weak.upgrade().is_none());
+    clear_default_embedder_for_test(Some(second.path()));
+}
+
+#[test]
+fn slow_trial_releases_the_warm_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let model = Arc::new(FastEmbedder);
+    let weak = Arc::downgrade(&model);
+    wefton_library::embed::set_default_embedder_for_test(tmp.path(), model);
+    apply_slow_trial(tmp.path(), MeaningTrial::Slow { secs: 61 }).unwrap();
+    assert!(weak.upgrade().is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_indexing_reads_available_physical_memory() {
+    assert!(available_memory_mb().is_some());
+}

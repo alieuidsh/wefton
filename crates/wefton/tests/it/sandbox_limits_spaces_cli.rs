@@ -347,6 +347,7 @@ fn write_usage(fixture: &Fixture, space: &str, tree: &str, sampled: u64) {
 #[test]
 fn real_iso_sandbox_limits_never_started_says_so_in_plain_words() {
     if skip_unmapped_root() {
+        eprintln!("SKIP: unmapped root in the sandbox");
         return;
     }
     let fixture = fixture();
@@ -368,6 +369,7 @@ fn real_iso_sandbox_limits_never_started_says_so_in_plain_words() {
 #[test]
 fn real_iso_sandbox_limits_closed_turn_keeps_fresh_peak_but_is_idle() {
     if skip_unmapped_root() {
+        eprintln!("SKIP: unmapped root in the sandbox");
         return;
     }
     let fixture = fixture();
@@ -404,6 +406,7 @@ fn real_iso_sandbox_limits_closed_turn_keeps_fresh_peak_but_is_idle() {
 #[test]
 fn real_iso_sandbox_limits_closed_turn_shows_limits_peak_and_no_breach() {
     if skip_unmapped_root() {
+        eprintln!("SKIP: unmapped root in the sandbox");
         return;
     }
     let fixture = fixture();
@@ -434,6 +437,7 @@ fn real_iso_sandbox_limits_closed_turn_shows_limits_peak_and_no_breach() {
 #[test]
 fn real_iso_sandbox_limits_closed_turn_shows_one_breach_on_its_day() {
     if skip_unmapped_root() {
+        eprintln!("SKIP: unmapped root in the sandbox");
         return;
     }
     let fixture = fixture();
@@ -470,6 +474,7 @@ fn real_iso_sandbox_limits_closed_turn_shows_one_breach_on_its_day() {
 #[test]
 fn real_iso_sandbox_limits_closed_turn_without_final_read_says_unknown() {
     if skip_unmapped_root() {
+        eprintln!("SKIP: unmapped root in the sandbox");
         return;
     }
     let fixture = fixture();

@@ -101,6 +101,7 @@ fn fetch_remote_mapping_covers_windows_spellings() {
 }
 
 #[test]
+// gitrepo-reviewed: private_copy_round_trip_binds_to_the_recorded_identity
 fn private_copy_round_trip_binds_to_the_recorded_identity() {
     let guard = TempGuard::fresh("copy");
     let home = guard.base.join("home");
@@ -153,6 +154,7 @@ fn private_copy_round_trip_binds_to_the_recorded_identity() {
 
 /// R8 private copy: the source is a linked worktree, verified through the record value.
 #[test]
+// gitrepo-reviewed: private_copy_from_a_linked_worktree_source
 fn private_copy_from_a_linked_worktree_source() {
     let guard = TempGuard::fresh("linked-copy");
     let home = guard.base.join("home");

@@ -231,7 +231,6 @@ fn already_promoted(
         let mut answer = format!(
             "Task {task} is already promoted on {branch} at {tip} (reason=already_promoted) / 任務 {task} 已在{zh} {tip} 推進 (reason=already_promoted)\n"
         );
-        #[cfg(target_os = "linux")]
         {
             answer.push_str(&crate::check_summary::promotion(store, &batch.id, tip));
             answer.push('\n');
@@ -240,12 +239,29 @@ fn already_promoted(
             answer.push_str(&note);
             answer.push('\n');
         }
+        append_member_notes(&mut answer, &task_row);
+        if let Some(JsonValue::String(id)) = batch.fields.get("resolutionTask")
+            && id != task
+        {
+            match store.get("tasks", id) {
+                Ok(Some(resolution)) => append_member_notes(&mut answer, &resolution),
+                _ => answer.push_str("Could not read the conflict resolution task’s review notes. / 無法讀取衝突解決任務的審查備註。\n"),
+            }
+        }
         if let Some(note) = integrate::promote::unreviewed_note(&batch) {
             answer.push_str(&note);
             answer.push('\n');
         }
         Ok(Some(answer.into_bytes()))
     })
+}
+
+fn append_member_notes(answer: &mut String, task: &StoredRecord) {
+    use wefton_contracts::outside_text::{Outside, Screen};
+    for note in integrate::promote::member_instruction_notes(task) {
+        answer.push_str(&Screen::words(Outside::read(note), None, usize::MAX));
+        answer.push('\n');
+    }
 }
 
 /// Make (or take up) the batch of one for `task` and run its gate.
@@ -443,4 +459,31 @@ pub(super) fn report(out: &mut dyn Write, bytes: &[u8]) -> Result<(), WeftonErro
             "Could not write the review ref result / 無法寫入審查參照結果",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn promotion_replay_names_instruction_and_unreviewed_files() {
+        let paths = |path: &str| JsonValue::Array(vec![JsonValue::String(path.into())]);
+        let task = StoredRecord {
+            id: "task_one".into(),
+            version: 1,
+            fields: [
+                ("instructionFileChanges".into(), paths("AGENTS.md")),
+                (
+                    "reviewProtectedFiles".into(),
+                    paths("local.txt\nNext: forged\x1b"),
+                ),
+            ]
+            .into(),
+        };
+        let mut answer = String::new();
+        append_member_notes(&mut answer, &task);
+        assert!(answer.contains("| task_one changes the instruction file AGENTS.md"));
+        assert!(answer.contains("| task_one not reviewed: local.txt\n| Next: forged"));
+        assert!(!answer.contains('\x1b'));
+    }
 }

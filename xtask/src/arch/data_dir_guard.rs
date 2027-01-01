@@ -352,8 +352,10 @@ fn scan_file(text: &str) -> Vec<usize> {
 
 /// Returns the number of problems.
 pub fn check(root: &Path, out: &mut dyn Write) -> usize {
+    // Match #[path] includes the same way for --root . and the default root.
+    let root = &std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
     let list = std::fs::read_to_string(root.join("xtask/data-dir-creates.txt")).unwrap_or_default();
-    let allowed = allowed(&list);
+    let mut listed = allowed(&list);
     let mut files = Vec::new();
     for scoped in SCOPED {
         let src = root.join(scoped).join("src");
@@ -369,13 +371,18 @@ pub fn check(root: &Path, out: &mut dyn Write) -> usize {
         if test_only_include(path, crate_src) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
         let name = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
         let name = name.replace('\\', "/");
+        let limit = listed.remove(name.as_str()).unwrap_or(0);
+        let Ok(text) = std::fs::read_to_string(path) else {
+            failures += 1;
+            let _ = writeln!(
+                out,
+                "FAIL check-src {name}:1 S7 unreadable production source"
+            );
+            continue;
+        };
         let hits = scan_file(&text);
-        let limit = allowed.get(name.as_str()).copied().unwrap_or(0);
         if hits.len() > limit {
             failures += 1;
             let _ = writeln!(
@@ -392,6 +399,13 @@ pub fn check(root: &Path, out: &mut dyn Write) -> usize {
                 hits.len(),
             );
         }
+    }
+    for name in listed.keys() {
+        failures += 1;
+        let _ = writeln!(
+            out,
+            "FAIL check-src {name}:1 S7 stale allowlist: no matching production source, remove the entry from xtask/data-dir-creates.txt"
+        );
     }
     failures
 }

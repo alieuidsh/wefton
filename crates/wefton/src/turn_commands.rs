@@ -11,7 +11,7 @@ use wefton_sessions::turn_decision::{self, Decision, Said};
 use crate::channel_permission::Permit;
 use crate::worker_serve::WorkerScope;
 
-const VERDICT_USAGE: &str = "wefton review verdict pass|fail --reason <one sentence> [--findings <file, or - for stdin>]   (a fail needs --findings)";
+const VERDICT_USAGE: &str = "wefton review verdict pass|fail --reason <one sentence> [--findings <file, or - for stdin>]   (a fail needs --findings)\n   or: wefton review verdict --probe (checks availability without recording a verdict)";
 const DECIDE_USAGE: &str = "wefton dispatch decide --seat <agent> --tier <T0|T1|T2|T3> --review <none|sampled|full> --reviewer <agent|any> [--skills <id>,<id>] [--context <continue|compact|new>]\n   or: wefton dispatch decide --return <reasons>\n   or: wefton dispatch decide --seats-needed \"<role> x<count>[, <role> x<count>][; tier <T0|T1|T2|T3>]\"";
 const ASK_USAGE: &str = "wefton task ask <question for the leader>";
 
@@ -94,6 +94,9 @@ impl<'a> Words<'a> {
 }
 
 fn verdict(args: &[String], findings: Option<&str>) -> Result<Decision, String> {
+    if args.iter().any(|arg| arg == "--probe") {
+        return Err("use --probe alone to check availability".into());
+    }
     let words = words(args, &["reason", "findings"])?;
     let [word] = words.plain.as_slice() else {
         return Err("say one of `pass` and `fail`; quote a text with spaces".into());
@@ -221,6 +224,16 @@ pub(crate) fn serve(
     stdin: Option<&[u8]>,
 ) -> Option<(bool, String)> {
     let decision = match permit.command() {
+        "review verdict" if args.get(2).is_some_and(|arg| arg == "--probe") && args.len() == 3 => {
+            return Some(if turn_decision::is_open(&scope.turn) {
+                (true, "review verdict available. Probe recorded no verdict. / 可使用審查指令，未記錄判定。\n".into())
+            } else {
+                (
+                    false,
+                    "review verdict unavailable. No active turn. / 目前沒有執行中的回合。\n".into(),
+                )
+            });
+        }
         "review verdict" => {
             let findings = stdin.map(|bytes| {
                 let text = String::from_utf8_lossy(bytes).into_owned();
@@ -322,6 +335,28 @@ mod tests {
             let refused = verdict(&args(words), None).unwrap_err();
             assert!(refused.contains(says), "{words:?}: {refused}");
         }
+    }
+
+    #[test]
+    fn verdict_probe_requires_a_live_turn_and_leaves_it_undecided() {
+        let key = "turn-commands-test/probe";
+        let scope = WorkerScope {
+            root: String::new(),
+            project: "p".into(),
+            agent: "r".into(),
+            role: "reviewer".into(),
+            task: "t".into(),
+            turn: key.into(),
+        };
+        let words = args(&["review", "verdict", "--probe"]);
+        let permit =
+            crate::channel_permission::permit("reviewer", "review verdict", "r", &words).unwrap();
+        let probe = || serve(&permit, &scope, &words, None).unwrap().0;
+        assert!(!probe());
+        let turn = turn_decision::open(key.into());
+        assert!(probe());
+        assert!(turn.close().is_none());
+        assert!(!probe());
     }
 
     #[test]

@@ -203,12 +203,16 @@ fn a_precheck_keeps_the_key_it_carries_in_its_json() {
     let project = CheckProject::new(&["sh", "./check.sh"], 5, "exit 0\n", true);
     project.task(TASK, "none");
     let scope = worker_scope(project.prod.data_dir());
+    // The worker checks the version after merging the command and JSON
+    // keys, before starting the sandbox. Require that exact point on all
+    // four paths, so an unrelated refusal cannot pass for a valid key.
+    let different_version = project.store().get("tasks", TASK).unwrap().unwrap().version + 1;
     let serve = |positional: bool, key: Option<&str>| {
         let mut args = vec!["task", "precheck"];
         args.extend(positional.then_some(TASK));
         args.extend(["--json", "--project", PROJECT]);
         let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
-        let mut input = json!({"v": 1, "task": TASK});
+        let mut input = json!({"v": 1, "task": TASK, "version": different_version});
         if let Some(key) = key {
             input["key"] = json!(key);
         }
@@ -219,7 +223,13 @@ fn a_precheck_keeps_the_key_it_carries_in_its_json() {
             &args,
             Some(input.to_string().into_bytes()),
         );
-        String::from_utf8_lossy(&bytes).into_owned()
+        let answer = String::from_utf8(bytes).unwrap();
+        let frame: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            frame["reason"], "version_conflict",
+            "{positional}: {answer}"
+        );
+        answer
     };
     for positional in [true, false] {
         let answer = serve(positional, Some("my-own-key"));
@@ -248,6 +258,45 @@ fn the_program_has_no_entry_that_serves_a_request_for_a_named_agent() {
         .unwrap();
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stdout).contains("\"role\""));
+}
+
+#[test]
+fn real_iso_late_json_precheck_replays_with_original_stdin() {
+    if harness::sandbox_skip::skip_unmapped_root() {
+        return;
+    }
+    let project = CheckProject::new(&["sh", "./check.sh"], 30, "exit 0\n", true);
+    project.task(TASK, "none");
+    let scope = worker_scope(project.prod.data_dir());
+    let input = json!({"v":1,"task":TASK,"key":"original-key"}).to_string();
+    let serve = |end| {
+        let (_, bytes) = wefton::worker_serve::serve_until(
+            end,
+            &scope,
+            &["task", "precheck", "--json", "--project", PROJECT].map(str::to_owned),
+            Some(input.as_bytes().to_vec()),
+        );
+        String::from_utf8(bytes).unwrap()
+    };
+    let late = serve(std::time::Instant::now());
+    assert!(
+        late.contains("same JSON on stdin") && !late.contains("original-key"),
+        "{late}"
+    );
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(std::time::Instant::now() < end, "precheck never finished");
+        std::thread::sleep(Duration::from_millis(100));
+        let answer = serve(end);
+        if answer.contains("already running since") {
+            assert!(answer.contains("same JSON on stdin"), "{answer}");
+            continue;
+        }
+        let result: Value = serde_json::from_str(&answer).unwrap_or_else(|_| panic!("{answer}"));
+        assert_eq!(result["replayed"], true, "{result}");
+        assert_eq!(result["status"], "passed", "{result}");
+        break;
+    }
 }
 
 #[test]
@@ -281,6 +330,18 @@ fn real_iso_a_late_precheck_ends_starts_no_second_time_and_is_found_again() {
         .nth(1)
         .and_then(|rest| rest.split('`').next())
         .unwrap_or_else(|| panic!("no key to copy: {late}"));
+    // A positional-less request for the same task must find this run too.
+    let (_, duplicate) = wefton::worker_serve::serve_until(
+        std::time::Instant::now() + Duration::from_secs(1),
+        &scope,
+        &["task", "precheck", "--json"].map(str::to_owned),
+        Some(json!({"v":1,"task":TASK}).to_string().into_bytes()),
+    );
+    let duplicate = String::from_utf8_lossy(&duplicate);
+    assert!(
+        duplicate.contains("already running since") && duplicate.contains(key),
+        "{duplicate}"
+    );
     let (again, second) = serve(Some(key), 1);
     assert!(
         !again && second.contains("already running since"),
@@ -599,6 +660,35 @@ fn real_iso_report_over_the_worker_channel_scrubs_secrets_before_the_store() {
         !String::from_utf8_lossy(&bytes).contains(secret),
         "the secret was answered back"
     );
+}
+
+#[test]
+fn real_iso_runner_clears_stale_error_without_repeating_optional_check() {
+    if harness::sandbox_skip::skip_unmapped_root() {
+        return;
+    }
+    let project = CheckProject::new(&["sh", "./check.sh"], 5, "no-such-check-tool\n", true);
+    project.task(TASK, "none");
+    let first = project.report_through_services(TASK);
+    assert_eq!(first["runnerEvidence"]["outcome"], "unavailable", "{first}");
+
+    // Plant the optional-only recovery state with evidence for this revision.
+    project
+        .store()
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields.extend(fields(json!({
+                "requiredCheckNames": [],
+                "meta": {"checks": ["configured-check"]},
+                "checkRecoveryError": "old failure"
+            })));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    fs::write(project.work.join("check.sh"), "exit 0\n").unwrap();
+    project.runner();
+    let again = project.row(TASK);
+    assert!(again.get("checkRecoveryError").is_none(), "{again}");
+    assert_eq!(again["runnerEvidence"], first["runnerEvidence"]);
 }
 
 #[test]

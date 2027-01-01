@@ -13,6 +13,148 @@ fn writable(fx: &Fixture, verdict: Verdict, read_only: bool) -> RecordRequest {
     request
 }
 
+fn advisory_original(fx: &Fixture) {
+    fx.ports.store.seed(
+        "tasks",
+        "original-task",
+        obj(vec![
+            ("projectId", s(PROJECT)),
+            ("state", s("REPORTED")),
+            ("reportRevision", JsonValue::Number(JsonNumber::Unsigned(1))),
+            (
+                "reviews",
+                JsonValue::Array(vec![obj(vec![
+                    ("verdict", s("PASS")),
+                    ("reviewerAgentId", s("first-reviewer")),
+                    ("reportRevision", JsonValue::Number(JsonNumber::Unsigned(1))),
+                ])]),
+            ),
+        ]),
+    );
+}
+
+#[test]
+fn advisory_verdict_closes_without_rework_or_repair_and_replays() {
+    for verdict in [Verdict::Pass, Verdict::Fail] {
+        let fx = fixture(Some("off"), &[("rev-x", "openai")]);
+        advisory_original(&fx);
+        fx.ports
+            .store
+            .update("tasks", TASK, None, &mut |row| {
+                row.fields
+                    .insert("second_look_of".into(), s("original-task"));
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+        assign(&fx, LEAD, "rev-x", false).expect("assigned");
+        edit_copy_file(&copy_dir(&fx), "a.txt", "reviewer edit");
+        let request = writable(&fx, verdict, false);
+        let first = record_review(&recorder(&fx), &request).expect("record");
+        assert_eq!(field(&task(&fx), "state"), s("DONE"));
+        assert!(matches!(first.patch_return, PatchReturnOutcome::NoDiff(_)));
+        assert!(!task(&fx).fields.contains_key("lastReworkReviewId"));
+        let replay = record_review(&recorder(&fx), &request).expect("replay");
+        assert_eq!(replay.patch_return, first.patch_return);
+        let JsonValue::Array(reviews) = field(&task(&fx), "reviews") else {
+            panic!("reviews")
+        };
+        assert_eq!(reviews.len(), 1);
+        let notices = wefton_state_ports::leader_inbox::peek(&fx.ports.store, PROJECT).0;
+        if request.verdict == Verdict::Fail {
+            assert_eq!(notices.len(), 1);
+            assert!(notices[0].text.contains("PASS by first-reviewer"));
+            assert!(notices[0].text.contains("FAIL by rev-x"));
+        } else {
+            assert!(notices.is_empty());
+        }
+    }
+}
+
+#[test]
+fn advisory_disagreement_survives_a_full_inbox_page_once() {
+    let fx = fixture(Some("off"), &[("rev-x", "openai")]);
+    advisory_original(&fx);
+    let store = &fx.ports.store;
+    store
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields
+                .insert("second_look_of".into(), s("original-task"));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    assign(&fx, LEAD, "rev-x", false).unwrap();
+    use wefton_state_ports::leader_inbox::{Notice, enqueue, peek_result, plan_seen};
+    for i in 0..64 {
+        let notice = Notice {
+            id: format!("earlier-{i}"),
+            kind: "info".into(),
+            text: "earlier".into(),
+            agent: "rev-x".into(),
+            at_ms: i,
+        };
+        store
+            .commit_batch(&[enqueue(store, PROJECT, notice).unwrap()])
+            .unwrap();
+    }
+    let request = writable(&fx, Verdict::Fail, true);
+    record_review(&recorder(&fx), &request).unwrap();
+    assert_eq!(field(&task(&fx), "state"), s("DONE"));
+    let (page, more) = peek_result(store, PROJECT).unwrap();
+    assert_eq!((page.len(), more), (64, 1));
+    let mut writes = Vec::new();
+    plan_seen(
+        store,
+        PROJECT,
+        &page.iter().collect::<Vec<_>>(),
+        more,
+        &[],
+        &mut writes,
+    )
+    .unwrap();
+    store.commit_batch(&writes).unwrap();
+    record_review(&recorder(&fx), &request).unwrap();
+    let notices = wefton_state_ports::leader_inbox::peek(store, PROJECT).0;
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("PASS by first-reviewer"));
+}
+
+#[test]
+fn advisory_verdict_through_coordinator_does_not_start_rework() {
+    use wefton_feature_ports::review::ReviewService;
+    for verdict in ["PASS", "FAIL"] {
+        let fx = fixture(Some("off"), &[("rev-x", "openai")]);
+        advisory_original(&fx);
+        fx.ports
+            .store
+            .update("tasks", TASK, None, &mut |row| {
+                row.fields
+                    .insert("second_look_of".into(), s("original-task"));
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+        let assigned = assign(&fx, LEAD, "rev-x", false).expect("assigned");
+        let request = assigned.review_request.expect("request").message_id;
+        let record = || {
+            fx.coordinator.record_review(
+                TASK,
+                "agent:rev-x",
+                "rev-x",
+                verdict,
+                Some("finding"),
+                Some(&request),
+            )
+        };
+        record().expect("record");
+        assert_eq!(field(&task(&fx), "state"), s("DONE"));
+        assert!(!task(&fx).fields.contains_key("lastReworkReviewId"));
+        record().expect("replay");
+        let JsonValue::Array(reviews) = field(&task(&fx), "reviews") else {
+            panic!("reviews")
+        };
+        assert_eq!(reviews.len(), 1);
+    }
+}
+
 fn review(fx: &Fixture) -> Fields {
     let JsonValue::Array(reviews) = field(&task(fx), "reviews") else {
         panic!("reviews")

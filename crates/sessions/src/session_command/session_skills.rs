@@ -147,15 +147,51 @@ fn prepare(
     };
     let brought = state.project_store(&turn.project).and_then(|store| {
         use wefton_skills::Selection;
+        let place = |selection: Selection<'_>| {
+            wefton_skills::place_selection(
+                store,
+                folders.as_ref(),
+                &turn.project,
+                &turn.role,
+                seat,
+                selection,
+                turn.at_ms,
+            )
+        };
+        let mut initial = None;
         let saved = if let (None, Some(task)) = (&turn.conversation, &turn.task) {
+            // For a new automatic choice let placement skip changed or missing
+            // folders before counting the picks. Do the folder I/O outside the
+            // project transaction. A concurrent dispatch or saved choice wins.
+            if turn.named.is_empty()
+                && !store
+                    .get("task-skill-choices", task)?
+                    .is_some_and(|row| row.fields.contains_key(&turn.role))
+            {
+                initial = Some(place(Selection::Brief {
+                    text: &turn.brief,
+                    named: &[],
+                    top: turn.top,
+                })?);
+            }
             let _lock = wefton_state_ports::store::project_lock::ProjectLock::acquire(
                 store,
                 &turn.project,
             )?;
-            Some(task_selection(store, task, turn)?)
+            Some(task_selection(
+                store,
+                task,
+                turn,
+                initial.as_ref().map(|p| p.ids.as_slice()),
+            )?)
         } else {
             None
         };
+        if let Some(placed) = initial
+            && saved.as_deref() == Some(placed.ids.as_slice())
+        {
+            return Ok(placed);
+        }
         let selection = match (turn.conversation.as_deref(), saved.as_deref()) {
             (Some(ids), _) => Selection::Conversation(ids),
             (None, Some(ids)) => Selection::Saved {
@@ -168,15 +204,7 @@ fn prepare(
                 top: turn.top,
             },
         };
-        wefton_skills::place_selection(
-            store,
-            folders.as_ref(),
-            &turn.project,
-            &turn.role,
-            seat,
-            selection,
-            turn.at_ms,
-        )
+        place(selection)
     });
     match brought {
         Ok(placed) => {
@@ -195,12 +223,9 @@ pub(super) fn task_selection(
     store: &dyn wefton_state_ports::store::StorePort,
     task: &str,
     turn: &TurnSkills,
+    verified: Option<&[String]>,
 ) -> Result<Vec<String>, WeftonError> {
     use wefton_foundation::core_error::JsonValue;
-    let eligible: Vec<_> = wefton_skills::approved(store)?
-        .into_iter()
-        .filter(|skill| skill.role.as_deref().is_none_or(|role| role == turn.role))
-        .collect();
     let task_row = store.get("tasks", task)?.ok_or_else(|| WeftonError {
         code: wefton_foundation::core_error::ErrorCode::NotFound,
         message: "skill selection task missing".into(),
@@ -231,11 +256,14 @@ pub(super) fn task_selection(
     let brief =
         wefton_contracts::dispatch_directives::task_brief(&task_row.fields).unwrap_or(&turn.brief);
     let chosen: Vec<String> = if named.is_empty() {
-        wefton_skills::search(&eligible, brief)
-            .into_iter()
-            .take(turn.top.min(seat_skills::MAX))
-            .map(|chosen| chosen.skill.id)
-            .collect()
+        let picks = verified
+            .filter(|_| brief == turn.brief)
+            .ok_or_else(|| WeftonError {
+                code: wefton_foundation::core_error::ErrorCode::Conflict,
+                message: "task changed during skill selection".into(),
+                details: Default::default(),
+            })?;
+        picks.to_vec()
     } else {
         named
     };

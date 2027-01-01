@@ -125,6 +125,7 @@ impl ClockPort for FixtureClock {
 /// of hanging.
 #[derive(Default)]
 struct FixtureTransport {
+    overflow: bool,
     runtime: Option<&'static str>,
     #[cfg(unix)]
     refusal: Option<RetirementRefusal>,
@@ -201,6 +202,15 @@ impl TransportPort for FixtureTransport {
         on_event: &mut dyn FnMut(TurnEvent),
     ) -> Result<TurnResult, WeftonError> {
         on_accept("runtime-turn")?;
+        if self.overflow {
+            return Ok(TurnResult {
+                ok: false,
+                status: TurnStatus::Failed,
+                reply: None,
+                reason: Some("context_too_long".into()),
+                ..Self::completed(request)
+            });
+        }
         #[cfg(unix)]
         if let Some(refusal) = &self.refusal {
             let contents = refusal.after.unwrap_or("unreadable\n");
@@ -538,6 +548,7 @@ pub(super) fn admitted_host_full(
         pending_read_notices: Default::default(),
         intent_cursor: Default::default(),
         _transports: vec![Arc::new(FixtureTransport {
+            overflow: false,
             runtime: Some(runtime),
             #[cfg(unix)]
             refusal: None,
@@ -1114,6 +1125,7 @@ fn retirement_case(retired: bool, named: Option<&'static str>, readable: bool, w
         wake,
     );
     coordinator._transports = vec![Arc::new(FixtureTransport {
+        overflow: false,
         runtime: None,
         refusal: Some(RetirementRefusal {
             catalogue,
@@ -1337,6 +1349,68 @@ fn retirement_case(retired: bool, named: Option<&'static str>, readable: bool, w
     };
     assert_eq!(body["text"], JsonValue::String(notices[1].text.clone()));
     assert_eq!(body["inReplyTo"], JsonValue::String(message.id));
+}
+
+#[test]
+fn route_send_once_replay_preserves_the_first_archived_notice() {
+    let mut graph = service_graph(1).unwrap();
+    let host = admitted_host(&mut graph, "worker");
+    let c = &host.coordinator;
+    let store = c._store.project_store("p1").unwrap();
+    store
+        .insert(
+            wefton_state_ports::leader_inbox::LEADER_RECORD,
+            &InsertRecord {
+                id: "p1".into(),
+                fields: [("leaderId".into(), JsonValue::String("leader".into()))].into(),
+            },
+        )
+        .unwrap();
+    let send = |text: &str| {
+        crate::route_notices::send_once(
+            c._store.as_ref(),
+            c._services.as_ref(),
+            "p1",
+            "a1",
+            "route-held:p1:a1".into(),
+            [("text".into(), JsonValue::String(text.into()))].into(),
+        )
+        .unwrap()
+    };
+    let to_leader =
+        |row: &StoredRecord| row.fields.get("to") == Some(&JsonValue::String("leader".into()));
+    assert!(send("First hold"));
+    let rows = store.list("messages", &to_leader).unwrap();
+    let [first] = rows.as_slice() else {
+        panic!("{rows:?}")
+    };
+    assert!(send("Changed hold"));
+    assert_eq!(
+        store.list("messages", &to_leader).unwrap()[0].fields,
+        first.fields
+    );
+    store
+        .insert(
+            "messages-archive",
+            &InsertRecord {
+                id: first.id.clone(),
+                fields: first.fields.clone(),
+            },
+        )
+        .unwrap();
+    store
+        .delete("messages", &first.id, Some(first.version))
+        .unwrap();
+    assert!(send("Second change"));
+    assert!(store.list("messages", &to_leader).unwrap().is_empty());
+    assert_eq!(
+        store
+            .get("messages-archive", &first.id)
+            .unwrap()
+            .unwrap()
+            .fields,
+        first.fields
+    );
 }
 
 #[test]
@@ -1770,4 +1844,61 @@ fn host_turn_run_reports_unsettled_when_verdict_record_fails() {
         "{:?}",
         intents[0].fields
     );
+}
+
+#[test]
+fn host_turn_run_discards_overflowed_muse_session_even_on_first_prompt() {
+    let mut graph = service_graph(1).unwrap();
+    let AdmittedHost {
+        mut ready,
+        mut coordinator,
+        released,
+        evidence,
+        ..
+    } = admitted_host_full(&mut graph, "leader", None, None, false, "meta.muse", None);
+    ready.admitted.runtime_session_id = None;
+    coordinator._transports = vec![Arc::new(FixtureTransport {
+        runtime: Some("meta.muse"),
+        overflow: true,
+        #[cfg(unix)]
+        refusal: None,
+    })];
+    let store = coordinator._store.project_store("p1").unwrap();
+    assert!(crate::continuity::get(store, "a1").unwrap().is_some());
+    let mut request = host_input_tests::request();
+    request.actor = Some(evidence.principal.clone());
+    request.project = Some("p1".into());
+    let error = super::host_agent_lock::with_agent_lock(
+        &FixtureAgents {
+            released,
+            role: "leader",
+            runtime: Some("meta.muse"),
+        },
+        "p1",
+        "a1",
+        424242,
+        |fence| {
+            super::host_turn::run(
+                &coordinator,
+                &request,
+                &ready,
+                "runtime-s1",
+                &evidence,
+                fence,
+                None,
+                None,
+                false,
+                "none",
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                None,
+            )
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.details.get("turn_status"),
+        Some(&JsonValue::String("failed".into())),
+        "{error:?}"
+    );
+    assert!(crate::continuity::get(store, "a1").unwrap().is_none());
 }

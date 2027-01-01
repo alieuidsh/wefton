@@ -232,19 +232,31 @@ pub(super) fn workers(
             name.to_owned()
         };
         let id = format!("dispatch:{}:{}", plan.plan_id, group[0].id);
-        if !valid_name(&label) || !unique.insert(label.to_ascii_lowercase()) {
+        // Spawn and roster lookup compare Unicode lowercase. Check every
+        // label before a partial launch pins the name for all retries.
+        let folded = label.to_lowercase();
+        if !valid_name(&label) || !unique.insert(folded.clone()) {
             return Err(failure(
                 ErrorCode::InvalidInput,
                 &format!("invalid or duplicate worker name {label} / 工人名稱無效或重複 {label}"),
                 "name_invalid",
             ));
         }
-        let claim = agents.claimed_spawn(project, &id, actor)?;
+        let claim = wefton_agents::agent_dispatch::check_first_turn_request(store, agents, project, actor, &id)
+            .map_err(|mut error| {
+                if matches!(error.details.get("reason"), Some(JsonValue::String(reason)) if reason == "ask_request_id_invalid") {
+                    error.message = format!(
+                        "Part {} cannot form a worker request id. Use a shorter --part id with ASCII letters, digits or ._:- / 分段 {} 無法產生工人請求識別碼。請縮短 --part 識別碼，僅使用英數字或 ._:-",
+                        group[0].id, group[0].id
+                    );
+                }
+                error
+            })?;
         let taken = existing.iter().any(|row| {
             let Some(JsonValue::String(existing_name)) = row.fields.get("name") else {
                 return false;
             };
-            existing_name.eq_ignore_ascii_case(&label) && Some(&row.id) != claim.as_ref()
+            existing_name.to_lowercase() == folded && Some(&row.id) != claim.as_ref()
         });
         if taken {
             return Err(failure(

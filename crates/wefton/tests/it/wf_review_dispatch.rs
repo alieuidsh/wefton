@@ -142,7 +142,9 @@ fn review_part_fault_after_queue_recovers_without_second_run() {
     assert_eq!(store.list("runs", &|_| true).unwrap().len(), 2);
 
     // The next assignment keeps p2 and its run unchanged.
-    let third = assign_part(dir, TASK_PASS, REVIEWER_A, "p3", "ops");
+    // PARTSFIT binds one open part per reviewer: the stuck recovery is
+    // retried by the next assignment, here a third reviewer.
+    let third = assign_part(dir, TASK_PASS, REVIEWER_C, "p3", "ops");
     assert_eq!(third["reason"], "review_part_assigned");
     assert_eq!(
         part_state(&store, TASK_PASS, "p2").as_deref(),
@@ -185,7 +187,7 @@ fn review_part_fault_after_queue_recovers_without_second_run() {
     assert_eq!(pending["reason"], "review_parts_pending");
     let pending = record_part_ok(dir, TASK_PASS, REVIEWER_B, "PASS", &p2_request, "lib ok");
     assert_eq!(pending["reason"], "review_parts_pending");
-    record_part_ok(dir, TASK_PASS, REVIEWER_A, "PASS", &third_request, "ops ok");
+    record_part_ok(dir, TASK_PASS, REVIEWER_C, "PASS", &third_request, "ops ok");
     let task = store.get("tasks", TASK_PASS).unwrap().unwrap();
     assert!(task.fields.contains_key("reviews"), "recovered set settles");
 }

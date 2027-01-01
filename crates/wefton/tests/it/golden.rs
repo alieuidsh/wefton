@@ -67,7 +67,36 @@ fn isolated_command(program: &str, root: &Path, data: &Path) -> Command {
         .env("TZ", "UTC")
         .env("LANG", "C")
         .current_dir(root);
+    wefton_testkit::test_lang::pin_child_lang_after_clear(&mut command);
     command
+}
+
+// Help is a single installed process. Capture both complete streams in
+// anonymous files so hundreds of short calls need no pipe-reader threads.
+fn help_output(command: &mut Command) -> Output {
+    let limit = Duration::from_secs(35);
+    #[cfg(target_os = "linux")]
+    {
+        use harness::ext::{command_output, wait_for_command};
+        use std::process::Stdio;
+        let stdout = tempfile::tempfile().unwrap();
+        let stderr = tempfile::tempfile().unwrap();
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(stdout.try_clone().unwrap())
+            .stderr(stderr.try_clone().unwrap())
+            .spawn()
+            .expect("run installed wefton help");
+        let (status, timed_out) = wait_for_command(child, limit);
+        assert!(!timed_out, "help timed out: {:?}", command.get_args());
+        Output {
+            status,
+            stdout: command_output(stdout, 8 << 20),
+            stderr: command_output(stderr, 8 << 20),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    harness::ext::run_command_timeout(command, limit).expect("run installed wefton help")
 }
 
 fn run(root: &Path, data: &Path, argv: &[String]) -> Output {
@@ -76,8 +105,12 @@ fn run(root: &Path, data: &Path, argv: &[String]) -> Output {
         command.env("PATH", root);
     }
     command.args(argv);
-    let output = harness::ext::run_command_timeout(&mut command, Duration::from_secs(35))
-        .unwrap_or_else(|error| panic!("execute wefton {argv:?}: {error}"));
+    let output = if argv.last().is_some_and(|arg| arg == "--help") {
+        help_output(&mut command)
+    } else {
+        harness::ext::run_command_timeout(&mut command, Duration::from_secs(35))
+            .unwrap_or_else(|error| panic!("execute wefton {argv:?}: {error}"))
+    };
     assert!(
         matches!(output.status.code(), Some(0 | 1 | 2 | 3 | 6)),
         "wefton {argv:?} did not yield a CLI result: {} {}",
@@ -894,8 +927,7 @@ fn installed_help(route: &[&str], lang: &str) -> String {
         &temp.path().join("data"),
     );
     command.args(route).arg("--help").env("WEFTON_LANG", lang);
-    let output = harness::ext::run_command_timeout(&mut command, Duration::from_secs(35))
-        .expect("run installed wefton help");
+    let output = help_output(&mut command);
     assert_eq!(output.status.code(), Some(0), "{route:?}");
     assert!(output.stderr.is_empty(), "{route:?}");
     String::from_utf8(output.stdout).unwrap()

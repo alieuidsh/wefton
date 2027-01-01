@@ -30,6 +30,7 @@ pub mod restart;
 pub use host_retained::{
     SessionCancelToken, SessionFenceGuard, SessionPreparedMuse, SessionStartGuards,
 };
+pub(crate) use host_runtime_holds::with_ledger_details;
 pub use host_runtime_holds::{RATE_LIMIT_BACKOFF_MAX_MINUTES_DEFAULT, rate_limit_backoff_minutes};
 pub use host_turn_fence::set_lock_lost_retry_interval_for_test;
 mod index_notice;
@@ -69,6 +70,7 @@ mod terminal_notice;
 
 /// Whose repository a session git call in `folder` runs for: the seat plus the
 /// project record it verifies against, read from the machine-wide projects row.
+// gitrepo-reviewed: seat_repo_for
 pub(crate) fn seat_repo_for(
     coordinator: &SessionCoordinator,
     project_id: &str,
@@ -854,8 +856,10 @@ mod index_notice_tests {
         let mut env = ChildEnvironment::new();
         env.insert("LANG".into(), "zh_TW.UTF-8".into());
         assert_eq!(notice_lang(&env), NoticeLang::ZhTw);
-        env.insert("WEFTON_LANG".into(), "en".into());
-        assert_eq!(notice_lang(&env), NoticeLang::En);
+        for locale in ["中文", "a界", "z", "en"] {
+            env.insert("WEFTON_LANG".into(), locale.into());
+            assert_eq!(notice_lang(&env), NoticeLang::En);
+        }
     }
 }
 

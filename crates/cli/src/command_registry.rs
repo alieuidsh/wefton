@@ -84,6 +84,55 @@ fn register(
     Ok(())
 }
 
+/// Resolve the selected project before handing off to the various command
+/// parsers, including those used by batch. Never infer a flag from the cwd.
+fn with_project(argv: &[String], project: Option<&str>) -> Option<Vec<String>> {
+    use wefton_feature_ports::commands::catalog;
+    let project = project?;
+    let end = argv
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(argv.len());
+    let options = &argv[..end];
+    if options
+        .iter()
+        .any(|arg| arg == "--project" || arg.starts_with("--project="))
+    {
+        return None;
+    }
+    let spec = catalog::group(options.first()?)?
+        .routes
+        .iter()
+        .filter(|spec| {
+            spec.route
+                .split_whitespace()
+                .enumerate()
+                .all(|(i, word)| options.get(i).is_some_and(|arg| arg == word))
+        })
+        .max_by_key(|spec| spec.route.len())?;
+    if !spec.flags.iter().any(|flag| flag.name == "project")
+        // Context reports the source (flag, environment or saved). A
+        // standalone bundle has no live project until a task is requested,
+        // in either flag spelling. A hold clear without --project is a
+        // global act; --project lifts pacing for one project instead.
+        || spec.route == "context show"
+        || spec.route == "runtime-hold clear"
+        || (spec.route == "review ledger verify"
+            && options
+                .iter()
+                .any(|arg| arg == "--bundle" || arg.starts_with("--bundle="))
+            && !options
+                .iter()
+                .any(|arg| arg == "--task" || arg.starts_with("--task=")))
+    {
+        return None;
+    }
+    let mut args = options.to_vec();
+    args.extend(["--project".into(), project.to_owned()]);
+    args.extend_from_slice(&argv[end..]);
+    Some(args)
+}
+
 impl wefton_feature_ports::commands::CommandRegistry for RegisteredCommands {
     fn register(
         &self,
@@ -115,6 +164,8 @@ impl wefton_feature_ports::commands::CommandRegistry for RegisteredCommands {
                 )
             })?;
         let handler = self._handlers.borrow()[index];
+        let selected = with_project(argv, context.project.as_deref());
+        let argv = selected.as_deref().unwrap_or(argv);
         match handler {
             Handler::Batch => crate::cli_batch::run(argv, context, self, self.batch_ports, stdout),
             Handler::Plain(handler) => handler(argv, context),
@@ -232,6 +283,83 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result, crate::cli_output::ExitCode::RuntimeFailure);
+    }
+
+    #[test]
+    fn every_project_route_receives_the_selected_project() {
+        use wefton_feature_ports::commands::catalog;
+        fn echo_args(
+            argv: &[String],
+            context: &GlobalContext,
+            out: &mut dyn std::io::Write,
+        ) -> Result<crate::cli_output::ExitCode, wefton_foundation::core_error::WeftonError>
+        {
+            assert_eq!(context.project.as_deref(), Some("proj_env"));
+            out.write_all(argv.join(" ").as_bytes()).unwrap();
+            Ok(crate::cli_output::ExitCode::Success)
+        }
+        let context = GlobalContext {
+            data_dir: "data".into(),
+            data_source: "flag".into(),
+            actor: None,
+            project: Some("proj_env".into()),
+            json_output: false,
+            platform: std::env::consts::OS.into(),
+        };
+        let registry = command_registry(
+            context.clone(),
+            std::sync::Arc::new(wefton_foundation::redact::held_value_registry()),
+        );
+        for group in catalog::GROUPS {
+            register_output_group(
+                &registry,
+                CommandSpec {
+                    group: group.group.into(),
+                    subcommands: vec![],
+                    usage: vec![],
+                },
+                echo_args,
+            )
+            .unwrap();
+            for spec in group.routes {
+                let invoke = |line: &str| {
+                    let argv: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+                    let mut out = Vec::new();
+                    registry.invoke(&argv, &context, &mut out).unwrap();
+                    String::from_utf8(out).unwrap()
+                };
+                let route = spec.route;
+                if spec.flags.iter().any(|f| f.name == "project") {
+                    let explicit = format!("{route} --project proj_flag");
+                    assert_eq!(invoke(&explicit), explicit);
+                    if route == "review promote" {
+                        assert_eq!(
+                            invoke("review promote -- --project"),
+                            "review promote --project proj_env -- --project"
+                        );
+                        assert_eq!(
+                            invoke("review promote --project=proj_flag"),
+                            "review promote --project=proj_flag"
+                        );
+                    }
+                    if route == "review ledger verify" {
+                        for bundle in ["--bundle=b", "--bundle b"] {
+                            let alone = format!("review ledger verify {bundle}");
+                            assert_eq!(invoke(&alone), alone);
+                            for task in ["--task=t", "--task t"] {
+                                let line = format!("{alone} {task}");
+                                assert_eq!(invoke(&line), format!("{line} --project proj_env"));
+                            }
+                        }
+                    }
+                    if route != "context show" && route != "runtime-hold clear" {
+                        assert_eq!(invoke(route), format!("{route} --project proj_env"));
+                        continue;
+                    }
+                }
+                assert_eq!(invoke(route), route);
+            }
+        }
     }
 
     fn usage_refusal(

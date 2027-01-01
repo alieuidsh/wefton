@@ -565,6 +565,37 @@ fn a_count_a_person_set_holds_until_local_midnight_and_says_how_to_go_on() {
 }
 
 #[test]
+fn husage_following_the_raise_command_releases_an_already_over_limit_pool() {
+    let day = Day::new(Says::TooSlow);
+    day.counted(5);
+    day.started(0);
+    day.started(1);
+    day.counted(1);
+    let wefton_feature_ports::usage::PreTurnAdmission::QuotaHeld(hold) = day.turn(2) else {
+        panic!("the lower daily count should hold");
+    };
+    let raised = hold
+        .hint
+        .split_once("usage.fallback_turns_per_day=")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    day.counted(raised);
+    assert_eq!(day.started(3), "admit_fallback");
+}
+
+#[test]
+fn husage_large_daily_count_accepted_by_project_limits_admits_work() {
+    let day = Day::new(Says::TooSlow);
+    day.counted(1_500_000);
+    assert_eq!(day.started(0), "admit_fallback");
+}
+
+#[test]
 fn what_a_turn_just_reported_needs_no_probe() {
     let day = Day::new(Says::Good(20.0));
     let state = crate::read_state::read_state(day.state.clone());
@@ -999,8 +1030,11 @@ mod by_the_ticket_asked {
         // Asked first, answered second: the success brings its rows but is
         // older than the failure by ticket, so the failure's health stays.
         let later = asker(&day);
+        // The gap stays inside the freshness bound: this test orders by
+        // ticket, and an exhausted sample older than an hour no longer
+        // binds since holds retire on current readings.
         ask_with_between(&day, 60, Says::Answers(USED_UP), move || {
-            later(240, Says::ExitsNonZero);
+            later(100, Says::ExitsNonZero);
         });
         let after = stored(&day);
         assert_eq!(
@@ -1017,7 +1051,7 @@ mod by_the_ticket_asked {
         );
         // The rows the late success brought still bind the pool, while the
         // newer failure's health stays on the record.
-        assert!(held(&day, 241), "{after:?}");
+        assert!(held(&day, 101), "{after:?}");
     }
 
     #[test]
@@ -1194,6 +1228,196 @@ mod every_vendor_is_really_read {
         day.says(copilot_says(COPILOT_EMPTY));
         day.at(60);
         assert!(matches!(day.turn(1), PreTurnAdmission::QuotaHeld(_)));
+    }
+
+    fn enable_pacing(day: &Day) {
+        *day.policy.lock().unwrap() = JsonValue::Object(BTreeMap::from([(
+            "usage".into(),
+            JsonValue::Object(BTreeMap::from([(
+                "pacing".into(),
+                JsonValue::Object(BTreeMap::from([("enabled".into(), JsonValue::Bool(true))])),
+            )])),
+        )]));
+    }
+
+    const GROK_PAID: &str = r#"{"status":"ok","plan":"Plus","period":"weekly","usedPercent":2,"resetsAt":"2027-01-01T00:00:00Z","payAsYouGo":{"mode":"on","usedCents":125}}"#;
+
+    #[test]
+    fn husage_pacing_agrees_at_codex_turn_and_seat_selection() {
+        use wefton_feature_ports::usage::PreTurnAdmission;
+        let day = Day::of(
+            "openai.codex",
+            Says::Answers(
+                r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":63,"windowDurationMins":10080,"resetsAt":1798372800}}}}"#,
+            ),
+        );
+        enable_pacing(&day);
+        let PreTurnAdmission::QuotaHeld(hold) = day.turn(0) else {
+            panic!("above the weekly pacing line");
+        };
+        assert!(!hold.exhausted);
+        let seat = day
+            .pacing
+            .quota_peek(
+                "p",
+                Some("a1"),
+                &wefton_contracts::model_ids::SeatPool::new(day.runtime, None, None, None),
+                t0(),
+            )
+            .unwrap();
+        assert_eq!(seat, Some(hold));
+    }
+
+    #[test]
+    fn husage_paced_turn_reports_the_time_work_can_resume() {
+        use wefton_feature_ports::usage::PreTurnAdmission;
+        let day = Day::new(Says::Good(69.0));
+        enable_pacing(&day);
+        let PreTurnAdmission::QuotaHeld(hold) = day.turn(0) else {
+            panic!("above the weekly pacing line");
+        };
+        let reset = t0() + Duration::from_secs(3 * 86_400);
+        let until = wefton_usage_rules::default_pools::pace_allows_at("weekly", 69.0, reset);
+        assert!(until < reset);
+        assert_eq!(hold.resets_at, Some(until), "{}", hold.hint);
+    }
+
+    #[test]
+    fn husage_status_refreshes_old_windows_and_retries_a_failed_refresh() {
+        let day = Day::of("github.copilot", copilot_says(COPILOT_BEFORE));
+        let status = || day.pacing.usage_status("p", "human:x").unwrap();
+        status();
+        assert_eq!(runs(&day), 1);
+        day.says(Says::TooSlow);
+        day.at(61);
+        let failed = status();
+        assert_eq!(
+            runs(&day),
+            2,
+            "a saved window must not prevent a refresh forever"
+        );
+        let notes = hints_of(&failed, day.runtime).join(" ");
+        assert!(notes.contains("not readable since"), "{notes}");
+        assert!(!notes.contains("reported by a turn"), "{notes}");
+        day.says(copilot_says(COPILOT_EMPTY));
+        status();
+        assert_eq!(runs(&day), 2, "respect the retry pause");
+        day.at(62);
+        status();
+        assert_eq!(runs(&day), 3);
+        assert_eq!(
+            stored(&day, day.runtime).readings[0].remaining_percent,
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn husage_unlimited_status_does_not_say_not_read_yet() {
+        let day = Day::of("github.copilot", copilot_says(COPILOT_UNLIMITED));
+        let status = day.pacing.usage_status("p", "human:x").unwrap();
+        let text = wefton_usage_rules::present::json_text(&status);
+        assert!(text.contains("usage_no_limit"), "{text}");
+        assert!(!text.contains("not read yet"), "{text}");
+    }
+
+    #[test]
+    fn husage_delayed_unlimited_answer_keeps_its_own_good_hour() {
+        let day = Day::of("github.copilot", copilot_says(COPILOT_UNLIMITED));
+        day.counted(1);
+        let command = day.command.clone();
+        let query = day.query.clone();
+        let runtime = day.runtime;
+        *day.command.on_launch.lock().unwrap() = Some(Box::new(move || {
+            *command.says.lock().unwrap() = Says::TooSlow;
+            let _ = crate::read_query::collect_binding(
+                &query,
+                &binding_of(runtime, "source"),
+                &family_of(runtime),
+                t0(),
+            );
+            *command.says.lock().unwrap() = copilot_says(COPILOT_UNLIMITED);
+        }));
+        day.pacing.usage_status("p", "human:x").unwrap();
+        day.says(Says::TooSlow);
+        assert_eq!(runs(&day), 2);
+        assert_eq!(day.started(0), "unmetered");
+        assert!(matches!(
+            day.turn(61),
+            wefton_feature_ports::usage::PreTurnAdmission::QuotaHeld(_)
+        ));
+    }
+
+    #[test]
+    fn husage_expired_unlimited_answer_stops_exempting_turns_from_the_cap() {
+        use wefton_feature_ports::usage::PreTurnAdmission;
+        let day = Day::of("github.copilot", copilot_says(COPILOT_UNLIMITED));
+        // The day includes both earlier starts when the reading expires.
+        day.counted(3);
+        assert_eq!(day.started(0), "unmetered");
+        day.says(Says::TooSlow);
+        assert_eq!(day.started(5), "unmetered", "still within the good hour");
+        assert_eq!(day.started(61), "admit_fallback");
+        assert!(matches!(day.turn(62), PreTurnAdmission::QuotaHeld(_)));
+        let now = day.at(62);
+        let hold = day
+            .pacing
+            .quota_peek(
+                "p",
+                Some("a1"),
+                &wefton_contracts::model_ids::SeatPool::new(day.runtime, None, None, None),
+                now,
+            )
+            .unwrap();
+        assert_eq!(hold.unwrap().window, "turns_today");
+        let status = day.pacing.usage_status("p", "human:x").unwrap();
+        let text = wefton_usage_rules::present::json_text(&status);
+        assert!(text.contains(r#""mode":"fallback""#), "{text}");
+        assert!(!text.contains("usage_no_limit"), "{text}");
+        day.says(copilot_says(COPILOT_UNLIMITED));
+        day.at(80);
+        day.pacing.usage_status("p", "human:x").unwrap();
+        assert_eq!(day.started(81), "unmetered");
+    }
+
+    #[test]
+    fn husage_failed_refresh_cannot_lift_an_explicit_grok_spending_hold() {
+        use wefton_feature_ports::usage::PreTurnAdmission;
+        let day = Day::of("xai.grok", Says::Answers(GROK_PAID));
+        assert!(matches!(day.turn(0), PreTurnAdmission::QuotaHeld(_)));
+        day.says(Says::TooSlow);
+        let PreTurnAdmission::QuotaHeld(hold) = day.turn(1) else {
+            panic!("a failed refresh let the paid turn start");
+        };
+        assert_eq!(hold.window, "extra_spend_cents");
+        assert!(!hold.exhausted);
+        day.says(Says::Answers(GROK_ON_UNUSED));
+        day.turn_at_seconds(180);
+        assert_eq!(day.started(4), "admit_live");
+    }
+
+    #[test]
+    fn husage_seat_cannot_bypass_paid_limit_when_quota_is_disabled() {
+        let day = Day::of("xai.grok", Says::Answers(GROK_PAID));
+        *day.policy.lock().unwrap() = JsonValue::Object(BTreeMap::from([(
+            "usage".into(),
+            JsonValue::Object(BTreeMap::from([(
+                "block_on_exhausted".into(),
+                JsonValue::Bool(false),
+            )])),
+        )]));
+        let wefton_feature_ports::usage::PreTurnAdmission::QuotaHeld(hold) = day.turn(0) else {
+            panic!("paid turn should not start");
+        };
+        let seat = day
+            .pacing
+            .quota_peek(
+                "p",
+                Some("a1"),
+                &wefton_contracts::model_ids::SeatPool::new(day.runtime, None, None, None),
+                t0(),
+            )
+            .unwrap();
+        assert_eq!(seat, Some(hold));
     }
 
     #[test]
@@ -1571,7 +1795,7 @@ mod every_vendor_is_really_read {
             wefton_contracts::usage_records::ReadAttemptStatus::Success
         ));
         let binding = binding_of("github.copilot", "source");
-        assert!(crate::read_state::unlimited_answer(&ports(&day), &binding).unwrap());
+        assert!(crate::read_state::unlimited_answer(&ports(&day), &binding, day.at(3)).unwrap());
         let status = day.pacing.usage_status("p", "human:x").unwrap();
         let JsonValue::Object(status) = &status else {
             panic!("{status:?}");
@@ -1615,7 +1839,7 @@ mod every_vendor_is_really_read {
             Duration::from_secs(45),
             day.at(70),
         );
-        assert!(!crate::read_state::unlimited_answer(&ports(&day), &binding).unwrap());
+        assert!(!crate::read_state::unlimited_answer(&ports(&day), &binding, day.at(70)).unwrap());
         assert_eq!(stored(&day, "github.copilot").readings.len(), 1);
     }
 }

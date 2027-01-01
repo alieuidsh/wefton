@@ -88,6 +88,7 @@ impl T {
 
     /// The same with extra caller environment (object stores, redirects).
     /// Runs through `HostGit::run_output`, so the Wall 1 mounts apply.
+    // gitrepo-reviewed: run_env
     fn run_env(
         &self,
         dir: &Path,
@@ -167,6 +168,7 @@ impl T {
 /// the confinement must not plant a hook the person's next own
 /// `git commit` would run on the host.
 #[test]
+// gitrepo-reviewed: hostgitb_escape_probe_hook_plant_blocked
 fn hostgitb_escape_probe_hook_plant_blocked() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -200,6 +202,7 @@ fn hostgitb_escape_probe_hook_plant_blocked() {
 
 /// The repository settings cannot be appended to from inside.
 #[test]
+// gitrepo-reviewed: hostgitb_config_append_blocked
 fn hostgitb_config_append_blocked() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -227,6 +230,7 @@ fn hostgitb_config_append_blocked() {
 /// ordinary confined command leaves `config.worktree` absent, and a
 /// repo-configured driver trying to plant it never runs.
 #[test]
+// gitrepo-reviewed: hostgitb_config_worktree_creation_blocked
 fn hostgitb_config_worktree_creation_blocked() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -256,6 +260,7 @@ fn hostgitb_config_worktree_creation_blocked() {
 
 /// No hook can be planted where the hooks folder exists.
 #[test]
+// gitrepo-reviewed: hostgitb_hooks_plant_blocked_when_present
 fn hostgitb_hooks_plant_blocked_when_present() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -281,6 +286,7 @@ fn hostgitb_hooks_plant_blocked_when_present() {
 /// In R5 an absent hooks folder is never created, and a repo-configured
 /// alias trying to plant a hook never runs.
 #[test]
+// gitrepo-reviewed: hostgitb_hooks_plant_blocked_when_missing
 fn hostgitb_hooks_plant_blocked_when_missing() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -309,6 +315,7 @@ fn hostgitb_hooks_plant_blocked_when_missing() {
 
 /// The info folder (attributes, exclude) cannot be written from inside.
 #[test]
+// gitrepo-reviewed: hostgitb_info_write_blocked_when_present
 fn hostgitb_info_write_blocked_when_present() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -339,6 +346,7 @@ fn hostgitb_info_write_blocked_when_present() {
 /// In R5 an absent info folder is never created, and a repo-configured
 /// alias trying to plant it never runs.
 #[test]
+// gitrepo-reviewed: hostgitb_info_creation_blocked_when_missing
 fn hostgitb_info_creation_blocked_when_missing() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -368,6 +376,7 @@ fn hostgitb_info_creation_blocked_when_missing() {
 /// The same of the common folder for a linked worktree: absent
 /// `config.worktree` stays absent and a repo-configured alias never runs.
 #[test]
+// gitrepo-reviewed: hostgitb_worktree_common_config_worktree_blocked
 fn hostgitb_worktree_common_config_worktree_blocked() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -650,6 +659,7 @@ const R3_HOOK: &str =
 
 /// Review r2 P1 #1: renaming `.git` away and replacing it must be blocked.
 #[test]
+// gitrepo-reviewed: hostgitb_r3_way1_rename_dotgit_blocked
 fn hostgitb_r3_way1_rename_dotgit_blocked() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -672,6 +682,7 @@ fn hostgitb_r3_way1_rename_dotgit_blocked() {
 /// Review r2 P1 #2: in R5 absent `.git/commondir` is never created by us,
 /// and a repo-configured alias trying to create it never runs.
 #[test]
+// gitrepo-reviewed: hostgitb_r3_way2_commondir_create_blocked
 fn hostgitb_r3_way2_commondir_create_blocked() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -709,6 +720,7 @@ fn hostgitb_r3_way2_commondir_create_blocked() {
 
 /// Review r2 P1 #3: writing `.git/worktrees/<id>/commondir` from main checkout.
 #[test]
+// gitrepo-reviewed: hostgitb_r3_way3_linked_worktree_commondir_blocked
 fn hostgitb_r3_way3_linked_worktree_commondir_blocked() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -741,6 +753,7 @@ fn hostgitb_r3_way3_linked_worktree_commondir_blocked() {
 /// Review r2 P1 #4: in R5 absent `commondir` on the common folder is
 /// never created by us, and a repo-configured alias never runs.
 #[test]
+// gitrepo-reviewed: hostgitb_r3_way4_seat_worktree_commondir_blocked
 fn hostgitb_r3_way4_seat_worktree_commondir_blocked() {
     use wefton_foundation::git_repo::VerifiedGitFolder;
     let t = T {
@@ -787,6 +800,7 @@ fn hostgitb_r3_way4_seat_worktree_commondir_blocked() {
 
 /// Review r2 P1 #5: submodule hook plant, rename, and hostile config change.
 #[test]
+// gitrepo-reviewed: hostgitb_r3_way5_submodule_hook_and_config_blocked
 fn hostgitb_r3_way5_submodule_hook_and_config_blocked() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -926,6 +940,7 @@ fn hostgitb_r3_hooks_symlink_inside_and_outside_works() {
 /// read-only inside the confinement, so the person's next own commit
 /// runs the hook they wrote, not a planted one.
 #[test]
+// gitrepo-reviewed: hostgitb_r3_hookspath_and_include_path_into_worktree_protected
 fn hostgitb_r3_hookspath_and_include_path_into_worktree_protected() {
     let t = T {
         base: tempfile::tempdir().unwrap(),

@@ -661,3 +661,36 @@ fn crmaint01_shared() {
     fixture.rig.0.lock().unwrap().agents.pop();
     assert_eq!(run_worktrees(&fixture, false).removed, [path]);
 }
+
+#[test]
+fn worktree_busy_follows_activity_and_unreadable_is_unknown() {
+    let fixture = setup("busy-activity");
+    let path = add_tree(
+        &fixture,
+        "seat",
+        "IDLE",
+        "wt",
+        "wt-seat",
+        TreeMode::CleanPushed,
+        None,
+    );
+    let busy = || {
+        run_worktrees(&fixture, true)
+            .kept
+            .iter()
+            .find(|entry| entry.path == path)
+            .unwrap()
+            .busy
+    };
+    // The rig has no runs table. A failed read cannot establish idleness.
+    assert_eq!(busy(), None);
+    fixture.rig.0.lock().unwrap().records.insert(
+        ("runner-running".into(), "p:seat".into()),
+        StoredRecord {
+            id: "p:seat".into(),
+            version: 1,
+            fields: Default::default(),
+        },
+    );
+    assert_eq!(busy(), Some(true));
+}

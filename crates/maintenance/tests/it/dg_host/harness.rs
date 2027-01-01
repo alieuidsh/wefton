@@ -234,7 +234,7 @@ impl StorePort for Rig {
     fn get(&self, _collection: &str, _id: &str) -> Result<Option<StoredRecord>, WeftonError> {
         if matches!(
             _collection,
-            "copy-sweep" | "projects" | "agents" | "retention-removal"
+            "copy-sweep" | "projects" | "agents" | "retention-removal" | "runner-running"
         ) {
             let memory = self.0.lock().unwrap();
             return Ok(memory

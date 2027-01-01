@@ -577,19 +577,22 @@ fn onevendor_github_skills_agents_nested_case_and_link() {
 }
 
 #[cfg(unix)]
-fn existing_github_link_target_change(mode: &str, chained: bool, many: bool) {
+fn existing_github_link_target_change(
+    mode: &str,
+    (link, target): (&str, &str),
+    chained: bool,
+    many: bool,
+) {
     let rig = rig(Some(mode), 1);
     let (_, id, _, _, temp) = &rig;
     std::fs::create_dir_all(temp.work.join("payload")).unwrap();
     std::fs::write(temp.work.join("payload/copilot-instructions.md"), b"base").unwrap();
     if chained {
-        std::os::unix::fs::symlink("payload", temp.work.join("middle")).unwrap();
+        std::os::unix::fs::symlink(target, temp.work.join("middle")).unwrap();
     }
-    std::os::unix::fs::symlink(
-        if chained { "middle" } else { "payload" },
-        temp.work.join(".github"),
-    )
-    .unwrap();
+    let path = temp.work.join(link);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(if chained { "middle" } else { target }, path).unwrap();
     if many {
         for i in 0..600 {
             std::fs::write(temp.work.join(format!("payload/other-{i}")), b"other").unwrap();
@@ -607,39 +610,46 @@ fn existing_github_link_target_change(mode: &str, chained: bool, many: bool) {
     set_task_base(&rig, base.trim());
     report(&rig, "payload/copilot-instructions.md");
     let row = rig.0.state.store().get("tasks", &rig.1).unwrap().unwrap();
-    let changes = format!("{:?}", row.fields.get("instructionFileChanges"));
+    let expected = s(&format!(
+        "payload/copilot-instructions.md, read as {link}/copilot-instructions.md"
+    ));
+    let changes = row.fields.get("instructionFileChanges");
     assert!(
-        changes.contains("payload/copilot-instructions.md"),
-        "{changes}"
-    );
-    assert!(
-        changes.contains(".github/copilot-instructions.md"),
-        "{changes}"
+        matches!(changes, Some(JsonValue::Array(names)) if names.contains(&expected)),
+        "{changes:?}"
     );
 }
 
 #[cfg(unix)]
 #[test]
 fn onevendor_existing_github_link_t3_only() {
-    existing_github_link_target_change("t3-only", false, false);
+    existing_github_link_target_change("t3-only", (".github", "payload"), false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn onevendor_existing_github_link_off() {
-    existing_github_link_target_change("off", false, false);
+    existing_github_link_target_change("off", (".github", "payload"), false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn onevendor_existing_github_link_case_mismatch() {
+    // A dangling .github link would stop the report at the base check.
+    // The instructions subdirectory is reviewed without that launch restriction.
+    existing_github_link_target_change("off", (".github/instructions", "../Payload"), false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn onevendor_existing_github_link_chain() {
-    existing_github_link_target_change("off", true, false);
+    existing_github_link_target_change("off", (".github", "payload"), true, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn onevendor_existing_github_link_600_files() {
-    existing_github_link_target_change("off", false, true);
+    existing_github_link_target_change("off", (".github", "payload"), false, true);
 }
 
 #[test]

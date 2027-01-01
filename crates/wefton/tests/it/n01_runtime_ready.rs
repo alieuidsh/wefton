@@ -274,6 +274,24 @@ fn real_iso_pisetup_status_walks_to_guide_and_survives_update() {
     answer("off");
     next("wefton setup fetch --runtime pi.pi", false);
     let old = fetch("1.10.0");
+    let context = data.join("context.json");
+    std::fs::remove_file(&context).unwrap();
+    next("wefton setup --runtime pi.pi", false);
+    std::fs::write(&context, r#"{"answers":{"runtime":"grok"}}"#).unwrap();
+    next("wefton setup fetch --runtime xai.grok", false);
+    answer("off");
+    seed(
+        data,
+        r#"{"version":1,"runtimes":[{"id":"pi.pi","state":"DISABLED","kind":"AgentRuntimePlugin"}]}"#,
+    );
+    let out = crate::harness::ext::run_wefton(data, &["status", "--json"]);
+    assert!(out.status.success(), "{}", out.stderr_str());
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        !value["next"].as_str().unwrap().contains("pi.pi"),
+        "{value}"
+    );
+    n01_registry_file::replace_registry(&fs, &[]).unwrap();
     next("wefton setup --runtime pi.pi", false);
     admit(&old, "1.10.0");
     next("wefton setup --runtime pi.pi", false);

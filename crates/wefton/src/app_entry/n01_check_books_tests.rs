@@ -135,6 +135,7 @@ impl Rig {
         let name = format!("probe-{}.sh", &task_of(project)[5..]);
         std::fs::write(self.live.join(&name), script).unwrap();
         RunChecksRequest {
+            hidden: None,
             root: self.live.clone(),
             temp_parent: self.data.join("tmp"),
             cwd: self.live.to_string_lossy().into_owned(),

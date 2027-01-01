@@ -540,7 +540,8 @@ END
 task create --brief-file 'my brief.md'
 task show @1.taskId
 END
-  @1.taskId uses line 1's JSON field. JSON Lines also work, e.g. {"cmd":["version"]}. / @1.taskId 引用第 1 行的 JSON 欄位，也可用 JSON Lines。"#,
+  @1.taskId uses line 1's JSON field. JSON Lines also work, e.g. {"cmd":["version"]}. / @1.taskId 引用第 1 行的 JSON 欄位，也可用 JSON Lines。
+  By default, a saved failure stops replay at the same line. Check what ran. Use a new batch --request-id for the remaining work and replace references to earlier lines with their values. / 預設模式下，重播會在已記錄的失敗行再次停止。請先確認已執行的操作，再用新的批次 --request-id 執行剩餘工作，並將對先前行的引用換成實際值。"#,
             ),
         },
     ),
@@ -1759,7 +1760,7 @@ END
     (
         "runtime-hold clear",
         RouteDetail {
-            example: "wefton runtime-hold clear --pool codex --project demo --actor human:you",
+            example: "wefton runtime-hold clear --pool openai.codex --group default --actor human:you",
             next_en: "Check runner status",
             next_zh: "查看執行器狀態",
             next_cmd: "wefton runner status --project demo --actor human:you",
@@ -2561,6 +2562,36 @@ mod tests {
     use wefton_feature_ports::commands::catalog;
 
     #[test]
+    fn worker_scope_measure_is_in_both_help_languages() {
+        let en = include_str!("../../../assets/skills/wefton-leader/references/help.md");
+        let zh = include_str!("../../../assets/locales/guide/help.md");
+        for phrase in [
+            "Ordered work is not too big",
+            "commit each finished step",
+            "remaining work named",
+            "next turn starts automatically",
+            "parts need different people",
+            "contradict each other",
+            "limit cannot hold",
+            "never ask the same question again",
+        ] {
+            assert!(en.contains(phrase), "missing {phrase}");
+        }
+        for phrase in [
+            "有先後順序的工作不算太大",
+            "每完成一步就提交並繼續",
+            "列出剩餘工作",
+            "下一回合會自動開始",
+            "需要不同的人",
+            "互相矛盾",
+            "無法遵守簡報本身的限制",
+            "不要再問同一問題",
+        ] {
+            assert!(zh.contains(phrase), "missing {phrase}");
+        }
+    }
+
+    #[test]
     fn guide_map_help_covers_every_group_route_and_flag() {
         for spec in catalog::GROUPS {
             assert!(
@@ -2709,7 +2740,41 @@ mod tests {
             check_skill_spans(WEFTON, "wefton skill") >= 25,
             "the install skill lost its commands"
         );
-        assert_eq!(check_skill_spans(HANDOVER, "handover skill"), 4);
+        check_handover_skill(HANDOVER);
+    }
+
+    fn check_handover_skill(text: &str) {
+        // These are the existing handover actions. Additional valid commands
+        // are welcome, but must pass the same catalog and flag checks.
+        for required in [
+            "wefton settings set review.second_look_percent 10 --project <id> --actor agent:<you>",
+            "wefton optimize stats --project <id>",
+            "wefton review record --task <id> --project <id> --actor <actor> --reviewer <reviewer> --verdict PASS --summary CONFIRM",
+            "wefton task return <id> --project <id> --actor <actor> --reason \"reason\"",
+            "wefton status --json",
+            "wefton review promote --task <task-id> --project <id> --expect-main <main-oid> --actor <leader>",
+            "wefton task close <task-id> --project <id> --actor <leader> --data-dir <dir>",
+        ] {
+            assert!(
+                text.split('`')
+                    .enumerate()
+                    .any(|(i, span)| i % 2 == 1 && span == required),
+                "handover skill lost command: {required}"
+            );
+        }
+        check_skill_spans(text, "handover skill");
+    }
+
+    #[test]
+    fn handover_skill_accepts_independent_additions_but_rejects_bad_commands() {
+        let original = include_str!("../../../assets/skills/wefton-handover/SKILL.md");
+        let joined =
+            format!("{original}\n`wefton status --json`\n`wefton optimize stats --project <id>`\n");
+        check_handover_skill(&joined);
+        let wrong = format!("{joined}\n`wefton status --listjoin-invalid`\n");
+        assert!(std::panic::catch_unwind(|| check_handover_skill(&wrong)).is_err());
+        let missing = original.replace("wefton status --json", "wefton status");
+        assert!(std::panic::catch_unwind(|| check_handover_skill(&missing)).is_err());
     }
 
     /// Check every `wefton ...` span of a skill text against the catalog,

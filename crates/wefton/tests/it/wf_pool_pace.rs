@@ -5,7 +5,10 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
+/// Only the two `test-runtime` pace tests below rendezvous on a barrier.
+#[cfg(feature = "test-runtime")]
+use std::sync::Barrier;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wefton_feature_ports::commands::GlobalContext;
 use wefton_feature_ports::messages::MessageService;
@@ -529,6 +532,8 @@ printf '{{"jsonrpc":"2.0","id":2,"result":{{"rateLimits":{{"limitName":"default"
             .expect("list reservations")
     }
 
+    /// Only the two `test-runtime` pace tests below read these.
+    #[cfg(feature = "test-runtime")]
     fn degraded_notices(&self) -> Vec<wefton_state_ports::store::StoredRecord> {
         let state = self.set.state_inputs().unwrap().state.clone();
         let store = state.project_store(PROJECT).unwrap();
@@ -542,6 +547,8 @@ printf '{{"jsonrpc":"2.0","id":2,"result":{{"rateLimits":{{"limitName":"default"
 }
 
 /// Saves a reading for every Codex source of the project, as the retry would.
+/// Only the two `test-runtime` pace tests below save readings.
+#[cfg(feature = "test-runtime")]
 fn record_good_reading(h: &PaceHarness, used: f64, reset_in_secs: i64) {
     use wefton_usage_rules::read_parse::{
         normalize_read, parse_source_output, select_family, source_families,
@@ -586,6 +593,11 @@ fn record_good_reading(h: &PaceHarness, used: f64, reset_in_secs: i64) {
     }
 }
 
+/// Needs the `test-runtime` hooks (the harness launches below the turn
+/// supervisor, which resolves from `WEFTON_TEST_SELF_EXECUTABLE` only
+/// then; without them the helper is the test binary, which owns no
+/// re-entry dispatch and exits 101), so the test exists only with it.
+#[cfg(feature = "test-runtime")]
 #[test]
 fn real_iso_pace_live_pool_beats_daily_fallback() {
     let h = PaceHarness::new("live");
@@ -681,6 +693,9 @@ fn real_iso_pace_live_pool_beats_daily_fallback() {
     );
 }
 
+/// Needs the `test-runtime` hooks (see the live-pool test above), so the
+/// test exists only with it.
+#[cfg(feature = "test-runtime")]
 #[test]
 fn real_iso_pace_unreadable_reserves_once_and_recovers() {
     let h = PaceHarness::new("fallback");

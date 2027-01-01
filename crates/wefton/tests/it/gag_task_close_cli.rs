@@ -4020,9 +4020,22 @@ fn forceclose_r4_expired_leader_cannot_use_batch_or_set_due() {
 fn forceclose_r4_only_finish_task_writes_done() {
     use std::io::Read;
     let writer = regex::Regex::new(
-        r#"(?:\bput_state\([^;]{0,120},|\bput\([^;]{0,100},\s*"state"\s*,|\.insert\(\s*"state"(?:\.\w+\(\))?\s*,|\[\s*"state"\s*\]\s*=)\s*(?:[\w:]+\(\s*)?(?:"DONE"|TaskState::Done)"#,
+        r#"(?:\bput_state\([^;]{0,120},|(?:\bput\([^;]{0,100},|\()\s*"state"(?:\.\w+\(\))?\s*,|\[\s*"state"\s*\]\s*=)\s*(?:[\w:]+\(\s*)?(?:"DONE"|TaskState::Done)"#,
     ).unwrap();
+    // Inline fixtures also construct maps of already-finished tasks. Skip
+    // only the test module, keeping production code after its closing brace.
+    let test_module = regex::Regex::new(r"(?ms)^#\[cfg\(test\)\]\s+mod \w+ \{\r?\n.*?^\}").unwrap();
+    let sample = r#"#[cfg(test)]
+mod tests {
+    fn fixture() { put_state(tasks, patch, "DONE"); }
+}
+fn after() { put(patch, "state".to_owned(), text("DONE")); }"#;
+    let production = test_module.replace_all(sample, "");
+    assert_eq!(writer.find_iter(&production).count(), 1);
+    assert!(production.contains("fn after()"));
     for planted in [
+        r#"put(fields, "state".to_owned(), text("DONE"))"#,
+        r#"BTreeMap::from([("state".to_string(), JsonValue::String("DONE".into()))])"#,
         r#"put_state(tasks, &mut patch, "DONE")"#,
         r#"current.fields.insert("state".into(), text("DONE"))"#,
         r#"task.fields.insert("state".to_string(), JsonValue::String("DONE".into()))"#,
@@ -4065,6 +4078,7 @@ fn forceclose_r4_only_finish_task_writes_done() {
                     .read_to_string(&mut src)
                     .unwrap();
                 assert!(src.len() < 2 << 20);
+                let src = test_module.replace_all(&src, "");
                 for found in writer.find_iter(&src) {
                     let function = src[..found.start()]
                         .rsplit_once("fn ")
@@ -4081,11 +4095,35 @@ fn forceclose_r4_only_finish_task_writes_done() {
             }
         }
     }
+    writers.sort();
     assert_eq!(
         writers,
-        [(
-            std::path::PathBuf::from("messages/src/task_lifecycle/flow/close.rs"),
-            "finish_task".to_string()
-        )]
+        [
+            (
+                std::path::PathBuf::from("messages/src/task_lifecycle/flow/close.rs"),
+                "finish_task".to_string()
+            ),
+            (
+                std::path::PathBuf::from("review/src/review_record/settle.rs"),
+                "record_under_review_lock".to_string()
+            ),
+        ]
     );
+    // SECONDLOOK closes advisory (second-look sample) tasks when their verdict
+    // is recorded. That DONE write must stay inside the advisory branch:
+    // ordinary tasks still close only through finish_task.
+    let settle = std::fs::read_to_string(root.join("review/src/review_record/settle.rs")).unwrap();
+    let settle_lines: Vec<&str> = settle.lines().collect();
+    let mut gated = 0;
+    for (at, line) in settle_lines.iter().enumerate() {
+        if line.contains("text(\"DONE\")") {
+            let context = settle_lines[at.saturating_sub(3)..at].join("\n");
+            assert!(
+                context.contains("if advisory"),
+                "settle.rs DONE write escaped the advisory branch: {context}"
+            );
+            gated += 1;
+        }
+    }
+    assert_eq!(gated, 1, "one advisory DONE write in settle.rs");
 }

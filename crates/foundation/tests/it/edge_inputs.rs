@@ -768,3 +768,11 @@ fn edge_wefton_error_duplicate_held_value() {
     let err = wefton_error(ErrorCode::IoError, "x s3cr3t-v", &BTreeMap::new(), &held);
     assert_eq!(err.message, "x ***");
 }
+
+#[test]
+// gitrepo-reviewed: listjoin_person_argument_b
+fn listjoin_person_argument_b() {
+    let path = std::path::Path::new("/listjoin-person-b");
+    let repo = wefton_foundation::git_repo::GitRepo::person_argument(path);
+    assert_eq!(repo.known_source(), Some(path));
+}

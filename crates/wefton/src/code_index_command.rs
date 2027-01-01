@@ -127,10 +127,13 @@ fn split_long_flag(arg: &str) -> Option<(&str, Option<&str>)> {
 
 /// A `--path` filter in stored form: slashes normalized, like indexed paths.
 fn normalize_path_prefix(raw: &str) -> String {
-    raw.replace('\\', "/")
-        .trim_start_matches("./")
-        .trim_end_matches('/')
-        .into()
+    let slashes = raw.replace('\\', "/");
+    let prefix = slashes.trim_start_matches("./").trim_end_matches('/');
+    if prefix == "." {
+        String::new()
+    } else {
+        prefix.into()
+    }
 }
 
 /// Indexed paths start at the worktree, so a full path is turned into one of them.
@@ -151,7 +154,7 @@ fn cwd_if_git_checkout() -> Option<PathBuf> {
     let mut cur: Option<&std::path::Path> = Some(cwd.as_path());
     while let Some(dir) = cur {
         if dir.join(".git").exists() {
-            return Some(cwd);
+            return Some(dir.to_path_buf());
         }
         cur = dir.parent();
     }
@@ -201,21 +204,30 @@ pub fn find_run(
     }
 }
 
+// gitrepo-reviewed: execute_find_cli
 fn execute_find_cli(argv: &[String], context: &GlobalContext) -> Result<String, WeftonError> {
     let sub_raw = argv.get(1).map(String::as_str).unwrap_or("");
     let Some(subcommand) = FindSubcommand::parse(sub_raw) else {
-        if !sub_raw.is_empty()
-            && !sub_raw.starts_with('-')
-            && sub_raw.len() <= 128
-            && !sub_raw.contains(char::is_control)
-        {
+        let mut query = String::new();
+        for word in argv.iter().skip(1).take_while(|s| !s.starts_with('-')) {
+            if !query.is_empty() {
+                query.push(' ');
+            }
+            if word.len() > 128usize.saturating_sub(query.len()) || word.contains(char::is_control)
+            {
+                query.clear();
+                break;
+            }
+            query.push_str(word);
+        }
+        if !sub_raw.is_empty() && !query.is_empty() {
             let refs = wefton_foundation::next_command::PrintedCommand::wefton(&["find", "refs"])
-                .arg(sub_raw);
+                .arg(query);
             return Err(bilingual(
                 ErrorCode::InvalidInput,
                 "find_unknown_subcommand",
                 &format!("Try {refs}"),
-                "請使用上面的指令查參照",
+                "請用此指令查詢參照",
             ));
         }
         return Err(bilingual(
@@ -388,9 +400,18 @@ fn execute_find_cli(argv: &[String], context: &GlobalContext) -> Result<String, 
             .ok()
             .filter(|s| !s.is_empty())
     });
-    let effective_worktree = worktree_root.or_else(cwd_if_git_checkout);
+    // An explicit repository supplies indexed blobs. Only an explicit
+    // worktree can override it with live files from another checkout.
+    let effective_worktree = match (worktree_root, &repo_root) {
+        (None, None) => cwd_if_git_checkout(),
+        (worktree, _) => worktree,
+    };
 
-    let root = effective_worktree.as_deref().or(repo_root.as_deref());
+    let absolute_root = effective_worktree
+        .as_deref()
+        .or(repo_root.as_deref())
+        .and_then(|path| std::path::absolute(path).ok());
+    let root = absolute_root.as_deref();
     let root = root.map(|path| {
         path.ancestors()
             .find(|dir| dir.join(".git").exists())
@@ -456,6 +477,7 @@ pub fn index_run(
     }
 }
 
+// gitrepo-reviewed: execute_index_cli
 fn execute_index_cli(
     argv: &[String],
     context: &GlobalContext,
@@ -655,6 +677,7 @@ fn execute_index_cli(
                     user_homes: Vec::new(),
                     user_patterns: excludes,
                     extra_red_paths: Vec::new(),
+                    ..Default::default()
                 };
                 let bounds = IndexBounds::default();
                 let isolated_session = production_isolated_parser(&bounds)

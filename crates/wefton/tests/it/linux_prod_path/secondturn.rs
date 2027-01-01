@@ -859,6 +859,23 @@ fn real_iso_secondturn_retried_request_reports_second_explicit_failure() {
 }
 
 #[test]
+fn real_iso_committed_partial_starts_next_turn_without_leader() {
+    let day = Day::new();
+    let task = day.dispatch(
+        "Finish the width in steps. secondturn-committed-partial",
+        "textkit/size.py",
+    );
+    let first = day.worker(0, "committed partial first turn");
+    let second = day.worker(1, "automatic follow-up turn");
+    assert!(prompt(&first).contains("secondturn-committed-partial"));
+    assert!(prompt(&second).contains(&task));
+    day.until("worker finishes after automatic follow-up", || {
+        let state = day.run.field("tasks", &task, "state");
+        matches!(state.as_deref(), Some("REPORTED" | "VERIFIED" | "DONE")).then_some(())
+    });
+}
+
+#[test]
 fn real_iso_secondturn_answer_only_closes_in_one_turn() {
     let day = Day::new();
     let task = day.dispatch(

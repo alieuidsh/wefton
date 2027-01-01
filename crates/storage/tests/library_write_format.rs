@@ -163,6 +163,7 @@ fn library_writer_open_in_another_process_refuses_after_upgrade() {
 #[test]
 fn library_writer_process() {
     let Some(dir) = std::env::var_os("WEFTON_R3_LIBRARY_WRITER_DIR") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let db = writer(Path::new(&dir), false);

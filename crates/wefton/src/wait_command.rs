@@ -76,6 +76,8 @@ pub fn run(
     }
     let json = flags.has("json");
     let since_flag = flags.value("since").map(str::to_owned);
+    // Reject a malformed cursor before the first blocking slice renews the lease.
+    wefton_messages::wait_events::parse_wait_cursor(since_flag.as_deref())?;
     let shown_hash = wefton_messages::wait_events::cursor_open_hash(since_flag.as_deref());
     with_services(context, Some(&project), |set, handles| {
         // One word for one thing: the guide's seat name counts as the actor.
@@ -100,7 +102,9 @@ pub fn run(
             ));
         }
         let state = set.state_inputs().ok_or_else(usage)?.state.clone();
-        let agent = flags.value("agent").map(str::to_owned);
+        let agent = flags.value("agent")
+            .map(|name| watched_agent(state.project_store(&project)?, &project, name))
+            .transpose()?;
         let request = |since: Option<String>,
                        timeout_ms: u64|
          -> wefton_feature_ports::messages::WaitRequest {
@@ -355,6 +359,33 @@ pub fn run(
     .map_err(not_found_refusal)
 }
 
+/// Resolve a seat name once for both scans. An exact id wins, and an
+/// unknown id can still match a notice about a seat that failed to start.
+fn watched_agent(
+    store: &dyn wefton_state_ports::store::StorePort,
+    project: &str,
+    name: &str,
+) -> Result<String, WeftonError> {
+    if store.get("agents", name)?.is_some() {
+        return Ok(name.into());
+    }
+    let lower = name.to_lowercase();
+    let matches = wefton_messages::reader::rows(store, "agents", &|row| {
+        use wefton_state_ports::reminders::text;
+        text(&row.fields, "projectId") == Some(project)
+            && text(&row.fields, "name").is_some_and(|n| n.to_lowercase() == lower)
+    })?;
+    match matches.as_slice() {
+        [] => Ok(name.into()),
+        [seat] => Ok(seat.id.clone()),
+        _ => Err(failure(
+            ErrorCode::InvalidInput,
+            "More than one seat has this name. Use --agent with the ID. / 多個席位同名，請用 --agent 指定編號。",
+            "name_ambiguous",
+        )),
+    }
+}
+
 fn readable_event(event: &JsonValue, reader: &wefton_messages::reader::Reader<'_>) -> bool {
     let Some(JsonValue::String(seq)) = result_field(event, "seq") else {
         return false;
@@ -399,7 +430,8 @@ fn add_answers(
     let mut shown = std::collections::BTreeSet::new();
     let mut append = |line: &mut String,
                       id: &str,
-                      row: &wefton_state_ports::store::StoredRecord| {
+                      row: &wefton_state_ports::store::StoredRecord,
+                      replaced_report: bool| {
         let Some(summary) = text(&row.fields, "summary").filter(|s| !s.trim().is_empty()) else {
             return;
         };
@@ -421,6 +453,10 @@ fn add_answers(
             ));
         } else {
             line.push_str(&clean);
+            if replaced_report {
+                line.push(' ');
+                line.push_str(&show(id));
+            }
         }
     };
     if let JsonValue::Object(fields) = value
@@ -472,7 +508,7 @@ fn add_answers(
                 if report && text(&row.fields, "summary").is_some_and(|s| !s.trim().is_empty()) {
                     *line = format!("task {id} REPORTED / 已回報");
                 }
-                append(line, &id, &row);
+                append(line, &id, &row, report);
             }
         }
     }
@@ -482,7 +518,12 @@ fn add_answers(
                 && let Some(task) = store.get("tasks", &item.item_id)?
             {
                 let review = current_review(store, &task)?;
-                append(&mut item.text, &task.id, review.as_ref().unwrap_or(&task));
+                append(
+                    &mut item.text,
+                    &task.id,
+                    review.as_ref().unwrap_or(&task),
+                    false,
+                );
             }
         }
     }
@@ -497,11 +538,13 @@ fn read_open(
     agent: Option<&str>,
     context: &GlobalContext,
 ) -> Result<Option<crate::leader_queue::WaitOpen>, WeftonError> {
+    let _global_reads = state.store().hold_read_connection();
     let reader = crate::commands::inbox::inbox_command::reader(state, project, principal)?;
     if !reader.may_read(None) {
         return Ok(None);
     }
     let store = state.project_store(project)?;
+    let _project_reads = store.hold_read_connection();
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis().min(u128::from(u64::MAX)) as u64)

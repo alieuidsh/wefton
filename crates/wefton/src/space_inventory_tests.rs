@@ -1448,6 +1448,59 @@ fn live_disk_sampled_over_worktree() {
     // Revert check: without the worktree walk the disk reads not_measured.
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn held_open_unreadable_process_is_not_an_exact_zero_in_spaces() {
+    let (_temp, context, project) = rig();
+    let work = context.data_dir.join("work");
+    let scope = context.data_dir.join("scope");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&scope).unwrap();
+    std::fs::write(work.join("tracked"), b"visible").unwrap();
+    insert_agent(
+        &context,
+        &project,
+        "agent_w1",
+        "worker",
+        Some(work.to_str().unwrap()),
+    );
+    wefton_process::space_observe::write_observation(
+        &context.data_dir,
+        "agent_w1",
+        "tree_1",
+        now_ms(),
+        &sample_full(),
+        0,
+        None,
+        false,
+        &scope,
+    )
+    .unwrap();
+    let disk_view = || {
+        let (out, _) = run_spaces(&context, &["--json"]);
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        parsed["spaces"][0]["live"]["disk"].clone()
+    };
+    let procs = scope.join("cgroup.procs");
+    // No membership file at all: the count is unknown, never an exact zero.
+    // (A listed pid that already exited holds nothing and scans exact.)
+    let disk = disk_view();
+    assert_eq!(disk["status"], "partial");
+    assert_eq!(disk["heldOpenPartial"], true);
+    assert!(disk["heldOpenBytes"].is_null());
+    assert_eq!(disk["totalLogical"], 7);
+    assert!(
+        run_spaces(&context, &[])
+            .0
+            .contains("held open not counted")
+    );
+    std::fs::write(&procs, "").unwrap();
+    let disk = disk_view();
+    assert_eq!(disk["status"], "recorded");
+    assert_eq!(disk["heldOpenPartial"], false);
+    assert_eq!(disk["heldOpenBytes"], 0);
+}
+
 #[test]
 fn partial_disk_renders_in_text_and_json() {
     use std::os::unix::fs::PermissionsExt;
@@ -2035,6 +2088,7 @@ fn live_scope_sample_drives_true_states_end_to_end() {
         || sample.pids_max_events.is_some();
     if !observed {
         // The host cgroup answers nothing readable: nothing to prove here.
+        eprintln!("SKIP: no readable cgroup metrics");
         return;
     }
     let (_temp, context, project) = rig();
@@ -2350,6 +2404,7 @@ fn a_part_that_cannot_be_read_shows_as_not_counted_not_as_zero() {
     set(0o000).unwrap();
     // A superuser reads it anyway; then there is nothing to test.
     if std::fs::read_dir(&work).is_ok() {
+        eprintln!("SKIP: privileged user bypasses file permissions");
         return;
     }
     let (text_out, _) = run_spaces(&context, &[]);
@@ -3273,8 +3328,8 @@ fn diskfair_prelaunch_counts_only_the_seat_even_with_a_kept_cache() {
     std::fs::create_dir(&worktree).unwrap();
     let slot = wefton_host_state::cargo_targets::prepare(&data, "proj", &worktree).unwrap();
     std::fs::write(slot.path().join("build"), vec![b'x'; 1 << 20]).unwrap();
-    let prelaunch = walk_space(&data, "proj", "seat", Some(&worktree), false).unwrap();
-    let live = walk_space(&data, "proj", "seat", Some(&worktree), true).unwrap();
+    let prelaunch = walk_space(&data, "proj", "seat", Some(&worktree), None, false).unwrap();
+    let live = walk_space(&data, "proj", "seat", Some(&worktree), None, true).unwrap();
     assert_eq!(prelaunch.total, live.total);
     assert_eq!(prelaunch.walk.kept_entries, 0);
     assert_eq!(prelaunch.walk.kept_charge, 0);

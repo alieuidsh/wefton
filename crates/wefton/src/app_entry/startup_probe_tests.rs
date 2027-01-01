@@ -60,6 +60,11 @@ fn fake_binary_requires_its_injected_identity_and_persists_evidence() {
         mismatch.details.get("field"),
         Some(&JsonValue::String("binary_hash".into()))
     );
+    assert!(
+        mismatch.message.contains("fake-codex"),
+        "{}",
+        mismatch.message
+    );
     let identity = (&wefton_transports::session_rpc::ReviewedCodexIdentity {
         binary_hash: "552032945db35e1178632b8b4f6152c3d9ae2a3eae5ed02b72874e3011daf183",
         ..reviewed_codex_identity()

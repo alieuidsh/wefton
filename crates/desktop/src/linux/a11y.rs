@@ -7,7 +7,7 @@ use super::{
 
 mod inner {
     use super::super::{
-        display::Display,
+        display::{Display, Window},
         feedback::{Frame, Quiet},
         lifecycle::publish,
     };
@@ -65,9 +65,17 @@ mod inner {
         place: Vec<usize>,
         selectable: bool,
         showing: bool,
+        enabled: bool,
+        sensitive: bool,
         numeric: bool,
         row: Option<i32>,
-        cell: Option<(&'static str, i32, i32)>,
+        cell: Option<Cell>,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct Cell {
+        mark: &'static str,
+        point: Option<(i32, i32)>,
     }
 
     fn short(s: &str, limit: usize) -> String {
@@ -78,9 +86,45 @@ mod inner {
         }
     }
 
+    fn one_line(text: &str) -> String {
+        text.replace(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'], " ")
+    }
+
     impl Node {
+        fn is_button(&self) -> bool {
+            self.role != "spin button" && self.role.ends_with("button")
+        }
+
+        fn with_cell(mut self, mark: &'static str, bounds: Option<(i32, i32, i32, i32)>) -> Self {
+            let point = bounds.and_then(|(x, y, w, h)| {
+                if w <= 0 || h <= 0 {
+                    return None;
+                }
+                // Zenity 4 omits the shadow and dialog padding from GTK4 coordinates.
+                let zen = i32::from(self.path.starts_with("/org/gnome/Zenity/"));
+                Some((
+                    x.checked_add(w / 2 + 36 * zen)?,
+                    y.checked_add(h / 2 + 44 * zen)?,
+                ))
+            });
+            self.cell = Some(Cell { mark, point });
+            self
+        }
+
+        fn inherit_cell(&mut self, source: &Node) {
+            // A row can contain multiple controls. Never redirect a toggle
+            // to a sibling, even when only the sibling reports a point.
+            if self.cell.is_none_or(|cell| cell.mark.is_empty()) {
+                self.cell = source.cell;
+            }
+        }
+
         fn description(&self) -> String {
-            let mut text = format!("{}{}", self.role, self.cell.map_or("", |c| c.0));
+            let mut text = format!(
+                "{}{}",
+                one_line(&self.role),
+                self.cell.map_or("", |c| c.mark)
+            );
             if !self.name.is_empty() {
                 text.push_str(&format!(" {:?}", short(&self.name, 160)));
             }
@@ -300,6 +344,8 @@ mod inner {
             }
         }
         let showing = states.contains(State::Showing);
+        let enabled = states.contains(State::Enabled);
+        let sensitive = states.contains(State::Sensitive);
         let selectable = states.contains(State::Selectable)
             || matches!(
                 role.as_str(),
@@ -351,6 +397,8 @@ mod inner {
             path: proxy.inner().path().to_string(),
             numeric,
             showing,
+            enabled,
+            sensitive,
             selectable,
             ..Node::default()
         };
@@ -364,13 +412,11 @@ mod inner {
             _ => None,
         };
         if let Some(mark) = mark.filter(|_| node.name.is_empty() || node.row.is_some()) {
-            let area = interfaces.component().await.ok()?;
-            let (x, y, w, h) = area.get_extents(atspi::CoordType::Window).await.ok()?;
-            // Zenity 4 omits the shadow and dialog padding from GTK4 coordinates.
-            let zen = i32::from(node.path.starts_with("/org/gnome/Zenity/"));
-            let x = x.checked_add(w / 2 + 36 * zen)?;
-            let cell = Some((mark, x, y.checked_add(h / 2 + 44 * zen)?));
-            return Some(Node { cell, ..node });
+            let bounds = match interfaces.component().await {
+                Ok(area) => area.get_extents(atspi::CoordType::Window).await.ok(),
+                Err(_) => None,
+            };
+            return Some(node.with_cell(mark, bounds));
         }
         if node.choices().is_empty()
             && !matches!(
@@ -535,13 +581,17 @@ mod inner {
                 n.name = label;
             }
         }
-        let cells = view.nodes.iter().filter(|c| c.cell.is_some());
+        // Without a point only the toggle itself can invoke its action.
+        let cells = view
+            .nodes
+            .iter()
+            .filter(|c| c.cell.is_some_and(|cell| cell.point.is_some()));
         for c in cells.cloned().collect::<Vec<_>>() {
             let parent = &c.place[..c.place.len() - 1];
             for n in &mut view.nodes {
                 let same = c.row.is_some() && c.row == n.row && n.place.starts_with(parent);
                 if same || n.role == "row" && parent.starts_with(&n.place) {
-                    n.cell = c.cell;
+                    n.inherit_cell(&c);
                 }
             }
         }
@@ -692,6 +742,65 @@ mod inner {
         Ok(epoch)
     }
 
+    const KEEP_TREES: usize = 32;
+
+    // Called under the desktop operation lock. Only our own scratch files
+    // and snapshots can expire, never refs.json or arbitrary .txt files.
+    fn publish_tree(dir: &Path, id: u64, mut text: impl std::io::Read) -> std::io::Result<PathBuf> {
+        use rustix::fs::{Mode, OFlags, open};
+        use std::os::fd::AsRawFd;
+        std::fs::create_dir_all(dir)?;
+        // Keep publication and expiry on the directory we enumerated.
+        let folder = open(
+            dir,
+            OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let held = PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd()));
+        let name = format!("tree-{id:016x}.txt");
+        let mut old = Vec::new();
+        for (index, entry) in std::fs::read_dir(&held)?.take(4097).enumerate() {
+            if index == 4096 {
+                return Err(std::io::Error::other("too many desktop tree files"));
+            }
+            let entry = entry?;
+            if entry.file_name() == name.as_str() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(suffix) = name.strip_prefix(".tree-pending-")
+                && suffix.len() == 16
+                && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                && entry.file_type()?.is_file()
+            {
+                std::fs::remove_file(entry.path())?;
+            } else if let Some(number) = name
+                .strip_prefix("tree-")
+                .and_then(|s| s.strip_suffix(".txt"))
+                && number.len() == 16
+                && number.bytes().all(|b| b.is_ascii_hexdigit())
+                && entry.file_type()?.is_file()
+            {
+                old.push((entry.metadata()?.modified()?, entry.path()));
+            }
+        }
+        let mut pending = tempfile::Builder::new()
+            .prefix(".tree-pending-")
+            .rand_bytes(16)
+            .tempfile_in(&held)?;
+        std::io::copy(&mut text, &mut pending)?;
+        pending.as_file().sync_all()?;
+        old.sort_unstable();
+        for (_, expired) in old.iter().rev().skip(KEEP_TREES - 1) {
+            std::fs::remove_file(expired)?;
+        }
+        pending
+            .persist_noclobber(held.join(&name))
+            .map_err(|e| e.error)?;
+        Ok(dir.join(name))
+    }
+
     fn capped_items(
         desktop: &Path,
         epoch: u64,
@@ -710,18 +819,12 @@ mod inner {
         });
         let lines: Vec<String> = ordered.iter().map(|node| node.line(epoch)).collect();
         let joined = lines.join("\n");
-        let full_path = tree_dir(desktop).join(format!(
-            "{}.txt",
-            u64::from_le_bytes(super::random_bytes()?)
-        ));
-        std::fs::create_dir_all(tree_dir(desktop)).map_err(|e| io_error(e.to_string()))?;
-        // The overflow file must exist whenever it is advertised: a failed
-        // write is an error, never a silent short reply.
-        // A collision must fail before publishing an already used epoch.
-        use std::io::Write as _;
-        std::fs::File::create_new(&full_path)
-            .and_then(|mut file| file.write_all(joined.as_bytes()))
-            .map_err(|e| io_error(e.to_string()))?;
+        let full_path = publish_tree(
+            &tree_dir(desktop),
+            u64::from_le_bytes(super::random_bytes()?),
+            joined.as_bytes(),
+        )
+        .map_err(|e| io_error(e.to_string()))?;
         if joined.len() <= TREE_CAP_BYTES {
             return Ok((lines, false, full_path.display().to_string()));
         }
@@ -757,10 +860,7 @@ mod inner {
         session: &super::SessionRecord,
         starting: bool,
     ) -> Result<(serde_json::Value, Vec<Node>), WeftonError> {
-        let View {
-            registered,
-            mut nodes,
-        } = run(if starting { 6 } else { 3 }, async {
+        let view = run(if starting { 6 } else { 3 }, async {
             // Reconnect once on a failed bus call. A newly mapped
             // application can also register after the first empty walk.
             let read = || async {
@@ -792,17 +892,77 @@ mod inner {
                 Ok(View::default())
             }
         })?;
+        finish_capture(desktop, session, starting, view)
+    }
+
+    // Window titles are only a hint, never an identity for input.
+    // A second application may have a window but no AT-SPI bridge.
+    fn window_hint(windows: &[Window], nodes: &[Node], hint: Option<&str>) -> Option<String> {
+        let mut titles: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.place.len() == 2)
+            .map(|n| n.name.as_str())
+            .collect();
+        if !nodes.is_empty()
+            && windows.iter().filter(|w| !w.popup).any(|w| {
+                if let Some(index) = titles.iter().position(|title| *title == w.title) {
+                    titles.swap_remove(index);
+                    false
+                } else {
+                    true
+                }
+            })
+        {
+            let tip = "If a window has no refs, use wefton desktop shot and click by coordinates / 若視窗沒有參照，請依截圖座標點擊";
+            return Some(hint.map_or_else(|| tip.to_owned(), |h| format!("{h} · {tip}")));
+        }
+        hint.map(str::to_owned)
+    }
+
+    fn finish_capture(
+        desktop: &Path,
+        session: &super::SessionRecord,
+        starting: bool,
+        View {
+            registered,
+            mut nodes,
+        }: View,
+    ) -> Result<(serde_json::Value, Vec<Node>), WeftonError> {
         let epoch = identify(desktop, &mut nodes)?;
         let (items, truncated, full_path) = capped_items(desktop, epoch, &nodes)?;
         let est_tokens = wefton_foundation::token_estimate::est_tokens(&items.join("\n"));
-        let short_button =
-            |n: &&Node| n.showing && n.role.ends_with("button") && n.name.chars().count() == 1;
-        let mut x = Display::open(desktop, session)?;
-        let mut windows = x.windows()?;
-        if !starting && windows.is_empty() {
-            x.wait_drawn(900)?;
-            windows = x.windows()?;
-        }
+        let short_button = |n: &&Node| n.showing && n.is_button() && n.name.chars().count() == 1;
+        let mut reply = serde_json::json!({
+            "ok": true,
+            "ref_epoch": epoch,
+            "display": session.display,
+            "items": items,
+            "windows": [],
+            "hint": null,
+            "truncated": truncated,
+            "full_path": full_path,
+            "est_tokens": est_tokens,
+        });
+        // X can disappear between the completed AT-SPI walk and any
+        // part of the picture, including the initial window query.
+        let screen = Display::open(desktop, session).and_then(|mut x| {
+            let mut windows = x.windows()?;
+            if !starting && windows.is_empty() {
+                x.wait_drawn(900)?;
+                windows = x.windows()?;
+            }
+            Ok((x, windows))
+        });
+        let (mut x, windows) = match screen {
+            Ok(pair) => pair,
+            Err(error) if !nodes.is_empty() => {
+                if !starting {
+                    reply["picture_error"] = error.message.into();
+                }
+                return Ok((reply, nodes));
+            }
+            Err(error) => return Err(error),
+        };
         let surfaces: Vec<_> = windows
             .iter()
             .take(8)
@@ -834,17 +994,8 @@ mod inner {
         } else {
             None
         };
-        let mut reply = serde_json::json!({
-            "ok": true,
-            "ref_epoch": epoch,
-            "display": session.display,
-            "items": items,
-            "windows": surfaces,
-            "hint": hint,
-            "truncated": truncated,
-            "full_path": full_path,
-            "est_tokens": est_tokens,
-        });
+        reply["windows"] = surfaces.into();
+        reply["hint"] = window_hint(&windows, &nodes, hint).into();
         if !starting {
             let pixels = x.pixels();
             match pixels.and_then(|p| publish(desktop, session, None, None, &p, None)) {
@@ -1013,6 +1164,14 @@ mod inner {
                     ["click", "press", "activate", "jump"]
                         .into_iter()
                         .find_map(lookup)
+                        .or_else(|| {
+                            let cell = node.cell?;
+                            if matches!(action, "click" | "select") && !cell.mark.is_empty() {
+                                lookup("toggle")
+                            } else {
+                                None
+                            }
+                        })
                 } else {
                     None
                 }
@@ -1067,16 +1226,32 @@ mod inner {
         Ok(())
     }
 
+    fn replacement_event(input: &str) -> Result<(i32, KeySynthType), WeftonError> {
+        if input.chars().any(char::is_control) {
+            return Err(invalid_bilingual(
+                "Keyboard replacement cannot type control characters. Use plain text in this field.",
+                "鍵盤取代無法輸入控制字元。請在此欄位使用純文字。",
+                "usage_error",
+            ));
+        }
+        Ok(if input.is_empty() {
+            (0xff08, KeySynthType::Sym)
+        } else {
+            (0, KeySynthType::String)
+        })
+    }
+
     async fn keyboard_replace(
         proxy: &AccessibleProxy<'_>,
         interfaces: &Proxies<'_>,
         input: &str,
     ) -> Result<(), WeftonError> {
+        let event = replacement_event(input)?;
         let unsupported =
             || engine_unavailable("cannot focus and select this field for keyboard replacement");
         let component = interfaces.component().await.map_err(|_| unsupported())?;
         let text = interfaces.text().await.map_err(|_| unsupported())?;
-        if input.chars().any(char::is_control) || !component.grab_focus().await.unwrap_or(false) {
+        if !component.grab_focus().await.unwrap_or(false) {
             return Err(unsupported());
         }
         let count = text.character_count().await.map_err(|_| unsupported())?;
@@ -1103,11 +1278,6 @@ mod inner {
         {
             return Err(unsupported());
         }
-        let event = if input.is_empty() {
-            (0xff08, KeySynthType::Sym)
-        } else {
-            (0, KeySynthType::String)
-        };
         keys.generate_keyboard_event(event.0, input, event.1)
             .await
             .map_err(|_| engine_unavailable("key delivery uncertain. Check wefton desktop tree"))
@@ -1134,7 +1304,14 @@ mod inner {
                     if old.name != node.name
                         || old.value != node.value
                         || old.role != node.role
-                        || old.states != node.states =>
+                        || old.states != node.states
+                        || old.enabled != node.enabled
+                        || old.sensitive != node.sensitive
+                        || old.showing != node.showing
+                        || old.editable != node.editable
+                        || old.numeric != node.numeric
+                        || old.selectable != node.selectable
+                        || old.actions != node.actions =>
                 {
                     changes.push(format!("{} changed", changed_line(node)))
                 }
@@ -1179,6 +1356,113 @@ mod inner {
         }
 
         #[test]
+        fn unregistered_window_beside_a_registered_app_gets_picture_guidance() {
+            let editor = Window {
+                title: "Editor".into(),
+                ..Window::default()
+            };
+            let mut windows = vec![editor.clone()];
+            let nodes = [Node {
+                name: editor.title.clone(),
+                place: vec![0, 0],
+                ..node()
+            }];
+            assert_eq!(window_hint(&windows, &nodes, None), None);
+            windows.push(Window {
+                title: "Calculator".into(),
+                ..Window::default()
+            });
+            let hint = window_hint(&windows, &nodes, Some("use key Return")).unwrap();
+            assert!(hint.contains("desktop shot") && hint.contains("use key Return"));
+            windows[1] = editor;
+            assert!(window_hint(&windows, &nodes, None).is_some());
+        }
+
+        #[test]
+        fn complete_tree_survives_display_loss_before_picture() {
+            let tmp = tempfile::tempdir().unwrap();
+            let session = super::super::SessionRecord {
+                display: ":10".into(),
+                display_number: 10,
+                xvfb_pid: None,
+                dbus_pid: None,
+                dbus_run_pid: None,
+                app_pid: None,
+                bus_address: String::new(),
+                starts: Default::default(),
+            };
+            let view = View {
+                registered: true,
+                nodes: vec![node()],
+            };
+            let (reply, nodes) = finish_capture(tmp.path(), &session, false, view).unwrap();
+            assert!(reply["picture_error"].is_string());
+            assert!(reply["path"].is_null());
+            assert!(reply["items"][0].as_str().unwrap().contains("Submit"));
+            assert!(matches(&nodes[0], "submit"));
+            assert!(finish_capture(tmp.path(), &session, false, View::default()).is_err());
+        }
+
+        #[test]
+        fn tree_publication_keeps_complete_recent_snapshots() {
+            use std::io::{Error, Read};
+            struct Broken;
+            impl Read for Broken {
+                fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                    Err(Error::other("interrupted tree"))
+                }
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tree_dir(tmp.path());
+            let first = publish_tree(&dir, 1, &b"first"[..]).unwrap();
+            assert!(publish_tree(&dir, 2, (&b"partial"[..]).chain(Broken)).is_err());
+            assert!(publish_tree(&dir, 1, &b"collision"[..]).is_err());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            assert_eq!(std::fs::read(&first).unwrap(), b"first");
+            std::fs::write(dir.join("notes.txt"), "keep").unwrap();
+            std::fs::write(dir.join(".tree-pending-0123456789abcdef"), "partial").unwrap();
+            for n in 0..KEEP_TREES + 2 {
+                let mut item = node();
+                item.name = n.to_string();
+                let (items, _, path) = capped_items(tmp.path(), 1, &[item]).unwrap();
+                assert_eq!(std::fs::read_to_string(path).unwrap(), items[0]);
+            }
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), KEEP_TREES + 1);
+            let alias = tmp.path().join("alias");
+            std::os::unix::fs::symlink(&dir, &alias).unwrap();
+            assert!(publish_tree(&alias, 3, &b"wrong directory"[..]).is_err());
+            assert!(dir.join("notes.txt").exists());
+            assert!(!dir.join(".tree-pending-0123456789abcdef").exists());
+        }
+
+        #[test]
+        fn desktop_toggle_without_extents_keeps_its_mark_and_native_action() {
+            for bounds in [None, Some((0, 0, 0, 0)), Some((i32::MAX, 0, 8, 8))] {
+                let mut cell = Node {
+                    role: "table cell".into(),
+                    actions: vec!["toggle".into()],
+                    ..node()
+                }
+                .with_cell(" [x]", bounds);
+                cell.inherit_cell(&node().with_cell(" [ ]", Some((5, 6, 10, 10))));
+                assert!(cell.line(1).contains("table cell [x]"));
+                assert_eq!(cell.cell.unwrap().point, None);
+                assert_eq!(action_index(&cell, "click"), Some(0));
+            }
+        }
+
+        #[test]
+        fn desktop_named_buttons_exclude_numeric_spinners() {
+            for role in ["button", "push button", "toggle button", "spin button"] {
+                let control = Node {
+                    role: role.into(),
+                    ..node()
+                };
+                assert_eq!(control.is_button(), role != "spin button");
+            }
+        }
+
+        #[test]
         fn lines_carry_the_epoch() {
             assert_eq!(node().line(4), "e1@4 push button \"Submit\"");
         }
@@ -1201,6 +1485,74 @@ mod inner {
             assert!(!matches(&node, "/^Submit$extra/"));
             // A single slash or an unclosed pattern stays literal text.
             assert!(!matches(&node, "/"));
+        }
+
+        #[test]
+        fn change_notes_stay_on_one_line_with_multiline_widget_text() {
+            let field = Node {
+                role: "custom\nentry".into(),
+                name: "a\rb".into(),
+                value: Some("two\nlines".into()),
+                ..node()
+            };
+            let nodes = [field];
+            for note in [
+                change(&[], &nodes),
+                change(&nodes, &[]),
+                changed_line(&nodes[0]),
+            ] {
+                assert!(!note.contains(['\n', '\r']));
+                assert!(note.contains(r"two\nlines"));
+            }
+        }
+
+        #[test]
+        fn changes_include_action_and_availability_without_text_edits() {
+            let native = Node {
+                actions: vec!["type".into()],
+                ..node()
+            };
+            let editable = Node {
+                editable: true,
+                ..node()
+            };
+            assert_eq!(native.choices(), editable.choices());
+            assert_ne!(change(&[native], &[editable]), "unchanged");
+            for after in [
+                Node {
+                    actions: vec!["click".into()],
+                    ..node()
+                },
+                Node {
+                    editable: true,
+                    ..node()
+                },
+                Node {
+                    numeric: true,
+                    ..node()
+                },
+                Node {
+                    selectable: true,
+                    ..node()
+                },
+                Node {
+                    enabled: true,
+                    ..node()
+                },
+                Node {
+                    sensitive: true,
+                    ..node()
+                },
+                Node {
+                    showing: true,
+                    ..node()
+                },
+            ] {
+                assert_eq!(
+                    change(&[node()], &[after]),
+                    r#"e1 push button "Submit" changed"#
+                );
+            }
         }
 
         #[test]
@@ -1234,6 +1586,29 @@ mod inner {
             identify(dir.path(), &mut after).unwrap();
             assert!(after[0].id.is_empty());
             assert_eq!(after[1].id, "e1");
+        }
+
+        #[test]
+        fn keyboard_replacement_refuses_controls_as_input_errors() {
+            for text in ["a\nb", "a\tb", "\u{7f}"] {
+                let Err(error) = replacement_event(text) else {
+                    panic!("accepted {text:?}")
+                };
+                assert!(error.message.contains("control characters"));
+                assert!(error.message.contains("控制字元"));
+                assert_eq!(
+                    error.details["reason"],
+                    wefton_foundation::core_error::JsonValue::String("usage_error".into())
+                );
+            }
+            assert!(matches!(
+                replacement_event(""),
+                Ok((0xff08, KeySynthType::Sym))
+            ));
+            assert!(matches!(
+                replacement_event("東京"),
+                Ok((0, KeySynthType::String))
+            ));
         }
 
         #[test]

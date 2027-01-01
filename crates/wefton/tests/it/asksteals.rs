@@ -1120,6 +1120,7 @@ fn asksteals_unassigned_giveout_matrix() {
     let give = c.unassigned_task();
     let asked = c.ok_as(AUTHOR, LEADER, &give, "give");
     assert_eq!(asked["taskChanged"], serde_json::Value::Bool(true));
+    assert_eq!(asked["assignee"], AUTHOR);
     assert_eq!(assigned_to(&c, &give), text(AUTHOR));
     let row = c.task_by(&give);
     assert_eq!(row.fields["dispatchedBy"], text(LEADER));
@@ -1217,7 +1218,9 @@ fn runner_status_names_messages_to_missing_agents_and_a_way_out() {
             })
             .unwrap();
     }
+    let invalid = "x".repeat(129);
     for (id, to, seq) in [
+        (invalid.as_str(), missing, 5),
         ("msg_0000000000000000000000000000ee03", AUTHOR, 3),
         ("msg_0000000000000000000000000000ee04", "human:alice", 4),
     ] {
@@ -1248,6 +1251,10 @@ fn runner_status_names_messages_to_missing_agents_and_a_way_out() {
     assert!(status.status.success(), "{}", status.stderr_str());
     let out = status.stdout_str();
     assert!(
+        out.contains("invalid identifier") && !out.contains(&invalid),
+        "{out}"
+    );
+    assert!(
         out.contains(missing) && out.contains(&first) && out.contains(&second),
         "{out}"
     );
@@ -1268,11 +1275,13 @@ fn runner_status_names_messages_to_missing_agents_and_a_way_out() {
 #[test]
 fn runner_status_answers_with_a_long_queue_of_messages_to_a_person() {
     let c = Case::new();
-    for i in 0..2001u64 {
-        c.store()
-            .insert(
-                "messages",
-                &InsertRecord {
+    // Status needs all 2,001 committed messages, but observes no intermediate state.
+    let store = c.store();
+    for start in (0..2001u64).step_by(64) {
+        let changes = (start..(start + 64).min(2001))
+            .map(|i| wefton_state_ports::store::AuditedChange::Insert {
+                collection: "messages".into(),
+                record: InsertRecord {
                     id: format!("msg_{i:032x}"),
                     fields: [
                         ("project_id".into(), text(PROJECT)),
@@ -1288,8 +1297,9 @@ fn runner_status_answers_with_a_long_queue_of_messages_to_a_person() {
                     ]
                     .into(),
                 },
-            )
-            .unwrap();
+            })
+            .collect::<Vec<_>>();
+        store.commit_batch(&changes).unwrap();
     }
     let status = c.run_cli(&["runner", "status", "--project", PROJECT, "--actor", ME]);
     assert!(
@@ -1312,6 +1322,8 @@ fn asksteals_unassigned_same_ask_twice() {
     let runs = c.rows("runs");
     let second = c.ok_as(AUTHOR, LEADER, &task, "twice");
     assert_eq!(second["runId"], first["runId"]);
+    assert_eq!(first["assignee"], AUTHOR);
+    assert_eq!(second["assignee"], AUTHOR);
     // One assignment: the same run, the same message, the same holder. (The
     // leader's plan stamp re-lands its own values, so only its clock field
     // may move the row version.)
@@ -1594,16 +1606,18 @@ fn session_skills_worker_and_reviewer_choose_separately_on_real_turns() {
     let c = Case::new();
     // An approved skill has to live outside the protected data directory.
     let skills = tempfile::tempdir().unwrap();
-    for (name, role) in [("worker-check", "worker"), ("reviewer-check", "reviewer")] {
-        let folder = skills.path().join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        let body = format!("---\nname: {name}\ndescription: Check the task\n---\nInstructions.\n");
-        std::fs::write(folder.join("SKILL.md"), &body).unwrap();
-        let hash = wefton_skill_rules::format::version_hash(body.as_bytes(), &[]).unwrap();
-        c.store()
-            .insert(
-                "skills",
-                &InsertRecord {
+    let store = c.store();
+    let approvals =
+        [("worker-check", "worker"), ("reviewer-check", "reviewer")].map(|(name, role)| {
+            let folder = skills.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let body =
+                format!("---\nname: {name}\ndescription: Check the task\n---\nInstructions.\n");
+            std::fs::write(folder.join("SKILL.md"), &body).unwrap();
+            let hash = wefton_skill_rules::format::version_hash(body.as_bytes(), &[]).unwrap();
+            wefton_state_ports::store::AuditedChange::Insert {
+                collection: "skills".into(),
+                record: InsertRecord {
                     id: name.into(),
                     fields: [
                         ("description".into(), text("Check the task")),
@@ -1614,18 +1628,14 @@ fn session_skills_worker_and_reviewer_choose_separately_on_real_turns() {
                     ]
                     .into(),
                 },
-            )
-            .unwrap();
-    }
+            }
+        });
+    store.commit_batch(&approvals).unwrap();
     let worker = c.ok(AUTHOR, "skill-worker");
     c.answer(AUTHOR, worker["runId"].as_str().unwrap(), "done");
     let reviewer = c.ok(REVIEWER, "skill-reviewer");
     c.answer(REVIEWER, reviewer["runId"].as_str().unwrap(), "done");
-    let choices = c
-        .store()
-        .get("task-skill-choices", &c.task)
-        .unwrap()
-        .unwrap();
+    let choices = store.get("task-skill-choices", &c.task).unwrap().unwrap();
     assert_eq!(
         choices.fields.get("worker"),
         Some(&V::Array(vec![text("worker-check")]))
@@ -1645,7 +1655,7 @@ fn session_skills_worker_and_reviewer_choose_separately_on_real_turns() {
     let body = "---\nname: new-check\ndescription: Check the task\n---\nInstructions.\n";
     std::fs::write(folder.join("SKILL.md"), body).unwrap();
     let hash = wefton_skill_rules::format::version_hash(body.as_bytes(), &[]).unwrap();
-    c.store()
+    store
         .insert(
             "skills",
             &InsertRecord {
@@ -1672,12 +1682,7 @@ fn session_skills_worker_and_reviewer_choose_separately_on_real_turns() {
             c.task
         ),
     );
-    assert!(
-        c.store()
-            .get("task-skill-choices", &c.task)
-            .unwrap()
-            .is_none()
-    );
+    assert!(store.get("task-skill-choices", &c.task).unwrap().is_none());
     let again = c.ok(AUTHOR, "skill-worker-again");
     c.answer(AUTHOR, again["runId"].as_str().unwrap(), "done");
     let continued_prompt = Runtime(c.h.data_dir().to_path_buf())
@@ -1694,12 +1699,7 @@ fn session_skills_worker_and_reviewer_choose_separately_on_real_turns() {
     assert!(continued_prompt.contains("/opt/wefton/other-skills/new-check/SKILL.md"));
     assert!(!continued_prompt.contains("/opt/wefton/skills/new-check/SKILL.md"));
     assert!(!continued_prompt.contains("reviewer-check"));
-    assert!(
-        c.store()
-            .get("task-skill-choices", &c.task)
-            .unwrap()
-            .is_none()
-    );
+    assert!(store.get("task-skill-choices", &c.task).unwrap().is_none());
     let moved = c.run_cli(&[
         "task",
         "hand-over",
@@ -1714,11 +1714,7 @@ fn session_skills_worker_and_reviewer_choose_separately_on_real_turns() {
     assert!(moved.status.success(), "{}", moved.stderr_str());
     let fresh = c.ok(FRESH, "skill-worker-fresh");
     c.answer(FRESH, fresh["runId"].as_str().unwrap(), "done");
-    let choices = c
-        .store()
-        .get("task-skill-choices", &c.task)
-        .unwrap()
-        .unwrap();
+    let choices = store.get("task-skill-choices", &c.task).unwrap().unwrap();
     assert_eq!(
         choices.fields.get("worker"),
         Some(&V::Array(vec![text("new-check")]))

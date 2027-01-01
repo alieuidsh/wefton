@@ -483,3 +483,43 @@ fn seeded_triples_of_control_operations() {
         replay(&operations, next(2) == 1, &[], &mut next);
     }
 }
+
+#[test]
+fn daemon_claim_bounds_a_stuck_handover_without_taking_the_project() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let world = World::new(true);
+    let service = world
+        .service(222)
+        .with_data_dir_check(Arc::new(|| panic!("unexpected round")));
+    svc::control_record::retire_holder(&service, "p", OLD, Some(10_000), None).unwrap();
+    let before = world.state.store.get_rec("runner-control", "p").unwrap();
+    let waits = Arc::new(AtomicUsize::new(0));
+    let count = waits.clone();
+    CAS_HOOK.with(|slot| {
+        slot.replace(Some(Arc::new(move |point, _| {
+            if point == "retirement_wait" {
+                assert!(
+                    count.fetch_add(1, Ordering::Relaxed) < 100,
+                    "unbounded wait"
+                );
+            }
+        })));
+    });
+    let result = svc::run_daemon(&service, &fixture::request());
+    CAS_HOOK.with(|slot| slot.take());
+    assert_eq!(
+        result.unwrap_err().details["reason"],
+        JsonValue::String("runner_retirement_timeout".into())
+    );
+    assert!(waits.load(Ordering::Relaxed) > 0);
+    assert_eq!(
+        world.state.store.get_rec("runner-control", "p").unwrap(),
+        before
+    );
+    world.live.lock().unwrap().remove(&OLD);
+    assert!(
+        claim_daemon(&service, &fixture::request())
+            .unwrap()
+            .is_some()
+    );
+}

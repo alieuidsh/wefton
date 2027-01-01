@@ -435,9 +435,8 @@ fn the_id_of_another_task_is_still_refused() {
     );
 }
 
-/// A label that identifies another task of the project is refused even when
-/// the bound task's description names that same id as a whole word: the
-/// row-label fallback must not requalify one task's report onto another.
+/// A row named in the brief takes precedence over typo correction, even
+/// when the row name is itself an existing task id.
 #[test]
 fn a_row_label_stays_as_on_main_even_when_it_names_another_task() {
     let f = fx();
@@ -816,6 +815,12 @@ fn typo_table_through_task_report() {
                     continue;
                 }
                 if open != 1 {
+                    assert!(
+                        !audit_events(&f)
+                            .iter()
+                            .any(|event| format!("{event:?}").contains("writtenLabel"))
+                    );
+                    assert_eq!(got.unwrap().summary.as_deref(), Some(summary.as_str()));
                     continue;
                 }
                 assert!(
@@ -1464,4 +1469,173 @@ fn breakp1_secret_shaped_label_is_redacted_in_audit() {
         !blob.contains("AKIAIOSFODNN7EXAMPLE"),
         "secret-shaped label must be redacted: {blob}"
     );
+}
+
+#[test]
+fn report_after_many_settled_requests_checks_only_waiting_words() {
+    use wefton_state_ports::store::{InsertRecord, StatePorts};
+    let f = fx();
+    let id = must_create_in(&f, PROJECT, LEAD, Some(WORKER_ID)).id;
+    let store = f.state.store();
+    let text = |value: &str| JsonValue::String(value.into());
+    let insert = |key: &str, fields| {
+        store
+            .insert(
+                "messages",
+                &InsertRecord {
+                    id: key.into(),
+                    fields,
+                },
+            )
+            .unwrap();
+    };
+    let settled = |key: &str, word: &str| {
+        insert(
+            key,
+            [
+                ("project_id".into(), text(PROJECT)),
+                ("task_id".into(), text(&id)),
+                ("delivery_state".into(), text("ACKNOWLEDGED")),
+                ("type".into(), text("TASK_ASSIGN")),
+                ("carriedWordIds".into(), JsonValue::Array(vec![text(word)])),
+            ]
+            .into(),
+        );
+    };
+    for n in 0..513 {
+        settled(&format!("old-{n}"), &format!("heard-{n}"));
+    }
+    assert!(
+        wefton_messages::task_message::leader_words_waiting(store, PROJECT, &id)
+            .unwrap()
+            .is_empty()
+    );
+    insert(
+        "late",
+        [
+            ("project_id".into(), text(PROJECT)),
+            ("forWorkOf".into(), text(&id)),
+            ("delivery_state".into(), text("QUEUED")),
+        ]
+        .into(),
+    );
+    let report = || report_task(&f.tasks, &id, &report_req(WORKER, "done"));
+    assert_eq!(
+        report().unwrap_err().details.get("reason"),
+        Some(&text("leader_words_waiting"))
+    );
+    settled("takeover", "late");
+    assert_eq!(report().unwrap().report_revision, 1);
+}
+
+#[test]
+fn task_report_checks_foreign_ids_and_an_incomplete_project_index() {
+    use std::sync::Arc;
+    use wefton_state_ports::store::{InsertRecord, StatePorts};
+    use wefton_storage::st_audit_log::{AuditLogOptions, open_audit_log};
+    use wefton_storage::st_store::{FileStoreOptions, open_file_store, storage_state_ports};
+
+    const FOREIGN: &str = "proj_00000000000000000000000000000bb2";
+    let dir = tempfile::tempdir().unwrap();
+    let lock_timeout = std::time::Duration::from_secs(5);
+    let root = Arc::new(storage_state_ports(
+        open_file_store(FileStoreOptions {
+            dir: dir.path().into(),
+            lock_timeout,
+            max_cache_bytes: 0,
+        }),
+        open_audit_log(AuditLogOptions {
+            file: dir.path().join("audit.log"),
+            lock_timeout,
+            max_segment_bytes: wefton_storage::AUDIT_SEGMENT_BYTES_DEFAULT,
+        }),
+        Box::new(FakeFs),
+        Box::new(FakeCreds),
+    ));
+    root.store()
+        .insert(
+            "projects",
+            &InsertRecord {
+                id: FOREIGN.into(),
+                fields: Default::default(),
+            },
+        )
+        .unwrap();
+    let foreign = root.project_store(FOREIGN).unwrap();
+    let crowded = Arc::new(wefton_testkit::state::FakeStatePorts::new());
+    for index in 0..513 {
+        crowded
+            .store()
+            .insert(
+                "projects",
+                &InsertRecord {
+                    id: format!("proj_{index:032x}"),
+                    fields: Default::default(),
+                },
+            )
+            .unwrap();
+    }
+    for status in ["COMPLETE", "PARTIAL", "PARTIAL BLOCKED"] {
+        for case in ["unclaimed", "ASSIGNED", "DONE", "over-limit"] {
+            let f = fx();
+            let bound = must_create_in(&f, PROJECT, LEAD, Some(WORKER_ID)).id;
+            let label = flip_last(&bound);
+            if matches!(case, "ASSIGNED" | "DONE") {
+                foreign
+                    .insert(
+                        "tasks",
+                        &InsertRecord {
+                            id: label.clone(),
+                            fields: [
+                                ("projectId".into(), JsonValue::String(FOREIGN.into())),
+                                ("state".into(), JsonValue::String(case.into())),
+                            ]
+                            .into(),
+                        },
+                    )
+                    .unwrap();
+            }
+            let machine: Arc<dyn StatePorts> = if case == "over-limit" {
+                crowded.clone()
+            } else {
+                root.clone()
+            };
+            let tasks = f.tasks.clone().with_report_root(machine);
+            let summary = format!("work\nTASK_REPORT {label}: {status} result tip={TIP}");
+            if matches!(case, "ASSIGNED" | "DONE") {
+                let scope = ReportScope {
+                    label_is_other_task: foreign.get("tasks", &label).unwrap().is_some(),
+                    seat_open_tasks: 1,
+                };
+                assert_eq!(
+                    classify_worker_reply(&summary, &bound, None, scope),
+                    WorkerReply::Refused("worker_report_task_mismatch")
+                );
+                // A row explicitly named by the brief is a separate admission rule.
+                let row = classify_worker_reply(&summary, &bound, Some(&label), scope);
+                assert!(
+                    matches!(
+                        row,
+                        WorkerReply::Complete { written_label: Some(ref written), .. }
+                        | WorkerReply::Partial { written_label: Some(ref written), .. }
+                        if written == &label
+                    ),
+                    "{row:?}"
+                );
+            }
+            let got = report_task(&tasks, &bound, &report_req(WORKER, &summary));
+            let normalized = audit_events(&f)
+                .iter()
+                .any(|event| format!("{event:?}").contains("writtenLabel"));
+            assert_eq!(normalized, case == "unclaimed", "{status} {case}: {got:?}");
+            let record = got.unwrap();
+            if case != "unclaimed" {
+                assert_eq!(
+                    record.summary.as_deref(),
+                    Some(summary.as_str()),
+                    "{status} {case}"
+                );
+            }
+        }
+    }
 }

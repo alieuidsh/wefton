@@ -21,6 +21,7 @@ pub(crate) struct FakeStore {
     inner: Mutex<BTreeMap<(String, String), StoredRecord>>,
     pub(crate) obligations: Mutex<Vec<wefton_state_ports::store::AuditObligation>>,
     fail_get: Mutex<Vec<String>>,
+    pub(crate) miss_once: Mutex<Option<(String, String)>>,
 }
 
 impl FakeStore {
@@ -29,6 +30,7 @@ impl FakeStore {
             inner: Mutex::new(BTreeMap::new()),
             obligations: Mutex::new(Vec::new()),
             fail_get: Mutex::new(Vec::new()),
+            miss_once: Mutex::new(None),
         }
     }
 
@@ -132,6 +134,15 @@ impl StorePort for FakeStore {
         Ok(DurableCommit { value: () })
     }
     fn get(&self, collection: &str, id: &str) -> Result<Option<StoredRecord>, WeftonError> {
+        if self
+            .miss_once
+            .lock()
+            .unwrap()
+            .take_if(|(c, key)| c.as_str() == collection && key.as_str() == id)
+            .is_some()
+        {
+            return Ok(None);
+        }
         if self
             .fail_get
             .lock()

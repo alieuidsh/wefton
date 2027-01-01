@@ -301,6 +301,16 @@ fn find_contract_all_9_commands_live_rename_dropped_stale_paging_and_absent_degr
         let resp = find_with(&req, &backend, &extractor).expect("absent degrade answers");
         assert_envelope_schema(&resp.envelope);
         assert_eq!(resp.envelope["index"], "absent");
+        let missing = FindRequest::for_paths(sub, "not_found", &paths);
+        let page = find_with(&missing, &backend, &extractor).unwrap().envelope;
+        assert_eq!(
+            page["notice"]
+                .as_str()
+                .unwrap_or("")
+                .contains("wefton index build"),
+            !matches!(sub, FindSubcommand::Text | FindSubcommand::Files),
+            "{sub:?}: {page}"
+        );
         assert!(resp.encoded_json.len() <= req.byte_budget);
     }
 }

@@ -8,7 +8,7 @@ After the person suspends effects, running turns finish and new requests wait. A
 - `wefton agent resume worker-1 --project demo --actor agent:agent_lead` — Unpause the owner. Skip after handover.
 - `wefton setup --operation suspend-effects` — Person only. Pause new requests. This cannot stop a running turn.
 - `wefton status` — Ask the person to run the displayed resume command after suspension. Never resubmit queued work.
-- `wefton runner resume` — Resume stopped runners. Skip if only one seat is paused.
+- `wefton runner resume` — After a reboot, restart runners that were meant to run. This skips projects stopped explicitly. For those, use the start command in runner status. Skip for one paused seat.
 - `wefton agent retire worker-1 --keep-refs --project demo --actor agent:agent_lead` — Retire a finished seat. Avoid while it owns work.
 
 More topics for `wefton guide` — [A job is stuck](stuck.md), [Change the leader](lease.md), [Manage the project runner](runner.md).

@@ -159,13 +159,16 @@ fn home_texts(
     let mut refused = Vec::new();
     for tool in missing {
         match (&tool.row, &tool.found) {
-            (_, Some(folder)) => opens.push(format!(
-                "`{open}` for `{}`",
-                tool.command,
-                open = wefton_foundation::next_command::PrintedCommand::wefton(&["home", "open"])
-                    .arg(folder.to_string_lossy())
-                    .flag("project", project),
-            )),
+            (_, Some(folder)) => {
+                let open =
+                    wefton_foundation::next_command::PrintedCommand::wefton(&["home", "open"])
+                        .arg(folder.to_string_lossy())
+                        .flag("project", project);
+                opens.push((
+                    format!("`{open}` for `{}`", tool.command),
+                    format!("使用 `{open}` 開放 `{}`", tool.command),
+                ));
+            }
             (row, None) => {
                 let item = |why: &str| match row {
                     Some(row) => format!("`{}` ({row}: {why})", tool.command),
@@ -174,7 +177,7 @@ fn home_texts(
                 match tool.left_out {
                     Some(reason) => {
                         let (en, zh) = left_reason(reason);
-                        refused.push(format!("{} / {}", item(en), item(zh)));
+                        refused.push((item(en), item(zh)));
                     }
                     None => match tool.row_reason {
                         Some(reason) => {
@@ -184,22 +187,20 @@ fn home_texts(
                                 && let Some(too_large) = &tool.too_large
                             {
                                 let (en, zh) = too_large_texts(too_large);
-                                refused.push(format!("{} / {}", item(&en), item(&zh)));
+                                refused.push((item(&en), item(&zh)));
                             } else {
                                 let (en, zh) = row_reason(reason);
-                                refused.push(format!("{} / {}", item(en), item(zh)));
+                                refused.push((item(en), item(zh)));
                             }
                         }
-                        None => match row {
-                            Some(row) => installs.push(format!(
-                                "`{}` ({row}: not installed / {row}：未安裝)",
-                                tool.command
-                            )),
-                            None => installs.push(format!(
-                                "`{}` (not in the home tools table / 不在家目錄工具表內)",
-                                tool.command
-                            )),
-                        },
+                        None => {
+                            let (en, zh) = if row.is_some() {
+                                ("not installed", "未安裝")
+                            } else {
+                                ("not in the home tools table", "不在家目錄工具表內")
+                            };
+                            installs.push((item(en), item(zh)));
+                        }
                     },
                 }
             }
@@ -211,25 +212,39 @@ fn home_texts(
     let mut leader = format!(
         "Seats of this project lack {joined} in their sandboxes. / 此專案席位的沙箱缺少 {joined}。 "
     );
+    let en = |items: &[(String, String)]| {
+        items
+            .iter()
+            .map(|pair| pair.0.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let zh = |items: &[(String, String)]| {
+        items
+            .iter()
+            .map(|pair| pair.1.as_str())
+            .collect::<Vec<_>>()
+            .join("；")
+    };
     if !opens.is_empty() {
         leader.push_str(&format!(
             "Each exists on the host; open its folder read-only to the project's agents: {}. The agents then see it read-only and find its programs by name. / 每一項都在主機上；請以唯讀方式開放其資料夾給專案的代理：{}。代理之後會以唯讀方式看到它，並可依名稱使用其中的程式。",
-            opens.join("; "),
-            opens.join("；")
+            en(&opens),
+            zh(&opens)
         ));
     }
     if !installs.is_empty() {
         leader.push_str(&format!(
             " Not on the host, install first: {}. Then `wefton doctor`. / 主機上沒有，請先安裝：{}，再執行 `wefton doctor`。",
-            installs.join("; "),
-            installs.join("；")
+            en(&installs),
+            zh(&installs)
         ));
     }
     if !refused.is_empty() {
         leader.push_str(&format!(
             " On the host but not admitted: {}. / 在主機上但未獲准進入：{}。",
-            refused.join("; "),
-            refused.join("；")
+            en(&refused),
+            zh(&refused)
         ));
     }
     (own, leader)
@@ -488,6 +503,50 @@ mod tests {
         let (own, leader) = texts("eng", "no_default_toolchain");
         assert!(own.contains("not available") && own.contains("沒有工具鏈"));
         assert!(leader.contains("rustup default stable") && leader.contains("wefton doctor"));
+    }
+
+    #[test]
+    fn leader_gets_each_tool_instruction_once_in_each_language() {
+        use wefton_isolation_backends::home_view::{MissingCommand, ROW_NOT_CHECKED};
+        let tool = |command: &str| MissingCommand {
+            command: command.into(),
+            row: None,
+            found: None,
+            left_out: None,
+            row_reason: None,
+            too_large: None,
+        };
+        let (_, leader) = home_texts(
+            "p",
+            "web",
+            &[
+                MissingCommand {
+                    found: Some("/opt/node".into()),
+                    ..tool("node")
+                },
+                MissingCommand {
+                    row: Some("java"),
+                    ..tool("java")
+                },
+                tool("other"),
+                MissingCommand {
+                    row_reason: Some(ROW_NOT_CHECKED),
+                    ..tool("go")
+                },
+            ],
+        );
+        for phrase in [
+            " for `node`",
+            "開放 `node`",
+            "not installed",
+            "未安裝",
+            "not in the home tools table",
+            "不在家目錄工具表內",
+            "could not be checked",
+            "其列無法檢查",
+        ] {
+            assert_eq!(leader.matches(phrase).count(), 1, "{phrase}: {leader}");
+        }
     }
 
     #[test]

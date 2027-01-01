@@ -137,6 +137,13 @@ pub(crate) fn check_row(entry: &CheckRunEvidence) -> JsonValue {
         ("stderrTail".to_string(), text_or_null(&entry.stderr_tail)),
         ("limit".to_string(), limit_hit(&entry.limit)),
         ("limits".to_string(), applied_limits(&entry.applied)),
+        (
+            wefton_contracts::review_wait::HIDDEN_FACT_KEY.to_string(),
+            entry
+                .hidden
+                .as_ref()
+                .map_or(JsonValue::Null, |fact| fact.to_json()),
+        ),
     ]))
 }
 

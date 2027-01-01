@@ -144,15 +144,22 @@ pub fn record_review_under_review_lock_checked(
     _recorder: &crate::review_record::ReviewRecorder,
     _request: &crate::review_record::RecordRequest,
 ) -> Result<crate::review_record::RecordOutcome, wefton_feature_ports::CheckError> {
-    record_review_under_review_lock_counted(_recorder, _request, false)
+    record_review_under_review_lock_counted(_recorder, _request, false, false)
 }
 
 pub(crate) fn record_review_under_review_lock_counted(
     _recorder: &crate::review_record::ReviewRecorder,
     _request: &crate::review_record::RecordRequest,
     counted_as_pass: bool,
+    stored_part: bool,
 ) -> Result<crate::review_record::RecordOutcome, wefton_feature_ports::CheckError> {
-    let owned = with_summary_findings(_request);
+    // Stored part findings are the signed evidence. Its bounded summary may
+    // end mid-row, so parsing it again would invent a different finding.
+    let owned = if stored_part {
+        _request.clone()
+    } else {
+        with_summary_findings(_request)
+    };
     if _recorder.delivery.is_some() {
         lifecycle::record_under_review_lock_counted(_recorder, &owned, counted_as_pass)
     } else {

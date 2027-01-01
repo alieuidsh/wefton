@@ -26,7 +26,10 @@ pub(super) fn notice_lang(env: &ChildEnvironment) -> NoticeLang {
             if trimmed.is_empty() {
                 continue;
             }
-            return if trimmed.len() >= 2 && trimmed[..2].eq_ignore_ascii_case("zh") {
+            return if trimmed
+                .get(..2)
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("zh"))
+            {
                 NoticeLang::ZhTw
             } else {
                 NoticeLang::En

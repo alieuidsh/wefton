@@ -31,6 +31,12 @@ const INSPECT_LIMIT_MAX: u32 = 100;
 
 type Fields = BTreeMap<String, JsonValue>;
 
+/// A leader seated without a runtime stays on the roster. Its placeholder
+/// names no vendor program to meter, monitor or advertise.
+pub fn has_seat_runtime(runtime: &str, is_leader: bool) -> bool {
+    !(is_leader && runtime == "none")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentStatus {
     Idle,
@@ -546,10 +552,7 @@ pub(crate) fn spawn_candidates(
     project_id: &str,
 ) -> Result<Vec<AgentRecord>, WeftonError> {
     require_project(registry, project_id)?;
-    let rows = registry._state.project_store(project_id)?.list(AGENTS_COLLECTION, &|row| {
-        matches!(row.fields.get("projectId"), Some(JsonValue::String(project)) if project == project_id)
-    })?;
-    let mut agents: Vec<_> = rows.iter().filter_map(decode_agent).collect();
+    let mut agents = project_agents(registry, project_id)?;
     agents.sort_by(|a, b| {
         a.created_at
             .cmp(&b.created_at)

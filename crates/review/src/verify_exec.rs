@@ -18,6 +18,8 @@ use wefton_execution_ports::process::ProcessSpawnRequest;
 use wefton_foundation::core_error::{ErrorCode, JsonNumber, JsonValue, WeftonError, wefton_error};
 use wefton_foundation::redact::{held_value_registry, scrub_secrets};
 
+use crate::verify_checks::CHECK_SYSTEM_TOOLS;
+
 const VERIFY_CLEANUP_GRACE_MS: u64 = 1000;
 const MAX_CHECKS: usize = 20;
 const MAX_ARGV: usize = 20;
@@ -111,12 +113,15 @@ pub struct RunChecksRequest {
     pub refs: Vec<String>,
     pub cancel_ref: Option<String>,
     pub cancel_phase: crate::verify_copy_holds::CheckTaskPhase,
+    /// Hidden files the copy withheld; every row made carries the same fact.
+    pub hidden: Option<wefton_contracts::review_wait::HiddenFact>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRunEvidence {
     pub name: String,
     pub argv: Vec<String>,
+    pub hidden: Option<wefton_contracts::review_wait::HiddenFact>,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub duration_ms: u64,
@@ -201,6 +206,43 @@ fn executable_basename(first: &str) -> String {
     stem.to_string()
 }
 
+/// A refusal that says what is missing and what helps: the executable, where
+/// the sandbox looked for it, and the one remedy. The image carries only the
+/// shell; any other tool must already stand where the sandbox binds it, and
+/// `cargo` needs the projected Rust toolchain instead.
+fn missing_executable(name: &str, executable: &str, allowed: &[String]) -> WeftonError {
+    let message = if executable == "cargo" {
+        "executable `cargo` is not provided by the installed check image (looked for the Rust toolchain in ~/.rustup/toolchains and /usr/bin); install it with `rustup toolchain install stable` and run this command again / 已安裝的檢查映像未提供執行檔 `cargo`（已在 ~/.rustup/toolchains 與 /usr/bin 搜尋 Rust 工具鏈）；請執行 `rustup toolchain install stable` 安裝後再重新執行此指令".to_string()
+    } else if executable != "sh" && !CHECK_SYSTEM_TOOLS.contains(&executable) {
+        let supported = format!("sh, cargo, {}", CHECK_SYSTEM_TOOLS.join(", "));
+        format!(
+            "executable `{executable}` is not supported by the check sandbox (supported: {supported}); use one of those as the check command instead / 檢查沙盒不支援執行檔 `{executable}`（支援：{supported}）；請改用其中之一作為檢查指令"
+        )
+    } else {
+        format!(
+            "executable `{executable}` is not provided by the installed check image (looked in /usr/bin and /bin); install it with the system package manager and run this command again / 已安裝的檢查映像未提供執行檔 `{executable}`（已搜尋 /usr/bin 與 /bin）；請以系統套件管理程式安裝後再重新執行此指令"
+        )
+    };
+    missing_component(name, executable, &message, allowed)
+}
+
+/// One refusal shape for a missing check binary.
+fn missing_component(name: &str, binary: &str, message: &str, allowed: &[String]) -> WeftonError {
+    let mut d = BTreeMap::new();
+    d.insert("name".into(), JsonValue::String(name.to_string()));
+    d.insert("executable".into(), JsonValue::String(binary.to_string()));
+    let code = if allowed.is_empty() {
+        ErrorCode::InvalidInput
+    } else {
+        ErrorCode::Forbidden
+    };
+    wefton_err(code, message, &d)
+}
+
+const NEXTEST_NEEDS_BINARY: &str = "cargo subcommand `nextest` needs executable `cargo-nextest`, which the check sandbox does not provide (looked in /usr/bin and /bin); use `cargo test` as the check instead / cargo 子命令 `nextest` 需要執行檔 `cargo-nextest`，但檢查沙盒未提供（已搜尋 /usr/bin 與 /bin）；請改用 `cargo test` 作為檢查";
+const CLIPPY_NEEDS_COMPONENT: &str = "cargo subcommand `clippy` needs executables `cargo-clippy` and `clippy-driver`, which the check sandbox does not provide (looked in the Rust toolchain's bin directory and /usr/bin); install them with `rustup component add clippy` and run this command again / cargo 子命令 `clippy` 需要執行檔 `cargo-clippy` 與 `clippy-driver`，但檢查沙盒未提供（已搜尋 Rust 工具鏈的 bin 目錄與 /usr/bin）；請執行 `rustup component add clippy` 安裝後再重新執行此指令";
+const FMT_NEEDS_COMPONENT: &str = "cargo subcommand `fmt` needs executables `cargo-fmt` and `rustfmt`, which the check sandbox does not provide (looked in the Rust toolchain's bin directory and /usr/bin); install them with `rustup component add rustfmt` and run this command again / cargo 子命令 `fmt` 需要執行檔 `cargo-fmt` 與 `rustfmt`，但檢查沙盒未提供（已搜尋 Rust 工具鏈的 bin 目錄與 /usr/bin）；請執行 `rustup component add rustfmt` 安裝後再重新執行此指令";
+
 fn check_argv(name: &str, argv: &[String], allowed: &[String]) -> Result<(), WeftonError> {
     if argv.is_empty() || argv.iter().any(|a| a.is_empty() || a.contains('\0')) {
         return Err(invalid("argv must be a non-empty array of strings"));
@@ -215,22 +257,16 @@ fn check_argv(name: &str, argv: &[String], allowed: &[String]) -> Result<(), Wef
         return Err(invalid("argv[0] must be a bare executable name"));
     }
     let executable = executable_basename(first);
+    // Component binaries are capabilities, never bare commands: direct use bypasses cargo's gates.
+    if ["cargo-nextest", "cargo-clippy", "cargo-fmt"].contains(&executable.as_str()) {
+        return Err(invalid(&format!(
+            "executable `{executable}` runs only through its `cargo` subcommand; use `cargo nextest`, `cargo clippy` or `cargo fmt` as the check instead / 執行檔 `{executable}` 只能經由其 `cargo` 子命令執行；請改用 `cargo nextest`、`cargo clippy` 或 `cargo fmt` 作為檢查"
+        )));
+    }
     let cargo_fmt = cfg!(all(target_os = "linux", target_arch = "x86_64"))
         && argv == ["cargo", "fmt", "--all", "--check"];
     if !cargo_fmt && !allowed.iter().any(|a| a == &executable) {
-        let mut d = BTreeMap::new();
-        d.insert("name".into(), JsonValue::String(name.to_string()));
-        d.insert("executable".into(), JsonValue::String(executable));
-        let code = if allowed.is_empty() {
-            ErrorCode::InvalidInput
-        } else {
-            ErrorCode::Forbidden
-        };
-        return Err(wefton_err(
-            code,
-            "executable is not provided by the installed check image / 已安裝的檢查映像未提供此執行檔",
-            &d,
-        ));
+        return Err(missing_executable(name, &executable, allowed));
     }
     let mut before_double_dash = true;
     for arg in argv.iter().skip(1) {
@@ -273,15 +309,30 @@ fn check_argv(name: &str, argv: &[String], allowed: &[String]) -> Result<(), Wef
             ));
         }
     }
+    // A check of the project runs the project's own code in any case (`sh` scripts, `make`, `npm`, and the tests and build scripts of `cargo test`
+    // may start whatever they like), so the boundary is the sandbox (folders, network, environment), which is the same for all of them and is not
+    // touched here; the look at cargo's arguments is there to catch mistakes, not attacks.
     if executable == "cargo" {
         let sub = argv
             .iter()
             .skip(1)
             .take_while(|a| a.as_str() != "--")
             .find(|a| !a.starts_with('-'));
+        // A cargo subcommand needing a second binary refuses by naming it; exact fmt is exempt.
+        let want = match sub.map(String::as_str) {
+            Some("nextest") => Some(("cargo-nextest", NEXTEST_NEEDS_BINARY)),
+            Some("clippy") => Some(("cargo-clippy", CLIPPY_NEEDS_COMPONENT)),
+            Some("fmt") if !cargo_fmt => Some(("cargo-fmt", FMT_NEEDS_COMPONENT)),
+            _ => None,
+        };
+        if let Some((binary, message)) = want
+            && !allowed.iter().any(|a| a == binary)
+        {
+            return Err(missing_component(name, binary, message, allowed));
+        }
         if !matches!(
             sub.map(String::as_str),
-            Some("test" | "clippy" | "fmt" | "check" | "xtask")
+            Some("test" | "clippy" | "fmt" | "check" | "xtask" | "nextest")
         ) {
             return Err(invalid(
                 "cargo subcommand is not allowed; use test, clippy, fmt, check or xtask",
@@ -667,6 +718,7 @@ pub fn run_checks(
         let mut row = CheckRunEvidence {
             name: command.name.clone(),
             argv: command.argv.clone(),
+            hidden: request.hidden.clone(),
             exit_code: None,
             timed_out: false,
             duration_ms: 0,

@@ -204,7 +204,8 @@ fn mapping_and_refund_through_graph() {
         },
     )
     .unwrap();
-    let admission = UsageTurnAdmission::new(Arc::new(handles), Arc::new(FixedClock));
+    let services = Arc::new(handles);
+    let admission = UsageTurnAdmission::new(services.clone(), Arc::new(FixedClock));
     let admitted = match admission
         .admit(&request(), &key(), &test_pool(), &admission_token::token("project", "actor"), &admission_token::lock("project"))
         .unwrap()
@@ -249,6 +250,27 @@ fn mapping_and_refund_through_graph() {
         admission.admit(&request(), &key(), &test_pool(), &admission_token::token("project", "actor"), &admission_token::lock("project")),
         Ok(TurnAdmissionOutcome::QuotaHeld(hold))
     );
+    let data = wefton_testkit::TempDir::new("wefton-outside-quota");
+    let gate = wefton_sessions::outside_turn::OutsideGate {
+        services,
+        state: Arc::new(wefton_testkit::state::FakeStatePorts::new()),
+        clock: Arc::new(FixedClock),
+        data_dir: data.to_path_buf(),
+        scope: pf::PlatformScope {
+            os: "linux".into(),
+            user_identity: "fixture".into(),
+            data_dir_identity: "fixture".into(),
+            project_id: Some("project".into()),
+        },
+        project: Some("project".into()),
+        actor: "human:test".into(),
+    };
+    let held = gate.admit("openai.codex").unwrap_err();
+    assert_eq!(held.details.get("quota_source"), Some(&JsonValue::String("refusal".into())));
+    assert_eq!(held.details.get("window"), Some(&JsonValue::String("window".into())));
+    assert_eq!(held.details.get("reset_at_ms"), Some(&JsonValue::Number(
+        wefton_foundation::core_error::JsonNumber::Unsigned(1_794_614_400_000)
+    )));
     for id in [None, Some("")] {
         *script.result.lock().unwrap() = Ok(us::PreTurnAdmission::Budget(reservation(true, id)));
         assert_eq!(

@@ -192,7 +192,18 @@ done
                 && !text.contains('{'),
             "{text}"
         );
-        next(&text)
+        let command = next(&text);
+        if command.starts_with("wefton setup fetch --runtime openai.codex ")
+            && (line.starts_with("wefton setup --data-dir") || line.starts_with("wefton status "))
+        {
+            let hint = if lang == "en" {
+                "To choose another tool"
+            } else {
+                "若要選用其他工具"
+            };
+            assert_eq!(text.matches(hint).count(), 1, "{text}");
+        }
+        command
     };
     let setup = screen(&format!("wefton status {flag}"), missing);
     assert_eq!(
@@ -755,19 +766,66 @@ fn replace_list(
     replacement
 }
 
+// One immutable download and empty Git history per vendor. Each walk has its own server,
+// hit counter, signed cache, home, repository and installed program.
+struct WalkFixture {
+    seed: wefton_testkit::ForceTempDir,
+    fixture: Fixture,
+    script: Vec<u8>,
+    body: Vec<u8>,
+    list: ListDocument,
+    envelope: Vec<u8>,
+}
+
+impl WalkFixture {
+    fn new(tool: &str) -> Self {
+        let seed = wefton_testkit::ForceTempDir::new().unwrap();
+        let mut init = wefton_testkit::command_from("/bin/sh");
+        init.env_clear()
+            .env("HOME", seed.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(seed.path())
+            .args(["-c", "git init --template= -q -b main && git -c user.name=test -c user.email=t@example.invalid commit --allow-empty -qm initial"]);
+        assert!(
+            crate::harness::ext::run_command_timeout(&mut init, Duration::from_secs(20))
+                .unwrap()
+                .status
+                .success()
+        );
+        let (fixture, script) = vendor_fixture(tool);
+        let body = fixture_tarball(&fixture, &script);
+        let list = vendor_list(&fixture, &script, &body);
+        let envelope = signed_envelope(&list);
+        Self {
+            seed,
+            fixture,
+            script,
+            body,
+            list,
+            envelope,
+        }
+    }
+}
+
 /// Only the first command is provided here. The terminal supplies every
 /// other line, including recovery. There is no agent or vendor account.
-fn vendor_walk(tool: &str, lang: &str, start: Start) {
+fn vendor_walk(tool: &str, package: &WalkFixture, lang: &str, start: Start) {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let (fixture, script) = vendor_fixture(tool);
-    let body = fixture_tarball(&fixture, &script);
+    let WalkFixture {
+        seed,
+        fixture,
+        script,
+        body,
+        list,
+        envelope,
+    } = package;
     let server = Router::start(HashMap::from([(
         "/package".into(),
         Route::Bytes(body.clone()),
     )]));
-    let table = table_for(&fixture, &format!("{}/package", server.url), &body);
-    let list = vendor_list(&fixture, &script, &body);
-    let mut run = Run::open(&fixture, &table, &signed_envelope(&list));
+    let table = table_for(fixture, &format!("{}/package", server.url), body);
+    let mut run = Run::open(fixture, &table, envelope);
     run.data = run.data.join("private data");
     let home = run.home.path().join("empty");
     let bin = run.home.path().join("bin");
@@ -780,7 +838,7 @@ fn vendor_walk(tool: &str, lang: &str, start: Start) {
         let root = run.home.path().join("elsewhere");
         let path = root.join(fixture.entry);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, &script).unwrap();
+        fs::write(&path, script).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         if tool == "codex" {
             for (file, bytes) in helper_files() {
@@ -791,11 +849,14 @@ fn vendor_walk(tool: &str, lang: &str, start: Start) {
         }
         symlink(&path, bin.join(path.file_name().unwrap())).unwrap();
     }
-    let mut seed = wefton_testkit::command_from("/bin/sh");
-    seed.env_clear().env("HOME",&home).env("PATH","/usr/bin:/bin").current_dir(&repo)
-        .args(["-c","git init -q -b main && git -c user.name=test -c user.email=t@example.invalid commit --allow-empty -qm initial"]);
+    // Copy the tiny seed without sharing writable files or adding a remote.
+    let mut copy = wefton_testkit::command_from("/bin/cp");
+    copy.env_clear()
+        .args(["-R", "--"])
+        .arg(seed.path().join(".git"))
+        .arg(repo.join(".git"));
     assert!(
-        crate::harness::ext::run_command_timeout(&mut seed, Duration::from_secs(20))
+        crate::harness::ext::run_command_timeout(&mut copy, Duration::from_secs(20))
             .unwrap()
             .status
             .success()
@@ -879,7 +940,7 @@ fn vendor_walk(tool: &str, lang: &str, start: Start) {
             && !injected
             && line.starts_with("wefton login ");
         if refusing {
-            replacement = replace_list(&run, &fixture, list.clone(), start);
+            replacement = replace_list(&run, fixture, list.clone(), start);
             injected = true;
         }
         let kill = start == Start::Killed;
@@ -949,6 +1010,7 @@ macro_rules! vendor_walks {
     ($name:ident,$tool:literal) => {
         #[test]
         fn $name() {
+            let package = WalkFixture::new($tool);
             for lang in ["en", "zh-TW"] {
                 for start in [
                     Start::Empty,
@@ -958,7 +1020,7 @@ macro_rules! vendor_walks {
                     Start::Denied,
                     Start::Killed,
                 ] {
-                    vendor_walk($tool, lang, start);
+                    vendor_walk($tool, &package, lang, start);
                 }
             }
         }

@@ -612,7 +612,11 @@ impl ScopedCurrentPolicy {
                     &launch.project_id,
                 );
                 let leaf = path.file_name().and_then(|name| name.to_str());
-                let allocated_leaf = matches!((leaf, string(agent, "name")), (Some(leaf), Some(name)) if leaf == name || leaf == format!("{name}-2"));
+                let allocated_leaf = leaf.is_some_and(|leaf| {
+                    wefton_foundation::core_path_key::fresh_worktree_for(leaf, &launch.agent_id)
+                        || string(agent, "name")
+                            .is_some_and(|name| leaf == name || leaf == format!("{name}-2"))
+                });
                 let allocated = (path.parent() == Some(new_parent.as_path())
                     || path.parent() == Some(legacy_parent.as_path()))
                     && allocated_leaf;
@@ -734,7 +738,17 @@ impl ScopedCurrentPolicy {
             &launch.project_id,
         )
         .join(format!("{name}-2"));
-        if root.canonical != expected
+        let fresh = (root.canonical.parent() == expected.parent()
+            || root.canonical.parent() == legacy.parent())
+            && root
+                .canonical
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|leaf| {
+                    wefton_foundation::core_path_key::fresh_worktree_for(leaf, &launch.agent_id)
+                });
+        if !fresh
+            && root.canonical != expected
             && root.canonical != expected_suffixed
             && root.canonical != legacy
             && root.canonical != legacy_suffixed

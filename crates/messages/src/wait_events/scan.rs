@@ -281,8 +281,12 @@ pub(crate) fn scan_messages(
     project_id: &str,
     actor_ref: &str,
     reader: &crate::reader::Reader<'_>,
-    unread_failures: bool,
+    since: Option<&str>,
 ) -> Result<Vec<crate::wait_events::WaitEvent>, WeftonError> {
+    let unread_failures = since.is_none();
+    // A bare sequence explicitly requests history (including the full
+    // text link printed for a shortened message). Only resume skips receipts.
+    let resume = since.is_some_and(|cursor| cursor.starts_with('m'));
     // The wait never wakes for the waiter's own sends: your own dispatches
     // are not news. A leader (or human operator) also skips the office's
     // sends; anyone else skips only their own.
@@ -311,8 +315,14 @@ pub(crate) fn scan_messages(
         if behind && !(unread_failures && is_unread_blocker(fields)) {
             continue;
         }
-        if text_of(fields.get("delivery_state").unwrap_or(&JsonValue::Null))
-            .is_some_and(|state| state == "Withdrawn" || state == "WITHDRAWN")
+        // The office may already have received this mail on a run-only
+        // or filtered wait whose message cursor did not advance.
+        let delivery = fields.get("delivery_state").and_then(text_of);
+        if matches!(delivery, Some("Withdrawn" | "WITHDRAWN"))
+            || (resume
+                && delivery == Some("ACKNOWLEDGED")
+                && reader.may_mark()
+                && reader.to_office(stored))
         {
             continue;
         }
@@ -321,7 +331,10 @@ pub(crate) fn scan_messages(
             continue;
         }
         let from = text_of(fields.get("from").unwrap_or(&JsonValue::Null)).unwrap_or_default();
-        if from == actor_ref || reader.own_send(from) {
+        if from == actor_ref
+            || reader.own_send(from)
+            || !wefton_feature_ports::task_wait::delivery_message(store, stored)?
+        {
             continue;
         }
         let kind_text = text_of(fields.get("type").unwrap_or(&JsonValue::Null)).unwrap_or("INFO");
@@ -654,6 +667,12 @@ fn classify_audit(
             return Ok(None);
         }
         let task = store.get("tasks", id)?;
+        if task
+            .as_ref()
+            .is_some_and(|t| !wefton_feature_ports::task_wait::delivery_task(t))
+        {
+            return Ok(None);
+        }
         if action == "task.review"
             && let Some(task) = task.as_ref()
             && let Some(pass) = wefton_feature_ports::review_freshness::selected_pass(&task.fields)
@@ -1239,12 +1258,20 @@ mod tests {
             ],
         };
         let fresh =
-            scan_messages(&store, None, 10, "p", "human:op", &person(&store), true).unwrap();
+            scan_messages(&store, None, 10, "p", "human:op", &person(&store), None).unwrap();
         assert_eq!(fresh.len(), 1, "only the unread BLOCKER: {fresh:?}");
         assert_eq!(fresh[0].seq, "m5");
         assert!(fresh[0].text.contains("BLOCKER"), "{}", fresh[0].text);
-        let cursor =
-            scan_messages(&store, None, 10, "p", "human:op", &person(&store), false).unwrap();
+        let cursor = scan_messages(
+            &store,
+            None,
+            10,
+            "p",
+            "human:op",
+            &person(&store),
+            Some("10"),
+        )
+        .unwrap();
         assert!(cursor.is_empty(), "a cursor wait stays quiet: {cursor:?}");
     }
 
@@ -1256,7 +1283,7 @@ mod tests {
                 .collect(),
         };
         let fresh =
-            scan_messages(&store, None, 100, "p", "human:op", &person(&store), true).unwrap();
+            scan_messages(&store, None, 100, "p", "human:op", &person(&store), None).unwrap();
         assert_eq!(fresh.len(), 20);
         assert_eq!(fresh[0].seq, "m6");
         assert_eq!(fresh[19].seq, "m25");
@@ -1273,14 +1300,22 @@ mod tests {
                 message_row(6, "INFO", "ROUTED"),
             ],
         };
-        let cursor =
-            scan_messages(&store, None, 10, "p", "human:op", &person(&store), false).unwrap();
+        let cursor = scan_messages(
+            &store,
+            None,
+            10,
+            "p",
+            "human:op",
+            &person(&store),
+            Some("10"),
+        )
+        .unwrap();
         assert!(
             cursor.is_empty(),
             "an explicit cursor never brings an earlier blocker back: {cursor:?}"
         );
         let fresh =
-            scan_messages(&store, None, 10, "p", "human:op", &person(&store), true).unwrap();
+            scan_messages(&store, None, 10, "p", "human:op", &person(&store), None).unwrap();
         assert_eq!(
             fresh.len(),
             1,

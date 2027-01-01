@@ -162,17 +162,18 @@ impl<'a> Advice<'a> {
         }
     }
 
-    pub(crate) fn guide_command(mut self) -> Option<String> {
+    /// Return the live command and whether it replaces the batch examples.
+    pub(crate) fn guide_command(mut self) -> Option<(String, bool)> {
         self.guide = Some(Default::default());
         let (_, steps) = self.read();
         if let Some(command) = self.guide.as_ref().and_then(|cell| cell.get()) {
-            return Some(command.clone());
+            return Some((command.clone(), true));
         }
         let task = steps
             .iter()
             .find(|(_, step)| matches!(step, ReviewStep::Open { .. }))
             .or_else(|| steps.first_key_value())?
             .0;
-        self.statement(task, None).1
+        self.statement(task, None).1.map(|command| (command, false))
     }
 }

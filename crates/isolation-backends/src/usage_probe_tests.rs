@@ -648,3 +648,48 @@ fn twomuse_probe_drop_waits_ten_seconds_and_keeps_uncollected_seat() {
     );
     let _ = next.collect();
 }
+
+/// A bad first look is judged only under the vendor
+/// lock, and the probe never waits. Wide rights with no renewal
+/// running are still refused as bad permissions; the same file
+/// beside a running renewal reports a running sign-in, never bad
+/// permissions; and a good first look goes on as before.
+#[test]
+fn probe_judges_bad_rights_only_under_the_vendor_lock() {
+    let data = crate::test_scratch::Scratch::new("probe-r5-rights").unwrap();
+    write_private(
+        &data.join("logins/openai.codex/auth.json"),
+        br#"{"tokens":{"refresh_token":"rt-1","access_token":"a-1"}}"#,
+    );
+    // Good at the first look: the probe goes on (young file, no vendor call).
+    super::prepare("openai.codex", &data).unwrap();
+    // Really wrong with no renewal running: still bad permissions.
+    std::fs::set_permissions(
+        data.join("logins/openai.codex/auth.json"),
+        std::fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+    let error = super::prepare("openai.codex", &data)
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(reason(error), crate::login_holder::BAD_RIGHTS);
+    // The same file beside a running renewal: running, not bad rights.
+    let renewal = crate::login_holder::lock_holder(
+        &data,
+        "openai.codex",
+        true,
+        std::time::Duration::from_secs(5),
+        crate::login_holder::LockCaller::Turn,
+    )
+    .unwrap();
+    let error = super::prepare("openai.codex", &data)
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(reason(error), "usage_probe_sign_in_running");
+    drop(renewal);
+    // The lock free again: bad permissions once more.
+    let error = super::prepare("openai.codex", &data)
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(reason(error), crate::login_holder::BAD_RIGHTS);
+}

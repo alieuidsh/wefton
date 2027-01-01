@@ -450,13 +450,15 @@ pub(crate) fn main() -> std::process::ExitCode {
         wefton_foundation::eprintln_clean!("error: {}", error.message);
         return std::process::ExitCode::FAILURE;
     }
-    if argv.first().is_some_and(|word| word == "help")
-        && argv.get(1).is_some_and(|word| word == "host-service")
+    if argv
+        .first()
+        .is_some_and(|word| matches!(word.as_str(), "help" | "--help" | "-h"))
     {
-        let mut host_argv = vec!["host-service".to_owned()];
-        host_argv.extend_from_slice(&argv[2..]);
-        host_argv.push("--help".to_owned());
-        return wefton::app_entry::host_service_cli::run(&host_argv, &mut stdout, &mut stderr);
+        let mut topic = wefton_cli::cli_help::help_topic(&argv);
+        if topic.first().is_some_and(|word| word == "host-service") {
+            topic.push("--help".to_owned());
+            return wefton::app_entry::host_service_cli::run(&topic, &mut stdout, &mut stderr);
+        }
     }
     if argv.first().is_some_and(|word| word == "host-service") {
         return wefton::app_entry::host_service_cli::run(&argv, &mut stdout, &mut stderr);
@@ -470,20 +472,11 @@ pub(crate) fn main() -> std::process::ExitCode {
             "note: {folder} was not used; to use it on purpose: --data-dir {folder} / 未使用 {folder}；確定要用請加 --data-dir {folder}"
         );
     }
-    let recovery = matches!(
-        argv.first().map(String::as_str),
-        Some("status" | "inbox" | "maintenance")
-    ) || matches!(
-        (
-            argv.first().map(String::as_str),
-            argv.get(1).map(String::as_str)
-        ),
-        (Some("task"), Some("close")) | (Some("runner"), Some("stop"))
-    );
-    wefton_storage::st_store::prepare_disk_space(&context.data_dir, recovery);
-    let install_only = argv
-        .first()
-        .is_some_and(|word| matches!(word.as_str(), "update" | "uninstall"));
+    let recovery = store_recovery(route);
+    let install_only = recovery.is_none();
+    if let Some(recovery) = recovery {
+        wefton_storage::st_store::prepare_disk_space(&context.data_dir, recovery);
+    }
     // No eager look note at program start: commands that consult the list
     // note their own event, and read-only commands (`status`, `setup fetch
     // --check`, dry runs) must not write. A lost event only delays one
@@ -533,15 +526,7 @@ pub(crate) fn main() -> std::process::ExitCode {
     let exit = match result {
         Ok(outcome) => match exit_code(outcome) as u8 {
             0 => {
-                // A refused command must not renew a lease or write an
-                // audit entry. Mail waits manage their own renewal.
-                if !install_only
-                    && !mail_reader
-                    && !leader_status(&argv)
-                    && !argv.first().is_some_and(|word| word == "setup")
-                {
-                    wefton::app_entry::keep_acting_leader(&argv, &context);
-                }
+                renew_after_success(&argv, &context);
                 0
             }
             code => failed_exit(&argv, code, false),
@@ -647,7 +632,7 @@ pub(crate) fn main() -> std::process::ExitCode {
     let _ = stdout.flush();
     // Keep the one-shot guide suggestion and the batch example.
     if let Some(call) = guidance {
-        call.finish(exit == 0);
+        call.finish(exit == 0, &data_source);
     }
     next_step::hint(&argv, exit == 0);
     // The installed PTY test stops its own foreground command after
@@ -667,19 +652,43 @@ pub(crate) fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(exit)
 }
 
-// Status renews after parsing and before it reports the remaining time.
-fn leader_status(argv: &[String]) -> bool {
-    matches!(argv, [group, action, ..] if group == "leader" && action == "status")
+/// Install-only commands leave the data folder alone even on a full disk.
+/// Other commands may spend the ordinary reserve, and recovery commands
+/// may also spend the emergency reserve.
+fn store_recovery(route: (Option<&str>, Option<&str>)) -> Option<bool> {
+    match route {
+        (Some("update" | "uninstall"), _) => None,
+        (Some("status" | "inbox" | "maintenance"), _)
+        | (Some("task"), Some("close"))
+        | (Some("runner"), Some("stop")) => Some(true),
+        _ => Some(false),
+    }
 }
 
-fn resolve_acting(
-    argv: &[String],
-) -> Result<GlobalContext, wefton_foundation::core_error::WeftonError> {
-    let context = wefton::context_command::resolve_installed_context(argv)?;
-    if !leader_status(argv) && !argv.first().is_some_and(|word| word == "uninstall") {
-        wefton::app_entry::keep_acting_leader(argv, &context);
+#[test]
+fn install_commands_leave_both_disk_reserves_alone() {
+    for command in ["uninstall", "update"] {
+        assert_eq!(store_recovery((Some(command), None)), None);
+        assert_eq!(store_recovery((Some(command), Some("--json"))), None);
     }
-    Ok(context)
+    assert_eq!(store_recovery((Some("task"), Some("create"))), Some(false));
+    assert_eq!(store_recovery((Some("task"), Some("close"))), Some(true));
+    assert_eq!(store_recovery((Some("runner"), Some("stop"))), Some(true));
+    assert_eq!(store_recovery((Some("status"), None)), Some(true));
+}
+
+// Wait refreshes while polling and leader commands manage their own lease.
+// Refresh other project commands only after success, including mail reads.
+fn renew_after_success(argv: &[String], context: &GlobalContext) {
+    // Help returns before dispatch and can name an arbitrary project.
+    if matches!(
+        argv.first().map(String::as_str),
+        Some("help" | "update" | "uninstall" | "setup" | "status" | "wait" | "leader")
+    ) || argv.iter().any(|arg| arg == "--help" || arg == "-h")
+    {
+        return;
+    }
+    wefton::app_entry::keep_acting_leader(argv, context);
 }
 
 /// The protocol's own input and output for `wefton mcp`. Commands the server
@@ -974,9 +983,9 @@ fn run_mcp(
         {
             let mut args = argv.to_vec();
             args.extend(["--data-dir".into(), root.to_string_lossy().into_owned()]);
-            resolve_acting(&args)
+            wefton::context_command::resolve_installed_context(&args)
         } else {
-            resolve_acting(argv)
+            wefton::context_command::resolve_installed_context(argv)
         }
     };
     let max_tool_calls = match std::env::var("WEFTON_MCP_MAX_CALLS") {
@@ -1044,6 +1053,7 @@ fn run_mcp(
         }
     }
     let config = wefton_cli::mcp_stdio::McpSessionConfig {
+        after_success: renew_after_success,
         max_tool_calls,
         audit_path,
         audit_caller: wefton::context_command::mcp_audit_caller(),

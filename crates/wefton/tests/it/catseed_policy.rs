@@ -30,7 +30,10 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap())
+    }
+
+    fn in_dir(temp: tempfile::TempDir) -> Self {
         let root = temp.path().canonicalize().unwrap();
         std::fs::create_dir(root.join("runtimes")).unwrap();
         let state: Arc<dyn StatePorts> = Arc::new(storage_state_ports(
@@ -1135,6 +1138,18 @@ const EFFORTS: [&str; 7] = [
 ];
 
 impl Harness {
+    // Keep the installed program's database and audit files off the disk
+    // queue. Only the model discovery scripts need an executable volume.
+    fn installed_fixture(bin: &Path) -> Self {
+        let mut h = Self::in_dir(crate::disk_scratch::data_dir());
+        h.script = bin.join("discover");
+        h
+    }
+
+    fn codex_path(&self, version: &str) -> PathBuf {
+        self.script.with_file_name(format!("codex-{version}"))
+    }
+
     fn installed(&self, args: &[&str]) -> std::process::Output {
         let home = tempfile::tempdir().unwrap();
         crate::harness::ext::wefton_command()
@@ -1186,7 +1201,7 @@ impl Harness {
                 "supported_reasoning_levels": efforts.iter().map(|e| json!({"effort":e})).collect::<Vec<_>>()})
         }).collect();
         models.push(json!({"slug":"fixture-hidden","visibility":"hide"}));
-        let path = self.root.join(format!("codex-{version}"));
+        let path = self.codex_path(version);
         let script = format!(
             r#"#!/bin/sh
 if [ "$*" != "debug models" ]; then
@@ -1213,7 +1228,7 @@ printf '%s' '{}'
             .find(|r| r["metadata"]["id"] == "openai.codex")
             .unwrap();
         let manifest = parse_manifest_text(&entry.to_string(), ManifestFormat::Json).unwrap();
-        let path = self.root.join(format!("codex-{version}"));
+        let path = self.codex_path(version);
         let digest = wefton_foundation::sha256_hex::sha256_hex(&std::fs::read(&path).unwrap());
         mark_ready(
             self.state.filesystem(),
@@ -1335,7 +1350,8 @@ printf '%s' '{}'
 
 #[test]
 fn installed_codex_catalog_follows_ready_entry() {
-    let h = Harness::new();
+    let bin = tempfile::tempdir().unwrap();
+    let h = Harness::installed_fixture(bin.path());
     let mut slugs = vec![
         "gpt-6-astra",
         "gpt-6.1-sol",
@@ -1353,6 +1369,7 @@ fn installed_codex_catalog_follows_ready_entry() {
     let first = h.models_part(&["--apply-models"], true);
     assert_eq!(first["added"], 8);
     assert!(!first.to_string().contains(ASTRA));
+    // The isolated Git copy needs a source outside the private /dev mount.
     let repo = tempfile::tempdir().unwrap();
     let project = h.open_scratch(repo.path());
     // Byte-exact audit assertions need a quiet runner: opt out of auto-start.
@@ -1460,13 +1477,18 @@ fn installed_codex_catalog_follows_ready_entry() {
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("model_not_in_catalog"));
     for version in ["0.163.0", "0.178.0"] {
-        assert!(!h.root.join(format!("codex-{version}.unexpected")).exists());
+        assert!(
+            !bin.path()
+                .join(format!("codex-{version}.unexpected"))
+                .exists()
+        );
     }
 }
 
 #[test]
 fn installed_codex_failures_keep_last_good_policy() {
-    let h = Harness::new();
+    let bin = tempfile::tempdir().unwrap();
+    let h = Harness::installed_fixture(bin.path());
     let registry = h.root.join("runtimes/registry.json");
     h.write_codex_bundle("0.163.0", &["fixture-keep"]);
     h.ready_codex("0.163.0");
@@ -1504,10 +1526,11 @@ fn installed_codex_failures_keep_last_good_policy() {
     }
     // Replace the inventory during capture. The obsolete result must not commit.
     std::fs::write(h.root.join("replacement"), good.to_string()).unwrap();
-    h.write_script(
-        r#"mv "$(dirname "$0")/replacement" "$(dirname "$0")/runtimes/registry.json"
-echo '{"models":[{"slug":"stale-model"}]}'"#,
-    );
+    let root = h.root.to_str().unwrap().replace('\'', "'\\''");
+    h.write_script(&format!(
+        r#"mv '{root}/replacement' '{root}/runtimes/registry.json'
+echo '{{"models":[{{"slug":"stale-model"}}]}}'"#
+    ));
     let part = h.models_part(&["--apply-models"], false);
     assert_eq!(part["reason"], "runtime_inventory_changed");
     assert_eq!(h.policy_row().unwrap(), before);

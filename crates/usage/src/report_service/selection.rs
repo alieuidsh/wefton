@@ -23,6 +23,7 @@ pub(super) struct Usage {
     pub rows: Vec<Entry>,
     pub diagnostics: Vec<String>,
     pub cutoff: Option<SystemTime>,
+    unmatched_reservations: bool,
 }
 
 pub(super) fn observed(receipt: &AccountingReceipt) -> bool {
@@ -141,9 +142,9 @@ pub(super) fn recorded(
             requests.insert(identity(r, message), i);
         }
     }
-    let mut saved_rows = history.rows;
-    saved_rows.sort_by_key(|saved| std::cmp::Reverse(saved.receipt.revision));
-    for saved in saved_rows {
+    // History already chose the latest revision per attempt in attempt-id
+    // order. A revision cannot rank two different attempts for one turn.
+    for saved in history.rows {
         let mut r = saved.receipt;
         let compaction = saved.purpose == "compaction";
         if !compaction && saved.purpose != "task" {
@@ -214,15 +215,11 @@ pub(super) fn recorded(
         rows,
         diagnostics,
         cutoff: history.cutoff,
+        unmatched_reservations: false,
     };
-    // Reports also need reservations without an end. A task read can skip
-    // the ledger entirely if nothing in this project names a request.
-    if report.is_some()
-        || usage
-            .rows
-            .iter()
-            .any(|e| e.source != Source::Compaction && !e.messages.is_empty())
-    {
+    // Even standalone receipts cannot establish complete coverage when
+    // another reservation has no end. Empty snapshots are unavailable.
+    if report.is_some() || !usage.rows.is_empty() {
         usage.join(state, scoped, project, report);
     }
     Ok(usage)
@@ -286,6 +283,12 @@ impl Usage {
                 Ok(pending) => self
                     .rows
                     .extend(pending.into_iter().map(|run| from_run(project, run))),
+                Err(error)
+                    if error.code == wefton_foundation::core_error::ErrorCode::LimitExceeded =>
+                {
+                    self.diagnostics
+                        .push(crate::scorecard::REASON_TOO_MANY_TURNS.into());
+                }
                 Err(_) => self.diagnostics.push("usage_route_turns_unreadable".into()),
             }
         }
@@ -314,7 +317,7 @@ impl Usage {
                 claims
                     .entry(*id)
                     .and_modify(|owner: &mut Option<usize>| {
-                        if index < recorded {
+                        if index < recorded || owner.is_some_and(|first| first >= recorded) {
                             *owner = None;
                         }
                     })
@@ -325,6 +328,7 @@ impl Usage {
             .iter()
             .filter_map(|(id, owner)| owner.map(|i| (i, *id)))
             .collect();
+        self.unmatched_reservations = owners.len() != turns.len();
         let mut joined = Vec::new();
         for (index, mut row) in self.rows.drain(..).enumerate() {
             if let Some(id) = owners.get(&index) {
@@ -391,6 +395,9 @@ pub(crate) fn token_snapshot(
         }
         Ok(usage) => {
             reasons.extend(usage.diagnostics);
+            if usage.unmatched_reservations {
+                reasons.insert("usage_partial".into());
+            }
             for entry in usage.rows {
                 let r = entry.receipt;
                 let task_id = match task_allocation(r.task_id.as_deref(), &r.contributors) {
@@ -476,4 +483,175 @@ pub(crate) fn token_snapshot(
         current_cursor: None,
         observed_at_utc,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quota_summary_saved_tests::fakes;
+    use wefton_foundation::core_error::{JsonNumber, JsonValue};
+    use wefton_state_ports::store::InsertRecord;
+
+    fn text(value: &str) -> JsonValue {
+        JsonValue::String(value.into())
+    }
+
+    fn number(value: u64) -> JsonValue {
+        JsonValue::Number(JsonNumber::Unsigned(value))
+    }
+
+    fn query() -> ReportQuery {
+        ReportQuery {
+            project_id: "project".into(),
+            group_by: wefton_usage_rules::report::GroupBy::Task,
+            from: None,
+            to: None,
+            runtime: None,
+            agent_id: None,
+            task_id: None,
+            model: None,
+            run_id: None,
+            cost_basis: None,
+            offset: 0,
+            limit: 10,
+        }
+    }
+
+    fn reserve(state: &fakes::FakePorts, id: &str) {
+        state
+            .store()
+            .insert(
+                "budget_reservations",
+                &InsertRecord {
+                    id: id.into(),
+                    fields: [
+                        ("kind".into(), text("reservation")),
+                        ("projectId".into(), text("project")),
+                        ("runtimePluginId".into(), text(crate::api_route::RUNTIME)),
+                        ("agentId".into(), text("agent")),
+                        ("messageId".into(), text(id)),
+                        ("attempt".into(), number(1)),
+                        ("epoch".into(), number(1)),
+                        ("ts".into(), text("2026-01-01T00:00:00.000Z")),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn task_coverage_counts_reservations_without_an_end_as_gaps() {
+        use wefton_contracts::usage_records::TokenIntervalCoverage;
+        let state = fakes::FakePorts::working();
+        reserve(&state, "first");
+        state
+            .store()
+            .insert(
+                crate::scorecard::TURN_COLLECTION,
+                &InsertRecord {
+                    id: "row".into(),
+                    fields: [
+                        ("projectId".into(), text("project")),
+                        ("kind".into(), text("native-rpc")),
+                        ("action".into(), text("send_turn")),
+                        ("runtimeId".into(), text(crate::api_route::RUNTIME)),
+                        ("agentId".into(), text("agent")),
+                        ("turnId".into(), text("turn")),
+                        (
+                            "requestMessageIds".into(),
+                            JsonValue::Array(vec![text("first")]),
+                        ),
+                        ("tokensIn".into(), number(3)),
+                        ("tokensOut".into(), number(1)),
+                        ("tokensTotal".into(), number(4)),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        let snapshot = || token_snapshot(state.as_ref(), "project").unwrap();
+        assert_eq!(snapshot().coverage, TokenIntervalCoverage::Complete);
+        reserve(&state, "second");
+        let after = snapshot();
+        assert_eq!(after.coverage, TokenIntervalCoverage::Partial);
+        assert_eq!(after.contributions.len(), 1);
+        assert_eq!(after.contributions[0].reported_total, Some(4));
+    }
+
+    #[test]
+    fn two_pending_claims_leave_one_unknown_reservation() {
+        let state = fakes::FakePorts::working();
+        reserve(&state, "message");
+        for turn in ["one", "two"] {
+            let line = JsonValue::Object(
+                [
+                    ("provider".into(), text("provider")),
+                    ("requests".into(), number(1)),
+                    ("tokensIn".into(), number(5)),
+                ]
+                .into(),
+            );
+            state
+                .store()
+                .insert(
+                    crate::api_route::TURNS,
+                    &InsertRecord {
+                        id: turn.into(),
+                        fields: [
+                            ("project".into(), text("project")),
+                            ("agent".into(), text("agent")),
+                            ("turnId".into(), text(turn)),
+                            ("messages".into(), JsonValue::Array(vec![text("message")])),
+                            ("used".into(), JsonValue::Array(vec![line])),
+                        ]
+                        .into(),
+                    },
+                )
+                .unwrap();
+            let usage = recorded(
+                state.as_ref(),
+                "project",
+                None,
+                Some((&query(), &BTreeMap::new())),
+            )
+            .unwrap();
+            assert_eq!(usage.rows.len(), 1);
+            assert_eq!(observed(&usage.rows[0].receipt), turn == "one");
+        }
+    }
+
+    #[test]
+    fn report_names_the_pending_turn_scan_limit() {
+        let state = fakes::FakePorts::working();
+        for i in 0..=crate::scorecard::MAX_TURN_ROWS {
+            state
+                .store()
+                .insert(
+                    crate::api_route::TURNS,
+                    &InsertRecord {
+                        id: i.to_string(),
+                        fields: [("project".into(), text("project"))].into(),
+                    },
+                )
+                .unwrap();
+        }
+        let usage = recorded(
+            state.as_ref(),
+            "project",
+            None,
+            Some((&query(), &BTreeMap::new())),
+        )
+        .unwrap();
+        assert_eq!(usage.diagnostics, [crate::scorecard::REASON_TOO_MANY_TURNS]);
+    }
+
+    #[test]
+    fn task_costs_refuse_an_unsupported_basis() {
+        let state = fakes::FakePorts::working();
+        let mut query = query();
+        query.cost_basis = Some("list_price".into());
+        let error = task_result_costs(state.as_ref(), &query).err().unwrap();
+        assert_eq!(error.message, "accounting_cost_basis_unavailable");
+    }
 }

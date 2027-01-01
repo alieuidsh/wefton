@@ -246,6 +246,7 @@ pub(crate) fn extract_xlsx(
         let mut in_value = 0usize;
         let mut in_is_t = 0usize;
         let mut in_is = 0usize;
+        let mut in_rph = 0usize;
         let mut cell_ref_ok = true;
         scan_xml(xml, deadline, &mut |event| {
             match event {
@@ -278,12 +279,14 @@ pub(crate) fn extract_xlsx(
                     }
                     "v" => in_value += 1,
                     "is" => in_is += 1,
+                    "rPh" => in_rph += 1,
                     "t" if in_is > 0 => in_is_t += 1,
                     _ => {}
                 },
                 XmlEvent::End { name } => match local_name(name) {
                     "v" => in_value = in_value.saturating_sub(1),
                     "is" => in_is = in_is.saturating_sub(1),
+                    "rPh" => in_rph = in_rph.saturating_sub(1),
                     "t" => in_is_t = in_is_t.saturating_sub(1),
                     "c" => {
                         sheet_cells = sheet_cells.saturating_add(1);
@@ -355,7 +358,7 @@ pub(crate) fn extract_xlsx(
                     _ => {}
                 },
                 XmlEvent::Text(t) => {
-                    if in_is_t > 0 {
+                    if in_is_t > 0 && in_rph == 0 {
                         cell_text.push_str(&t);
                     } else if in_value > 0 {
                         value_text.push_str(&t);

@@ -247,7 +247,9 @@ pub(crate) fn effect_operation(
     flags.refuse_unlisted(&allowed)?;
     if !flags.words.is_empty() || flags.all("operation").len() != 1 || flags.all("actor").len() > 1
     {
-        return Err(usage("unexpected setup operation argument"));
+        return Err(usage(
+            "unexpected setup operation argument / 設定作業含有多餘的引數",
+        ));
     }
     if !context.data_dir.is_dir() {
         return Ok(ExitCode::Success);
@@ -421,6 +423,7 @@ fn open_service(
     )
 }
 
+// gitrepo-reviewed: write_evidence
 fn write_evidence(context: &GlobalContext) -> Result<(), WeftonError> {
     use std::process::Command;
     let err = |e: String| WeftonError {

@@ -171,7 +171,7 @@ impl Entry {
 #[derive(Default)]
 struct Plan {
     remove: Vec<(&'static str, Entry)>,
-    left: Vec<(PathBuf, &'static str)>,
+    left: Vec<(PathBuf, &'static str, &'static str)>,
     record: Option<Entry>,
 }
 
@@ -194,10 +194,9 @@ impl Plan {
     }
 
     fn resume(&mut self, exe: &Path, data: &Path) -> io::Result<()> {
-        let (Some(unit), Some(link)) = (
-            runner_unit::resume_unit_path(data),
-            runner_unit::resume_wants_link_path(data),
-        ) else {
+        let Some((unit, link)) = runner_unit::resume_paths_for_uninstall(data)
+            .map_err(|error| io::Error::other(error.message))?
+        else {
             return Ok(());
         };
         let service = Entry::open(&unit, false);
@@ -247,8 +246,11 @@ impl Plan {
         } else {
             for (path, entry) in [(unit, service), (link, wants)] {
                 if !absent(&entry) {
-                    self.left
-                        .push((path, "autostart does not match this installation"));
+                    self.left.push((
+                        path,
+                        "autostart does not match this installation",
+                        "自動啟動設定與此安裝不符",
+                    ));
                 }
             }
         }
@@ -283,6 +285,7 @@ impl Plan {
         self.left.push((
             exe.to_owned(),
             "not recorded by install.sh, or changed since",
+            "install.sh 未記錄此程式，或程式在安裝後已變更",
         ));
         Ok(())
     }
@@ -697,7 +700,11 @@ pub(crate) fn run(
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).take(256) {
         let other = dir.join("wefton");
         if other.is_file() && other.canonicalize().is_ok_and(|real| real != exe) {
-            plan.left.push((other, "another installation on PATH"));
+            plan.left.push((
+                other,
+                "another installation on PATH",
+                "PATH 中的另一個安裝版本",
+            ));
         }
     }
     // A second installation may be first on PATH. Name this one explicitly.
@@ -716,7 +723,7 @@ pub(crate) fn run(
     let left: Vec<_> = plan
         .left
         .iter()
-        .map(|(path, why)| serde_json::json!({"path": path, "why": why}))
+        .map(|(path, why, _)| serde_json::json!({"path": path, "why": why}))
         .collect();
     if !yes {
         let sizes = data_sizes(&data);
@@ -737,7 +744,7 @@ pub(crate) fn run(
             for (_, item) in &plan.remove {
                 writeln!(out, "  {}", item.path.display()).map_err(io_failure)?;
             }
-            show_left(&plan, out)?;
+            show_left(&plan, wefton_cli::ui_text::lang(), out)?;
             writeln!(out, "{}", staying_warning()).map_err(io_failure)?;
             for line in data_lines(&data, &sizes) {
                 writeln!(out, "{line}").map_err(io_failure)?;
@@ -806,7 +813,7 @@ pub(crate) fn run(
         });
         writeln!(out, "{result}").map_err(io_failure)?;
     } else {
-        show_left(&plan, out)?;
+        show_left(&plan, wefton_cli::ui_text::lang(), out)?;
         if removed.is_empty() {
             writeln!(
                 out,
@@ -843,15 +850,16 @@ fn data_sizes_json(sizes: &DataSizes) -> serde_json::Value {
     })
 }
 
-fn show_left(plan: &Plan, out: &mut dyn Write) -> Result<(), WeftonError> {
-    for (path, why) in &plan.left {
-        writeln!(
-            out,
-            "{} {} ({why})",
-            pick("Left alone:", "保留不動："),
-            path.display()
-        )
-        .map_err(io_failure)?;
+fn show_left(
+    plan: &Plan,
+    lang: wefton_cli::cli_output::Language,
+    out: &mut dyn Write,
+) -> Result<(), WeftonError> {
+    use wefton_cli::ui_text::pick_lang;
+    let label = pick_lang(lang.clone(), "Left alone:", "保留不動：");
+    for (path, en, zh) in &plan.left {
+        let why = pick_lang(lang.clone(), en, zh);
+        writeln!(out, "{label} {} ({why})", path.display()).map_err(io_failure)?;
     }
     Ok(())
 }

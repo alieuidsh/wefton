@@ -159,7 +159,8 @@ macro_rules! groups {
             $(pub use super::$group::*;)*
         }
 
-        pub const GROUPS: &[&GroupSpec] = &[$(&$group::GROUP),*];
+        // Share the routes and flags across crates that enumerate this table.
+        pub static GROUPS: &[&GroupSpec] = &[$(&$group::GROUP),*];
     };
 }
 

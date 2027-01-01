@@ -118,6 +118,8 @@ impl Bulk {
                         .collect(),
                         actions: if action { vec!["click".into()] } else { vec![] },
                         showing: states.contains(State::Showing),
+                        enabled: states.contains(State::Enabled),
+                        sensitive: states.contains(State::Sensitive),
                         ..Node::default()
                     })
                 }

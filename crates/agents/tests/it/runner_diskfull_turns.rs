@@ -393,6 +393,82 @@ impl Rig {
 }
 
 #[test]
+fn disk_recovery_rearms_cleaning_and_notice_in_the_same_runner() {
+    let mut rig = Rig::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    rig.service = rig.service.with_maintenance(Arc::new(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    let store = &rig.state.inner.store;
+    // Keep the periodic pass out of the count.
+    seed(
+        store,
+        "runner-maintenance",
+        "p",
+        vec![("last_ok", JsonValue::Number(JsonNumber::Unsigned(200_000)))],
+    );
+    for episode in 1..=2 {
+        rig.full.store(true, Ordering::SeqCst);
+        rig.request.paused = false;
+        rig.round();
+        rig.round();
+        assert_eq!(calls.load(Ordering::SeqCst), episode);
+        assert_eq!(
+            store
+                .coll("runner-audit")
+                .values()
+                .filter(|row| row.fields.get("action") == Some(&text("runner.disk_short")))
+                .count(),
+            episode
+        );
+        rig.request.paused = true;
+        rig.full.store(false, Ordering::SeqCst);
+        rig.round();
+        assert!(
+            store
+                .get_rec("runner-escalation", "p:disk-short:p")
+                .is_none()
+        );
+    }
+    assert_eq!(rig.spawns.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn unreadable_disk_policy_keeps_work_queued_until_the_next_round() {
+    let rig = Rig::new();
+    let store = &rig.state.inner.store;
+    seed(
+        store,
+        "projects",
+        "p",
+        vec![(
+            "policy",
+            JsonValue::Object(BTreeMap::from([("limits".into(), text("unreadable"))])),
+        )],
+    );
+    rig.round();
+    assert_eq!(rig.spawns.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        field(store, "messages", MESSAGE, "delivery_state"),
+        Some(text("QUEUED"))
+    );
+    assert!(
+        matches!(field(store, "runner-waiting", "p:agent_a", "error"),
+        Some(JsonValue::String(reason)) if reason.contains("disk limits") && reason.contains("磁碟限制"))
+    );
+    seed(
+        store,
+        "projects",
+        "p",
+        vec![("policy", JsonValue::Object(BTreeMap::new()))],
+    );
+    rig.round();
+    assert_eq!(rig.spawns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn mid_turn_full_disk_pauses_then_resumes() {
     let rig = Rig::new();
     let store = &rig.state.inner.store;
@@ -551,6 +627,46 @@ fn mid_turn_full_disk_releases_running_request_without_spending_a_try() {
             rig.spawns.load(Ordering::SeqCst),
             2,
             "case {exit_code}: resumed turn must spawn once disk has room"
+        );
+    }
+}
+
+#[test]
+fn disk_cleanup_rearms_after_recovery_in_the_same_runner() {
+    let mut rig = Rig::new();
+    let store = &rig.state.inner.store;
+    // Keep scheduled maintenance out of this fixed-clock test.
+    seed(
+        store,
+        "runner-maintenance",
+        "p",
+        vec![("last_ok", JsonValue::Number(JsonNumber::Unsigned(200_000)))],
+    );
+    let passes = Arc::new(AtomicUsize::new(0));
+    let count = passes.clone();
+    rig.service = rig.service.with_maintenance(Arc::new(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    for episode in 1..=2 {
+        rig.full.store(true, Ordering::SeqCst);
+        set_state(store, "QUEUED");
+        rig.round();
+        rig.round();
+        assert!(
+            store
+                .get_rec("runner-escalation", "p:disk-short:p")
+                .is_some()
+        );
+        assert_eq!(passes.load(Ordering::SeqCst), episode);
+        assert_eq!(rig.spawns.load(Ordering::SeqCst), 0);
+        set_state(store, "WITHDRAWN");
+        rig.full.store(false, Ordering::SeqCst);
+        rig.round();
+        assert!(
+            store
+                .get_rec("runner-escalation", "p:disk-short:p")
+                .is_none()
         );
     }
 }

@@ -72,6 +72,7 @@ fn rig(label: &str) -> Rig {
 fn child_runner() {
     let scenario = std::env::var("WIRE_SETUP_SKILLS_CHILD").unwrap_or_default();
     if scenario.is_empty() {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     }
     let data = PathBuf::from(std::env::var("WIRE_DATA_DIR").unwrap());

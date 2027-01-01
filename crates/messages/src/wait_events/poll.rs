@@ -50,6 +50,12 @@ pub fn wait_for_events(
     let mut warnings = Vec::new();
     let mut warned_gap = false;
     loop {
+        // Share connections, never a snapshot. Release both before writing
+        // notices or sleeping so an idle waiter cannot keep the WAL open.
+        let mut reads = Some((
+            state.store().hold_read_connection(),
+            project_store.hold_read_connection(),
+        ));
         let now_ms = scan::system_ms(waiter._clock.now());
         let reader =
             crate::reader::Reader::load(project_store, &request.project_id, &principal, || {
@@ -78,6 +84,7 @@ pub fn wait_for_events(
                 );
                 live_decision = warnings.len() > previous;
                 if live_decision {
+                    drop(reads.take());
                     crate::task_lifecycle::queue_dependency_choices(
                         state.as_ref(),
                         &request.project_id,
@@ -88,13 +95,22 @@ pub fn wait_for_events(
             // A poll may wake for a notice, but only the writer knows
             // which occurrences made it through the final flush.
             let notices: Vec<_> = if reader.may_read(None) {
-                wefton_state_ports::leader_inbox::peek_result(project_store, &request.project_id)
-                    .map_err(|e| crate::reader::read_error("leader-inbox", e))?
-                    .0
-                    .into_iter()
-                    .filter(|n| request.agent.as_ref().is_none_or(|want| n.agent == *want))
-                    .take(20)
-                    .collect()
+                wefton_state_ports::leader_inbox::peek_matching(
+                    project_store,
+                    &request.project_id,
+                    |n| {
+                        request.agent.as_deref().is_none_or(|want| {
+                            n.agent == want
+                                && (!reader.may_mark()
+                                    || request.actor_ref.strip_prefix("agent:") == Some(want))
+                        })
+                    },
+                )
+                .map_err(|e| crate::reader::read_error("leader-inbox", e))?
+                .0
+                .into_iter()
+                .take(20)
+                .collect()
             } else {
                 Vec::new()
             };
@@ -113,7 +129,7 @@ pub fn wait_for_events(
                 &reader,
                 // A fresh wait names no cursor: unread BLOCKERs come
                 // along at once, never "no events" while one lies unread.
-                request.since.is_none(),
+                request.since.as_deref(),
             )?);
         }
         let mut gap = None;
@@ -185,6 +201,7 @@ pub fn wait_for_events(
                 warnings,
             });
         }
+        drop(reads);
         let spent_ms = tick().saturating_sub(start).as_millis();
         if spent_ms >= budget_ms {
             return Ok(crate::wait_events::WaitResult {

@@ -4037,6 +4037,41 @@ int main(int argc, char **argv) {
     }
 
     #[test]
+    fn cpu_read_drops_a_member_replaced_since_the_scan() {
+        // Use our own stable stat row as the new holder. Supply the two
+        // possible scan identities without racing actual PID reuse.
+        let pid = std::process::id();
+        let proc = Path::new("/proc");
+        let start = super::read_tree_entry(proc, pid)
+            .unwrap()
+            .unwrap()
+            .starttime;
+        let mut scan = super::ActivityTree::default();
+        let parse = |raw: &[u8]| {
+            let row = super::parse_tree_entry(raw, proc, pid).unwrap();
+            Some((row.starttime, 42))
+        };
+        scan.members.insert(pid, start);
+        assert_eq!(scan.cpu_ticks(parse).next(), Some((start, 42)));
+        scan.members.insert(pid, start.wrapping_sub(1));
+        assert_eq!(scan.cpu_ticks(parse).next(), None);
+    }
+
+    #[test]
+    fn activity_cpu_ignores_a_member_replaced_after_the_scan() {
+        let pid = std::process::id();
+        let sample =
+            |row: &[u8]| crate::pid_signal::stat_ids_bytes(row).map(|(_, start)| (start, 7));
+        let (start, _) = sample(&super::activity_stat(pid).unwrap()).unwrap();
+        let mut tree = super::ActivityTree::default();
+        tree.members.insert(pid, start);
+        assert_eq!(tree.cpu_ticks(sample).next(), Some((start, 7)));
+        // The same live row, but the scan had seen an earlier incarnation.
+        tree.members.insert(pid, start.wrapping_sub(1));
+        assert_eq!(tree.cpu_ticks(sample).next(), None);
+    }
+
+    #[test]
     fn spinhost_activity_cannot_construct_complete_members() {
         // Inference becomes ambiguous if either conversion is introduced.
         trait ActivityConversion<Marker> {

@@ -315,8 +315,8 @@ fn strings(row: &BTreeMap<String, JsonValue>, key: &str) -> Vec<String> {
     }
 }
 
-fn refused(reason: &str) -> String {
-    format!("tool server refused: {reason} / 工具伺服器被拒絕：{reason}")
+fn refused(reason: &str, zh: &str) -> String {
+    format!("tool server refused: {reason} / 工具伺服器被拒絕：{zh}")
 }
 
 /// Seal the server's bubblewrap command: a systemd scope with the fixed
@@ -342,21 +342,31 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, String> {
-    let file = std::fs::File::open(path).map_err(|_| refused("the approved program is gone"))?;
+    let file = std::fs::File::open(path)
+        .map_err(|_| refused("the approved program is gone", "找不到已核准的程式"))?;
     if file
         .metadata()
         .map(|meta| meta.len() > max)
         .unwrap_or(false)
     {
-        return Err(refused("the program is larger than the approval allows"));
+        return Err(refused(
+            "the program is larger than the approval allows",
+            "程式大小超過核准的上限",
+        ));
     }
     let mut capped = file.take(max.saturating_add(1));
     let mut bytes = Vec::new();
-    capped
-        .read_to_end(&mut bytes)
-        .map_err(|_| refused("the approved program cannot be read"))?;
+    capped.read_to_end(&mut bytes).map_err(|_| {
+        refused(
+            "the approved program cannot be read",
+            "無法讀取已核准的程式",
+        )
+    })?;
     if bytes.len() as u64 > max {
-        return Err(refused("the program is larger than the approval allows"));
+        return Err(refused(
+            "the program is larger than the approval allows",
+            "程式大小超過核准的上限",
+        ));
     }
     Ok(bytes)
 }
@@ -453,11 +463,15 @@ fn mounted(
 
 /// The answer while the export is being prepared beside the channel.
 fn preparing() -> String {
-    refused("the project's files are being prepared, ask again in a moment")
+    refused(
+        "the project's files are being prepared, ask again in a moment",
+        "正在準備專案檔案，請稍後再試",
+    )
 }
 
 /// Write the export out and ask the planner about its own folder, once
 /// per turn. `Err` is the reason the servers are refused with.
+// gitrepo-reviewed: prepare_export
 fn prepare_export(
     data: &Path,
     project: &str,
@@ -467,8 +481,12 @@ fn prepare_export(
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // A space of its own: the disk budget of the agent does not pay for it.
         let space = format!("tool-servers/{agent}");
-        let export = wefton_host_state::scratch::create(data, project, &space)
-            .map_err(|_| "there is no folder for the project's files".to_owned())?;
+        let export = wefton_host_state::scratch::create(data, project, &space).map_err(|_| {
+            refused(
+                "there is no folder for the project's files",
+                "沒有可放置專案檔案的資料夾",
+            )
+        })?;
         let context = context(data);
         crate::n01_session_command::with_services(&context, Some(project), |set, _| {
             let (state, _) = crate::n01_session_command::inputs_of(set)?;
@@ -483,17 +501,21 @@ fn prepare_export(
             )
         })
         .map_err(|error| {
-            format!(
-                "the project's commit cannot be written out ({})",
-                neutral_copy(error.message)
-            )
+            let reason = refused(
+                "the project's commit cannot be written out",
+                "無法匯出專案的提交內容",
+            );
+            format!("{reason} ({})", neutral_copy(error.message))
         })?;
         let planned = planned_covers(data, export.path())?;
         Ok(Prepared { export, planned })
     }));
     match outcome {
         Ok(ready) => ready,
-        Err(_) => Err("the project's files cannot be prepared".into()),
+        Err(_) => Err(refused(
+            "the project's files cannot be prepared",
+            "無法準備專案檔案",
+        )),
     }
 }
 
@@ -504,7 +526,12 @@ fn prepare_export(
 /// or with another kind. `Err` is the reason the servers are refused with.
 #[cfg(target_os = "linux")]
 fn planned_covers(data: &Path, folder: &Path) -> Result<Covers, String> {
-    let unknown = || "the protected files of the project's copy cannot be listed".to_owned();
+    let unknown = || {
+        refused(
+            "the protected files of the project's copy cannot be listed",
+            "無法列出專案副本中受保護的檔案",
+        )
+    };
     let homes = wefton_isolation_backends::host_inventory::HostInventoryOwner::system()
         .snapshot()
         .map(|inventory| inventory.user_homes)
@@ -573,13 +600,14 @@ impl ToolServers {
     /// commit when the turn works in the person's checkout. The files the
     /// turn does not show are covered here too, from the turn's own list.
     fn project_view(&self, writable: bool) -> Result<ProjectView, String> {
-        let gone = || refused("the turn has no project folder");
+        let gone = || refused("the turn has no project folder", "本回合沒有專案資料夾");
         let folder = self.turn.folder.as_ref().ok_or_else(gone)?;
-        let covers = self
-            .turn
-            .covers
-            .below(folder)
-            .ok_or_else(|| refused("what the turn may see is not known"))?;
+        let covers = self.turn.covers.below(folder).ok_or_else(|| {
+            refused(
+                "what the turn may see is not known",
+                "無法確認本回合可見的範圍",
+            )
+        })?;
         let data = &self.context.data_dir;
         let own = [
             wefton_foundation::core_path_key::writer_worktree_root(data, &self.project),
@@ -591,23 +619,30 @@ impl ToolServers {
             if writable {
                 return Err(refused(
                     "it writes, and this turn has no worktree of its own",
+                    "伺服器需要寫入，但本回合沒有專屬工作樹",
                 ));
             }
             if std::env::home_dir().is_some_and(|home| home.starts_with(folder)) {
-                return Err(refused("the project folder holds the home folder"));
+                return Err(refused(
+                    "the project folder holds the home folder",
+                    "專案資料夾包含家目錄",
+                ));
             }
             let (folder, planned) = self.exported(folder)?;
             // The commit is not the checkout: the planner was asked about
             // the export's own folder, and the turn's names hold for what
             // the commit has too, each by the kind it has here.
-            let covered = mounted(&folder, &planned, &covers, false).map_err(|fault| {
-                refused(match fault {
-                    CoverFault::Link => "a protected file of the project's copy is a link",
-                    CoverFault::Changed => {
-                        "a protected file of the project's copy changed while it was prepared"
-                    }
-                })
-            })?;
+            let covered =
+                mounted(&folder, &planned, &covers, false).map_err(|fault| match fault {
+                    CoverFault::Link => refused(
+                        "a protected file of the project's copy is a link",
+                        "專案副本中受保護的檔案是連結",
+                    ),
+                    CoverFault::Changed => refused(
+                        "a protected file of the project's copy changed while it was prepared",
+                        "專案副本中受保護的檔案在準備期間已變更",
+                    ),
+                })?;
             return Ok(ProjectView {
                 folder,
                 writable: false,
@@ -618,19 +653,32 @@ impl ToolServers {
             .symlink_metadata()
             .is_ok_and(|meta| meta.is_symlink())
         {
-            return Err(refused("the worktree folder is a link"));
+            return Err(refused(
+                "the worktree folder is a link",
+                "工作樹資料夾是連結",
+            ));
         }
         if writable && !self.turn.writable {
-            return Err(refused("it writes, and this turn only reads"));
+            return Err(refused(
+                "it writes, and this turn only reads",
+                "伺服器需要寫入，但本回合僅能讀取",
+            ));
         }
         // The agent cannot remove what its own sandbox covers: one that is
         // gone lies somewhere else now, without its cover.
-        let mut covered = mounted(folder, &covers, &[], true)
-            .map_err(|_| refused("a protected file of the worktree has moved"))?;
+        let mut covered = mounted(folder, &covers, &[], true).map_err(|_| {
+            refused(
+                "a protected file of the worktree has moved",
+                "工作樹中受保護的檔案已移動",
+            )
+        })?;
         let git = PathBuf::from(".git");
         match folder.join(&git).symlink_metadata() {
             Ok(meta) if meta.is_symlink() => {
-                return Err(refused("the git data of the worktree is a link"));
+                return Err(refused(
+                    "the git data of the worktree is a link",
+                    "工作樹的 Git 資料是連結",
+                ));
             }
             Ok(meta) => covered.push((git, meta.is_dir())),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -658,7 +706,7 @@ impl ToolServers {
                 }
                 Export::Failed(reason) => {
                     *held = Export::Failed(reason.clone());
-                    return Err(refused(&reason));
+                    return Err(reason);
                 }
                 Export::Preparing(receiver) => match receiver.try_recv() {
                     Ok(Ok(prepared)) => {
@@ -671,7 +719,7 @@ impl ToolServers {
                     }
                     Ok(Err(reason)) => {
                         *held = Export::Failed(reason.clone());
-                        return Err(refused(&reason));
+                        return Err(reason);
                     }
                     Err(TryRecvError::Empty) => {
                         *held = Export::Preparing(receiver);
@@ -692,7 +740,9 @@ impl ToolServers {
                             let prepared = prepare_export(&data, &project, &agent, &folder);
                             let _ = send.send(prepared);
                         })
-                        .map_err(|_| refused("the project's files cannot be prepared"))?;
+                        .map_err(|_| {
+                            refused("the project's files cannot be prepared", "無法準備專案檔案")
+                        })?;
                     *held = Export::Preparing(receiver);
                     return Err(preparing());
                 }
@@ -703,12 +753,18 @@ impl ToolServers {
     fn start(&self, server: &ToolServer) -> Result<Running, String> {
         let bytes = read_bounded(Path::new(&server.program))?;
         if wefton_foundation::sha256_hex(&bytes) != server.digest {
-            return Err(refused("the program changed after it was approved"));
+            return Err(refused(
+                "the program changed after it was approved",
+                "程式在核准後已變更",
+            ));
         }
         // Under WSL a Windows program would run on the Windows side, outside
         // every limit of this sandbox.
         if bytes.starts_with(b"MZ") && wefton_isolation_backends::wsl::windows_interop_active() {
-            return Err(refused("a Windows program cannot be a tool server here"));
+            return Err(refused(
+                "a Windows program cannot be a tool server here",
+                "此處無法使用 Windows 程式作為工具伺服器",
+            ));
         }
         let program = PathBuf::from(&server.program);
         // A program in the home folder is allowed: only that one file is
@@ -732,10 +788,16 @@ impl ToolServers {
                 wefton_foundation::next_command::PrintedCommand::wefton(&["mcp-server", "list"])
                     .flag("project", &self.project)
                     .to_string();
-            return Err(refused(&format!(
-                "{} was approved with secrets and project access together, which is refused now; {reason}; retire it with `{revoke}` (find its id with `{list}`) and propose it again with only one",
-                server.name
-            )));
+            return Err(refused(
+                &format!(
+                    "{} was approved with secrets and project access together, which is refused now; {reason}; retire it with `{revoke}` (find its id with `{list}`) and propose it again with only one",
+                    server.name
+                ),
+                &format!(
+                    "{} 同時獲准使用機密資料與存取專案，現在只能擇一。請先用 `{list}` 查詢識別碼，再以 `{revoke}` 撤銷核准，然後只申請其中一項。",
+                    server.name
+                ),
+            ));
         }
         let mut env = vec![
             ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
@@ -743,8 +805,12 @@ impl ToolServers {
         ];
         let mut secrets = Vec::new();
         for name in &server.env_names {
-            let value = std::env::var(name)
-                .map_err(|_| refused(&format!("the variable {name} is not set")))?;
+            let value = std::env::var(name).map_err(|_| {
+                refused(
+                    &format!("the variable {name} is not set"),
+                    &format!("未設定變數 {name}"),
+                )
+            })?;
             if let Some(guard) = wefton_foundation::redact::remember_scoped_secret(&value) {
                 secrets.push(guard);
             }
@@ -754,7 +820,8 @@ impl ToolServers {
             ProjectAccess::None => None,
             access => Some(self.project_view(access == ProjectAccess::Write)?),
         };
-        let copy = Checked::of(&bytes).ok_or_else(|| refused("its program cannot be prepared"))?;
+        let copy = Checked::of(&bytes)
+            .ok_or_else(|| refused("its program cannot be prepared", "無法準備伺服器程式"))?;
         let network = server.network && self.turn.network;
         let args = tool_server_args(&ToolServerView {
             program: copy.program.clone(),
@@ -763,10 +830,19 @@ impl ToolServers {
             network,
             project,
         })
-        .map_err(refused)?;
+        .map_err(|reason| {
+            refused(
+                reason,
+                match reason {
+                    "a path cannot be named" => "無法表示路徑",
+                    "shared_network_helper_unusable" => "共用網路輔助程式無法使用",
+                    _ => "無法準備啟動參數",
+                },
+            )
+        })?;
         Launch::tool_server()
             .admit(&args)
-            .map_err(|_| refused("the launch is not allowed"))?;
+            .map_err(|_| refused("the launch is not allowed", "不允許啟動"))?;
         let mut child = wefton_foundation::spawn_gate::exclusive(|| {
             let mut sealed = wefton_isolation_backends::sealed_command::SealedCommand::bwrap(
                 "/usr/bin/bwrap",
@@ -788,10 +864,10 @@ impl ToolServers {
                 .stderr(Stdio::null());
             wefton_process::reap::Waited::spawn(&mut command)
         })
-        .map_err(|_| refused("its sandbox cannot start"))?;
+        .map_err(|_| refused("its sandbox cannot start", "無法啟動伺服器的沙盒"))?;
         let (Some(mut pipe), Some(output)) = (child.take_stdin(), child.take_stdout()) else {
             let _ = child.kill();
-            return Err(refused("its sandbox cannot start"));
+            return Err(refused("its sandbox cannot start", "無法啟動伺服器的沙盒"));
         };
         let (input, outgoing) = sync_channel::<String>(16);
         std::thread::spawn(move || {
@@ -839,11 +915,13 @@ impl ToolServers {
             running.insert(server.name.clone(), self.start(server)?);
         }
         let outcome = (|| {
-            let server = running.get_mut(&server.name).ok_or("it ended")?;
+            let server = running
+                .get_mut(&server.name)
+                .ok_or(("it ended", "伺服器已結束"))?;
             server
                 .input
                 .try_send(format!("{message}\n"))
-                .map_err(|_| "it stopped reading")?;
+                .map_err(|_| ("it stopped reading", "伺服器已停止讀取"))?;
             let Some(id) = message.get("id") else {
                 return Ok(None);
             };
@@ -853,19 +931,22 @@ impl ToolServers {
                 let line = server
                     .lines
                     .recv_timeout(wait)
-                    .map_err(|_| "it did not answer")?
-                    .ok_or("its answer is too large or not text")?;
-                let reply: Value =
-                    serde_json::from_str(line.trim()).map_err(|_| "its answer is not JSON")?;
+                    .map_err(|_| ("it did not answer", "伺服器未回應"))?
+                    .ok_or(("its answer is too large or not text", "回應過大或並非文字"))?;
+                let reply: Value = serde_json::from_str(line.trim())
+                    .map_err(|_| ("its answer is not JSON", "回應並非 JSON"))?;
                 if reply.get("method").is_none() && reply.get("id") == Some(id) {
                     return Ok(Some(reply));
                 }
             }
-            Err("it sends notices without answering")
+            Err((
+                "it sends notices without answering",
+                "伺服器只傳送通知，未回應請求",
+            ))
         })();
-        outcome.map_err(|reason: &str| {
+        outcome.map_err(|(en, zh)| {
             running.remove(&server.name);
-            refused(reason)
+            refused(en, zh)
         })
     }
 
@@ -895,7 +976,7 @@ impl ToolServers {
             Ok(())
         })
         .map(|_| ())
-        .map_err(|_| refused("the call cannot be recorded"))
+        .map_err(|_| refused("the call cannot be recorded", "無法記錄此次呼叫"))
     }
 
     /// Refuse one tool message when the turn holds no servers, in the answer
@@ -904,7 +985,10 @@ impl ToolServers {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
-        error_reply(message.get("id"), &refused("this turn has no tool servers"))
+        error_reply(
+            message.get("id"),
+            &refused("this turn has no tool servers", "本回合沒有工具伺服器"),
+        )
     }
 
     /// One message of the agent's tool protocol for `name`. The answer is one
@@ -917,7 +1001,7 @@ impl ToolServers {
         let error = |text: &str| error_reply(id, text);
         let Some(server) = self.servers.iter().find(|server| server.name == name) else {
             let _ = self.record(name, tool_of(&message), "refused");
-            return error(&refused("it is not approved"));
+            return error(&refused("it is not approved", "此伺服器未獲核准"));
         };
         let method = message["method"].as_str().unwrap_or_default();
         let tool = tool_of(&message);
@@ -932,12 +1016,15 @@ impl ToolServers {
                     // The call is refused either way; nothing the record says
                     // changes that.
                     let _ = self.record(name, tool, "refused");
-                    return error(&refused("the tool is not on the approved list"));
+                    return error(&refused(
+                        "the tool is not on the approved list",
+                        "此工具不在核准清單中",
+                    ));
                 }
             }
             _ => {
                 let _ = self.record(name, tool, "refused");
-                return error(&refused("only tools are offered"));
+                return error(&refused("only tools are offered", "僅提供工具功能"));
             }
         }
         let reply = self.exchange(server, &message);
@@ -953,7 +1040,7 @@ impl ToolServers {
             // The call settles only with its record: without it the answer
             // is refused instead of served.
             if self.record(name, tool, outcome).is_err() {
-                return error(&refused("the call cannot be recorded"));
+                return error(&refused("the call cannot be recorded", "無法記錄此次呼叫"));
             }
         }
         match reply {
@@ -1088,12 +1175,23 @@ mod tests {
         assert!(reply.contains(r#""id":7"#), "{reply}");
         assert!(reply.contains("has no tool servers"), "{reply}");
         assert!(
+            reply.contains("工具伺服器被拒絕：本回合沒有工具伺服器"),
+            "{reply}"
+        );
+        assert!(
             ToolServers::refuse_without_servers(
                 r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"read"}}"#
             )
             .is_empty()
         );
         assert!(ToolServers::refuse_without_servers("not json").is_empty());
+    }
+
+    #[test]
+    fn preparing_tells_both_readers_to_retry() {
+        let reply = preparing();
+        assert!(reply.contains("ask again in a moment"));
+        assert!(reply.contains("正在準備專案檔案，請稍後再試"));
     }
 
     #[test]

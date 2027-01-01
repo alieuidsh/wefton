@@ -319,6 +319,11 @@ fn real_iso_repair_confirmation_uses_the_original_worker_and_session() {
         .find(|row| row["fields"]["message_id"] == questions[0]["id"])
         .unwrap();
     assert_eq!(confirmed["fields"]["reply"], "CONFIRM");
+    let receipts = rows(&review.rig.root, PROJECT, "repair-answers");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["id"], questions[0]["id"]);
+    assert_eq!(receipts[0]["fields"]["reply"], confirmed["id"]);
+    assert!(rows(&review.rig.root, PROJECT, "open-repairs").is_empty());
     assert_eq!(
         confirmed["fields"]["session_id"],
         prior[0]["fields"]["session_id"]
@@ -597,6 +602,176 @@ fn real_iso_repair_correction_requests_only_the_delta_from_the_same_reviewer() {
     let task = confirmation_task(&review);
     assert!(task.fields.contains_key("repairConfirmLeader"), "{task:?}");
     assert_eq!(confirmation_questions(&review).len(), 1);
+}
+
+#[test]
+fn real_iso_repair_confirmation_preserves_dirty_work_and_explains_the_hold() {
+    let review = ReviewStart::for_report(44);
+    let task = confirmation_task(&review);
+    let JsonValue::String(worker) = &task.fields["assignee"] else {
+        panic!("worker missing")
+    };
+    open_worker_conversation(&review, worker);
+    record_scripted_repair(&review, 44);
+    let file = review.worker.join("retry-review-44.txt");
+    fs::write(&file, "uncommitted worker edit").unwrap();
+    confirmation_sweep(&review);
+    confirmation_sweep(&review);
+    assert_eq!(fs::read_to_string(file).unwrap(), "uncommitted worker edit");
+    assert!(confirmation_questions(&review).is_empty());
+    let task = confirmation_task(&review);
+    assert!(
+        matches!(task.fields.get("repairConfirmLeader"), Some(JsonValue::String(reason)) if reason.contains("uncommitted")),
+        "{task:?}"
+    );
+    assert!(wefton_feature_ports::review_freshness::selected_pass(&task.fields).is_none());
+}
+
+#[test]
+fn real_iso_repair_confirmation_silence_transfers_once() {
+    let review = ReviewStart::for_report(45);
+    let task = confirmation_task(&review);
+    let JsonValue::String(worker) = &task.fields["assignee"] else {
+        panic!("worker missing")
+    };
+    open_worker_conversation(&review, worker);
+    record_scripted_repair(&review, 45);
+    confirmation_sweep(&review);
+    assert_eq!(confirmation_questions(&review).len(), 1);
+    let mut services = compose(&review.rig.root);
+    let store = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap();
+    store
+        .update("tasks", &review.task, None, &mut |row| {
+            assert!(row.fields.contains_key("repairConfirmBy"));
+            row.fields.insert(
+                "repairConfirmBy".into(),
+                JsonValue::Number(wefton_foundation::core_error::JsonNumber::Unsigned(1)),
+            );
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    close(&mut services);
+    confirmation_sweep(&review);
+    confirmation_sweep(&review);
+    let task = confirmation_task(&review);
+    assert!(
+        matches!(task.fields.get("repairConfirmLeader"), Some(JsonValue::String(reason)) if reason.contains("expired")),
+        "{task:?}"
+    );
+    assert!(wefton_feature_ports::review_freshness::selected_pass(&task.fields).is_none());
+    assert_eq!(
+        rows(&review.rig.root, PROJECT, "messages")
+            .iter()
+            .filter(|row| row["fields"]["idempotency_key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("repair-leader:")))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn real_iso_repair_scope_refusal_asks_for_the_assigned_commit() {
+    let review = ReviewStart::for_report(46);
+    let mut services = compose(&review.rig.root);
+    let store = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap();
+    store
+        .update("tasks", &review.task, None, &mut |row| {
+            row.fields.insert(
+                "restack".into(),
+                JsonValue::Object(
+                    [
+                        ("kind".into(), text("join")),
+                        ("state".into(), text("reported")),
+                        ("joinTip".into(), row.fields["tip"].clone()),
+                    ]
+                    .into(),
+                ),
+            );
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    close(&mut services);
+    fs::write(review.copy.join("confirmfix-review"), "retry-review-46.txt").unwrap();
+    let (ok, output) = review.run_session();
+    assert!(ok, "{output}");
+    let mut services = compose(&review.rig.root);
+    let store = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap();
+    let wefton_state_ports::store::Bounded::Complete(corrections) = store.list_bounded("messages", &|row| {
+        matches!(row.fields.get("body"), Some(JsonValue::Object(body)) if body.get("kind") == Some(&text("verdict_correction")))
+    }, 8, 256).unwrap() else { panic!("too many messages") };
+    assert_eq!(corrections.len(), 1, "{output} {corrections:?}");
+    assert_eq!(
+        corrections[0].fields["correlation_id"],
+        text(&review.request)
+    );
+    let JsonValue::Object(body) = &corrections[0].fields["body"] else {
+        panic!("no question body")
+    };
+    assert!(
+        matches!(&body["text"], JsonValue::String(words) if words.contains("exact assigned commit"))
+    );
+    close(&mut services);
+    assert!(
+        !confirmation_task(&review)
+            .fields
+            .contains_key("repairCommit")
+    );
+}
+
+#[test]
+fn real_iso_dirty_worker_confirmation_reports_unsent_question() {
+    let review = ReviewStart::for_report(41);
+    let task = confirmation_task(&review);
+    let JsonValue::String(worker) = &task.fields["assignee"] else {
+        panic!("worker missing");
+    };
+    open_worker_conversation(&review, worker);
+    let draft = review.worker.join("retry-review-41.txt");
+    fs::write(&draft, "worker draft").unwrap();
+    record_scripted_repair(&review, 41);
+    // Simulate a stop after saving the deadline, before checkout or delivery.
+    let mut services = compose(&review.rig.root);
+    let store = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap();
+    store
+        .update("tasks", &review.task, None, &mut |row| {
+            row.fields.insert(
+                wefton_feature_ports::review_freshness::REPAIR_DEADLINE.into(),
+                number(1),
+            );
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    close(&mut services);
+    confirmation_sweep(&review);
+    assert!(confirmation_questions(&review).is_empty());
+    let task = confirmation_task(&review);
+    assert!(
+        matches!(&task.fields["repairConfirmLeader"], JsonValue::String(reason)
+        if reason.contains("never sent") && reason.contains("uncommitted changes")),
+        "{task:?}"
+    );
+    assert_eq!(fs::read_to_string(draft).unwrap(), "worker draft");
 }
 
 #[test]
@@ -1293,4 +1468,312 @@ fn assert_refusal(ok: bool, output: &str, path: &Path, cause: &str) {
         "{output}"
     );
     assert!(output.contains("檔案系統邊界拒絕此路徑"), "{output}");
+}
+
+// The test host may itself have a TMPDIR named after the feature. Only
+// normalize that fixed parent. Check the full data-root name and every
+// folder the application created below it, including the copy's envelope.
+fn sample_text(text: &str) -> String {
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    text.replace(&format!("{}/", parent.display()), "$TMPDIR/")
+}
+
+fn inspect_sample(root: &Path, forbidden: &[&str]) -> bool {
+    let mut blind = true;
+    use std::io::Read;
+    let mut left = vec![root.to_owned()];
+    let mut budget = 128;
+    let mut prompt = false;
+    while let Some(folder) = left.pop() {
+        for entry in fs::read_dir(&folder).unwrap().take(129) {
+            assert!(budget > 0);
+            budget -= 1;
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap().to_string_lossy();
+            let mut content = String::new();
+            if entry.file_type().unwrap().is_dir() {
+                left.push(path.clone());
+            } else {
+                let file = fs::File::open(&path).unwrap();
+                assert!(file.metadata().unwrap().len() <= 1_048_576);
+                let mut bytes = Vec::new();
+                file.take(1_048_577).read_to_end(&mut bytes).unwrap();
+                content = sample_text(&String::from_utf8_lossy(&bytes));
+                if entry.file_name() == TRACE {
+                    assert!(content.contains("thread/start") && !content.contains("thread/resume"));
+                    prompt = content.contains("turn/start") && content.contains("Review task");
+                }
+            }
+            for needle in forbidden {
+                assert!(!relative.contains(needle), "leak in {relative}");
+                if let Some(at) = content.find(needle) {
+                    let start = content.floor_char_boundary(at.saturating_sub(80));
+                    let snippet: String = content[start..].chars().take(160).collect();
+                    eprintln!("leaked {needle} in {relative}: {snippet:?}");
+                    blind = false;
+                }
+            }
+        }
+    }
+    assert!(
+        prompt,
+        "the fake runtime must observe the full reviewer prompt"
+    );
+    blind
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sample {
+    Agree,
+    Miss,
+    Disabled,
+    Cancel,
+    Expire,
+    Gone,
+}
+
+fn sampled_review(scenario: Sample) {
+    let agree = scenario == Sample::Agree;
+    let enabled = scenario != Sample::Disabled;
+    eprintln!("review program {}", env!("CARGO_BIN_EXE_wefton"));
+    let rig = setup_repo(false, |root| {
+        if agree {
+            fs::write(root.join("verdict-pass"), "pass\n").unwrap();
+        }
+    });
+    let review = ReviewStart::in_repo(rig, 31);
+    let other = spawn_seat(&review.rig, "checker", "reviewer");
+    if enabled {
+        review.runner(&["settings", "set", "review.second_look_percent", "100"]);
+    }
+    if !agree {
+        fs::write(review.copy.join("verdict-pass"), "pass\n").unwrap();
+    }
+    let (ok, out) = review.run_session();
+    assert!(ok, "{out}");
+    let first = confirmation_task(&review);
+    assert!(
+        wefton_feature_ports::review_freshness::selected_pass(&first.fields).is_some(),
+        "{first:?}"
+    );
+    let looks = || {
+        rows(&review.rig.root, PROJECT, "tasks")
+            .into_iter()
+            .filter(|r| r["fields"]["second_look_of"] == review.task)
+            .collect::<Vec<_>>()
+    };
+    if !enabled {
+        assert!(rows(&review.rig.root, PROJECT, "review-sample-pending").is_empty());
+        assert!(rows(&review.rig.root, PROJECT, "review-sample-active").is_empty());
+        assert_eq!(rows(&review.rig.root, PROJECT, "review-records").len(), 1);
+    }
+    if scenario == Sample::Gone {
+        review.runner(&["agent", "retire", &other]);
+    }
+    let round = review.runner(&["runner", "run", "--once"]);
+    if !enabled || scenario == Sample::Gone {
+        assert!(rows(&review.rig.root, PROJECT, "review-sample-pending").is_empty());
+        if scenario == Sample::Gone {
+            spawn_seat(&review.rig, "late", "reviewer");
+            review.runner(&["runner", "run", "--once"]);
+        }
+        assert!(looks().is_empty());
+        return;
+    }
+    let tasks = looks();
+    assert_eq!(
+        tasks.len(),
+        1,
+        "runner must create one independent review: {round} {first:?}"
+    );
+    assert_eq!(tasks[0]["fields"]["reviewerAgentId"], other);
+    let id = tasks[0]["id"].as_str().unwrap();
+    let request = tasks[0]["fields"]["reviewRequestMessageId"]
+        .as_str()
+        .unwrap();
+    let copy = review_copy_dir(&review.rig.root, request);
+    let envelope = copy.ancestors().nth(2).unwrap();
+    let forbidden = [
+        review.task.as_str(),
+        review.request.as_str(),
+        review.reviewer.as_str(),
+        "reviewer31",
+        "second",
+        "msg2",
+        "prior-verdicts",
+    ];
+    // The compact rows helper shortens nested values at 200 characters.
+    // Inspect the complete envelope, including the text and artifact paths.
+    let mut services = compose(&review.rig.root);
+    let message = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap()
+        .get("messages", request)
+        .unwrap()
+        .unwrap();
+    close(&mut services);
+    let body = sample_text(&wefton_storage::st_audit_log::canonical_json(
+        &wefton_foundation::core_error::JsonValue::Object(message.fields),
+    ));
+    assert!(
+        body.contains("Review round 1."),
+        "first-round instructions missing"
+    );
+    for needle in forbidden {
+        assert!(!body.contains(needle), "leak in request: {needle}");
+    }
+    assert_eq!(
+        tasks[0]["fields"]["tip"],
+        rows(&review.rig.root, PROJECT, "tasks")
+            .into_iter()
+            .find(|row| row["id"] == review.task)
+            .unwrap()["fields"]["tip"]
+    );
+    if matches!(scenario, Sample::Cancel | Sample::Expire) {
+        if scenario == Sample::Expire {
+            let mut services = compose(&review.rig.root);
+            let store = services
+                .state_inputs()
+                .unwrap()
+                .state
+                .project_store(PROJECT)
+                .unwrap();
+            store
+                .update("review-sample-active", &other, None, &mut |row| {
+                    use wefton_foundation::core_error::{JsonNumber, JsonValue};
+                    row.fields
+                        .insert("at".into(), JsonValue::Number(JsonNumber::Unsigned(0)));
+                    Ok(Some(row.clone()))
+                })
+                .unwrap();
+            close(&mut services);
+        } else {
+            review.runner(&["settings", "set", "review.second_look_percent", "0"]);
+        }
+        review.runner(&["runner", "run", "--once"]);
+        assert_eq!(looks()[0]["fields"]["state"], "CANCELLED");
+        assert!(
+            rows(
+                &review.rig.root,
+                PROJECT,
+                wefton_contracts::request::COLLECTION
+            )
+            .iter()
+            .any(|r| r["id"] == request && r["fields"]["state"] == "unwanted")
+        );
+        assert!(rows(&review.rig.root, PROJECT, "review-sample-active").is_empty());
+        assert!(
+            !rows(&review.rig.root, PROJECT, "runs")
+                .iter()
+                .any(|r| r["fields"]["taskId"] == id && r["fields"]["status"] == "queued")
+        );
+        review.runner(&["project", "limits", "set", "review.second_look_percent=100"]);
+        review.runner(&["runner", "run", "--once"]);
+        assert_eq!(looks().len(), 1);
+        assert_eq!(rows(&review.rig.root, PROJECT, "review-records").len(), 1);
+        return;
+    }
+    let open = review.runner(&["inbox", "--json"]);
+    assert!(!open.contains(id), "{open}");
+    let mut hold = fs::File::create_new(copy.join("review-hold")).unwrap();
+    std::io::Write::write_all(&mut hold, b"until-sampled\n").unwrap();
+    hold.lock().unwrap();
+    let rig = &review.rig;
+    runner_start(&rig.root, &rig.home, PROJECT, &rig.lead);
+    let start = Instant::now();
+    while !envelope.join("scratch/files/hold-ready").is_file() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "reviewer never started: {:?}",
+            rows(&rig.root, PROJECT, "runs")
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let blind = inspect_sample(envelope, &forbidden);
+    drop(hold);
+    wait_review_records(&review.rig.root, 2, Duration::from_secs(50));
+    runner_stop(&rig.root, &rig.home, PROJECT, &rig.lead);
+    assert_eq!(looks().len(), 1);
+    assert_eq!(looks()[0]["fields"]["state"], "DONE");
+    let stats = review.runner(&["optimize", "stats", "--json"]);
+    let data: Value = serde_json::from_str(stats.trim()).unwrap();
+    let counts = &data["reviewers"][MODEL];
+    assert_eq!(counts["second_looks"], 1, "{data:?}");
+    assert_eq!(counts["agreed"], u64::from(agree));
+    assert_eq!(counts["missed"], u64::from(!agree));
+    assert!(counts.get("weighted_tokens").is_some());
+    let mut services = compose(&rig.root);
+    let store = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap();
+    let notices = wefton_state_ports::leader_inbox::peek(store, PROJECT).0;
+    let missed: Vec<_> = notices
+        .iter()
+        .filter(|n| n.kind == "advisory_review_disagreement")
+        .collect();
+    assert_eq!(missed.len(), usize::from(!agree), "{notices:?}");
+    if let Some(n) = missed.first() {
+        for needle in [&review.task, "PASS by", "FAIL by", "msg2", "task return"] {
+            assert!(n.text.contains(needle), "{n:?}");
+        }
+    }
+    close(&mut services);
+    assert_eq!(rows(&review.rig.root, PROJECT, "review-records").len(), 2);
+    assert!(
+        wefton_feature_ports::review_freshness::selected_pass(&confirmation_task(&review).fields)
+            .is_some()
+    );
+    if !agree {
+        review.runner(&[
+            "task",
+            "return",
+            &review.task,
+            "--reason",
+            "Independent review findings",
+        ]);
+        let returned = confirmation_task(&review);
+        assert!(
+            matches!(returned.fields.get("state"),Some(wefton_foundation::core_error::JsonValue::String(state)) if state=="IN_PROGRESS")
+        );
+        assert!(!wefton_review::integration_queue::admission_eligible(
+            &returned, PROJECT
+        ));
+    }
+    assert!(blind, "reviewer could see an earlier review");
+}
+
+#[test]
+fn real_iso_second_look_cancelled_before_wake() {
+    sampled_review(Sample::Cancel);
+}
+
+#[test]
+fn real_iso_second_look_missed() {
+    sampled_review(Sample::Miss);
+}
+
+#[test]
+fn real_iso_second_look_agrees() {
+    sampled_review(Sample::Agree);
+}
+
+#[test]
+fn real_iso_second_look_off() {
+    sampled_review(Sample::Disabled);
+}
+
+#[test]
+fn real_iso_second_look_reviewer_gone() {
+    sampled_review(Sample::Gone);
+}
+#[test]
+fn real_iso_second_look_expired_during_restart() {
+    sampled_review(Sample::Expire);
 }

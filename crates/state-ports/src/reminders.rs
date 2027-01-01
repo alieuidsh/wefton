@@ -229,19 +229,28 @@ pub fn clear_due_notices(
     })
 }
 
-/// A timer alert id names its cause: `{kind}:{item}:{step}` with kind
-/// `message`, `review_request` or `rework_request` and item the message
-/// or request id. `None` for any other shape.
-fn timer_cause(id: &str) -> Option<(&str, &str)> {
+/// The item in `{kind}:{item}:{step}` is a message id or a particular
+/// report (`{task}:{revision}`). Both can contain colons.
+pub(crate) fn timer_cause(id: &str) -> Option<(&str, &str)> {
     let (kind, rest) = id.split_once(':')?;
-    if !matches!(kind, "message" | "review_request" | "rework_request") {
-        return None;
-    }
     let (item, step) = rest.rsplit_once(':')?;
     if item.is_empty() || step.parse::<u64>().is_err() {
         return None;
     }
+    match kind {
+        "message" | "review_request" | "rework_request" => {}
+        "seat_wait" | "unpromoted_pass" => {
+            report_timer(item)?;
+        }
+        _ => return None,
+    }
     Some((kind, item))
+}
+
+fn report_timer(item: &str) -> Option<(&str, i64)> {
+    let (task, revision) = item.rsplit_once(':')?;
+    let revision = revision.parse().ok()?;
+    (!task.is_empty() && revision >= 0).then_some((task, revision))
 }
 
 fn record_text<'a>(row: &'a crate::store::StoredRecord, key: &str) -> Option<&'a str> {
@@ -473,6 +482,35 @@ fn timer_relevant(
             None => Ok(false),
         },
         "review_request" => timer_review_open(store, item),
+        "seat_wait" | "unpromoted_pass" => {
+            use wefton_contracts::review_wait::{NO_OTHER_VENDOR_SEAT_REASON, SEAT_WAIT};
+            let Some((task, revision)) = report_timer(item) else {
+                return Ok(true);
+            };
+            let Some(row) = store.get("tasks", task)? else {
+                return Ok(false);
+            };
+            let fields = &row.fields;
+            if text(fields, "state") != Some("REPORTED")
+                || number(fields, "reportRevision").unwrap_or(1) != revision
+                || fields.contains_key("integratedBatch")
+            {
+                return Ok(false);
+            }
+            if kind == "unpromoted_pass" {
+                return Ok(true);
+            }
+            let Some(JsonValue::Object(wish)) = fields.get(SEAT_WAIT) else {
+                return Ok(false);
+            };
+            let reviewed = matches!(fields.get("reviews"), Some(JsonValue::Array(rows))
+                if rows.iter().rev().take(256).any(|r| matches!(r, JsonValue::Object(entry)
+                    if number(entry, "reportRevision") == Some(revision) && text(entry, "verdict").is_some())));
+            Ok(!reviewed
+                && text(fields, "reviewerAgentId").is_none_or(str::is_empty)
+                && number(wish, "revision") == Some(revision)
+                && text(wish, "reason") == Some(NO_OTHER_VENDOR_SEAT_REASON))
+        }
         _ => timer_rework_open(store, item),
     }
 }
@@ -591,6 +629,9 @@ pub fn subjects(
         ("timer_alert", "message" | "review_request" | "rework_request") => {
             return message_task(key.rsplit_once(':').map(|(message, _)| message));
         }
+        ("timer_alert", "seat_wait" | "unpromoted_pass") => timer_cause(&notice.id)
+            .and_then(|(_, item)| report_timer(item))
+            .map(|(task, _)| task),
         ("turn_not_started", "turn-not-started") => {
             // seat:message:since:digest. A message id may contain colons.
             return message_task(

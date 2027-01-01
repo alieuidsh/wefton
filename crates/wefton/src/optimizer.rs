@@ -389,6 +389,14 @@ pub(crate) fn command(
         ));
     }
     let project = flags.project_required(context)?;
+    if operation == "stats" {
+        return report::second_looks(
+            context,
+            &project,
+            flags.has("json") || context.json_output,
+            out,
+        );
+    }
     let spec = match flags.value("unit").unwrap_or("code") {
         "spec" => true,
         "code" => false,

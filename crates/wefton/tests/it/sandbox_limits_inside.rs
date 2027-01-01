@@ -476,6 +476,7 @@ fn turn_scoped(fixture: &Fixture, agent: &str, run: Option<&str>, write: bool, w
 #[test]
 fn real_iso_sandbox_limits_leader_runs_no_turn() {
     if cg::skip_unmapped_root() || !cg::real_scoped_bwrap_or_skip("leader run") {
+        eprintln!("SKIP: requires a usable user scope and mapped root");
         return;
     }
     let fixture = Fixture::new();
@@ -499,6 +500,7 @@ fn real_iso_sandbox_limits_leader_runs_no_turn() {
 #[test]
 fn real_iso_sandbox_limits_worker_turn_runs_scoped() {
     if cg::skip_unmapped_root() || !cg::real_scoped_bwrap_or_skip("worker turn") {
+        eprintln!("SKIP: requires a usable user scope and mapped root");
         return;
     }
     let fixture = Fixture::new();
@@ -511,6 +513,7 @@ fn real_iso_sandbox_limits_worker_turn_runs_scoped() {
 #[test]
 fn real_iso_sandbox_limits_reviewer_turn_runs_scoped() {
     if cg::skip_unmapped_root() || !cg::real_scoped_bwrap_or_skip("reviewer turn") {
+        eprintln!("SKIP: requires a usable user scope and mapped root");
         return;
     }
     let fixture = Fixture::new();
@@ -594,6 +597,7 @@ fn commit_worker_file(fixture: &Fixture, agent: &str) -> String {
 #[cfg(feature = "test-runtime")]
 fn real_iso_sandbox_limits_pi_and_relay_run_scoped() {
     if cg::skip_unmapped_root() || !cg::real_scoped_bwrap_or_skip("pi") {
+        eprintln!("SKIP: requires a usable user scope and mapped root");
         return;
     }
     let path = std::env::var_os("WEFTON_PI_ARCHIVE").map(std::path::PathBuf::from);

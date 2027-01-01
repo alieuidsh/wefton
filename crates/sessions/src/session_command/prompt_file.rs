@@ -194,6 +194,38 @@ mod prompt_file_tests {
     }
 
     #[test]
+    fn prompt_rotation_keeps_eight_older_files_and_the_current_turn() {
+        let rig = Rig::new();
+        let root = rig.root();
+        let mut names = Vec::new();
+        for n in 0..10 {
+            let turn = format!("turn-{n}");
+            let inbox = Inbox {
+                turn: &turn,
+                ..rig.inbox("task")
+            };
+            names.push(inbox.write(&turn, "body").unwrap());
+        }
+        assert!(root.stat(Path::new(&names[0])).unwrap().is_none());
+        for name in &names[1..] {
+            assert_eq!(root.read_bounded(Path::new(name), 4).unwrap(), b"body");
+        }
+    }
+
+    #[test]
+    fn prompt_retry_never_points_at_different_content() {
+        let rig = Rig::new();
+        let inbox = rig.inbox("task");
+        let path = inbox.write("turn", "first").unwrap();
+        assert_eq!(inbox.write("turn", "first").as_ref(), Some(&path));
+        assert!(inbox.write("turn", "other").is_none());
+        assert_eq!(
+            rig.root().read_bounded(Path::new(&path), 5).unwrap(),
+            b"first"
+        );
+    }
+
+    #[test]
     fn write_with_guest_prefix_returns_seat_path() {
         let rig = Rig::new();
         let inbox = Inbox {
@@ -409,6 +441,84 @@ mod prompt_file_tests {
     }
 
     #[test]
+    fn prompt_rotation_keeps_eight_older_files_and_rejects_name_collisions() {
+        let rig = Rig::new();
+        let root = rig.root();
+        for name in ["", ".", ".."] {
+            assert_ne!(safe_name(name), name);
+        }
+        let mut paths = Vec::new();
+        for n in 0..10 {
+            let turn = format!("turn-{n}");
+            let inbox = Inbox {
+                turn: &turn,
+                ..rig.inbox("task-1")
+            };
+            let path = inbox.write(&turn, "first").unwrap();
+            assert!(inbox.write(&turn, "other").is_none());
+            assert_eq!(inbox.write(&turn, "first").as_ref(), Some(&path));
+            paths.push(PathBuf::from(path));
+        }
+        assert!(root.stat(&paths[0]).unwrap().is_none());
+        for path in &paths[1..] {
+            assert_eq!(root.read_bounded(path, 5).unwrap(), b"first");
+        }
+        assert_eq!(rig.inbox("task-1").listed_files().unwrap().len(), 9);
+    }
+
+    #[test]
+    fn prompt_staging_skips_foreign_bytes_and_does_not_rotate_on_failure() {
+        let rig = Rig::new();
+        let root = rig.root();
+        let previous = rig.inbox("old-task").write("old", "previous").unwrap();
+        let inbox = rig.inbox("task-1");
+        let path = Path::new(FOLDER).join("task-1--turn-77.md");
+        let stage = staging_path(&path, "complete");
+        root.create_file(&stage, b"foreign", file_mode()).unwrap();
+        let other = root
+            .create_file(
+                &stage.with_extension("retry.pending"),
+                b"blocked",
+                file_mode(),
+            )
+            .unwrap();
+        assert!(inbox.write("turn-77", "complete").is_none());
+        let listed = inbox.listed_files().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].task, "old-task");
+        assert_eq!(
+            root.read_bounded(Path::new(&previous), 8).unwrap(),
+            b"previous"
+        );
+        other.remove().unwrap();
+        inbox.write("turn-77", "complete").unwrap();
+        assert_eq!(root.read_bounded(&path, 8).unwrap(), b"complete");
+        assert_eq!(root.read_bounded(&stage, 7).unwrap(), b"foreign");
+        assert!(root.stat(Path::new(&previous)).unwrap().is_none());
+    }
+
+    #[test]
+    fn prompt_listing_failure_removes_the_synced_stage_before_retry() {
+        let rig = Rig::new();
+        let inbox = rig.inbox("task-1");
+        let root = rig.root();
+        let old = rig.inbox("old-task").write("prior", "saved").unwrap();
+        let path = Path::new(FOLDER).join("task-1--turn-77.md");
+        rig.store.reset_writes(Some(1));
+        assert!(inbox.write("turn-77", "complete").is_none());
+        assert!(root.stat(&path).unwrap().is_none());
+        assert!(
+            root.stat(&staging_path(&path, "complete"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(inbox.listed_files().unwrap()[0].task, "old-task");
+        assert_eq!(root.read_bounded(Path::new(&old), 5).unwrap(), b"saved");
+        inbox.write("turn-77", "complete").unwrap();
+        assert!(root.stat(Path::new(&old)).unwrap().is_none());
+    }
+
+    #[test]
     fn write_failure_leaves_no_partial_file() {
         let rig = Rig::new();
         let inbox = rig.inbox("task-1");
@@ -416,7 +526,11 @@ mod prompt_file_tests {
         inbox.folder(root.as_ref()).unwrap();
         let blocked = Path::new(FOLDER).join("note.md");
         ensure_dir(root.as_ref(), &blocked).unwrap();
-        assert!(Inbox::store_file(root.as_ref(), &blocked, "hello").is_none());
+        assert!(
+            inbox
+                .store_file(root.as_ref(), "note.md", "hello")
+                .is_none()
+        );
         let mut entries = root.list(Path::new(FOLDER)).unwrap();
         entries.sort();
         assert_eq!(entries, [PathBuf::from(IGNORE), PathBuf::from("note.md")]);
@@ -510,9 +624,9 @@ impl Inbox<'_> {
         }
         if let Ok(Some(identity)) = root.stat(&path)
             && let Ok(file) = root.acquire_owned(&path, &identity, "prompt-overflow")
-            && root
-                .digest_file(&path, MAX_FILE_BYTES as u64)
-                .is_ok_and(|(_, digest)| digest == old.hash)
+            && file
+                .read_bounded(MAX_FILE_BYTES)
+                .is_ok_and(|bytes| hash(&bytes) == old.hash)
         {
             let _ = file.remove();
         }
@@ -520,7 +634,7 @@ impl Inbox<'_> {
 
     /// Keep every file named by the current turn, alongside a bounded history.
     /// The session host holds the seat lock while preparing and using these files.
-    fn keep(&self, new: Written) -> Result<(), WeftonError> {
+    fn keep(&self, new: Written) -> Result<Vec<Written>, WeftonError> {
         let (mut current, older): (Vec<_>, Vec<_>) = self
             .listed_files()?
             .into_iter()
@@ -530,16 +644,17 @@ impl Inbox<'_> {
             return Err(unavailable("turn_prompt_file_count_exceeded"));
         }
         current.push(new);
-        let (mut kept, gone): (Vec<_>, Vec<_>) = older
+        let (mut kept, mut gone): (Vec<_>, Vec<_>) = older
             .into_iter()
             .partition(|old| old.task == self.task && old.cwd == self.cwd);
         let extra = kept.len().saturating_sub(KEPT_FILES);
-        for old in gone.iter().chain(&kept[..extra]) {
+        gone.extend(kept.drain(..extra));
+        kept.extend(current);
+        self.save(&kept)?;
+        for old in &gone {
             self.remove(old);
         }
-        kept.drain(..extra);
-        kept.extend(current);
-        self.save(&kept)
+        Ok(kept)
     }
 
     /// The folder ignores itself, so it never makes the work tree look changed.
@@ -565,27 +680,53 @@ impl Inbox<'_> {
 
     /// Publish only after writing and syncing a sibling file. A retry never
     /// mistakes a partly written staging file for a published prompt.
-    fn store_file(root: &dyn FilesystemBoundary, path: &Path, text: &str) -> Option<()> {
-        let destination = &mut *root.new_rename_destination(path).ok()?;
-        let temp = staging_path(path, text);
-        if let Some(identity) = root.stat(&temp).ok()? {
-            let file = root
-                .acquire_owned(&temp, &identity, "prompt-staging")
-                .ok()?;
-            let partial = root.read_bounded(&temp, text.len() + 1).ok()?;
-            if !text.as_bytes().starts_with(&partial) {
-                return None;
-            }
-            file.remove().ok()?;
-        }
-        let mut file = root.create_file(&temp, text.as_bytes(), file_mode()).ok()?;
-        if file
-            .sync()
-            .and_then(|()| file.rename(destination))
-            .and_then(|()| file.sync())
-            .is_err()
-        {
+    fn store_file(&self, root: &dyn FilesystemBoundary, name: &str, text: &str) -> Option<()> {
+        let path = Path::new(FOLDER).join(name);
+        let destination = &mut *root.new_rename_destination(&path).ok()?;
+        let temp = staging_path(&path, text);
+        // Leave unrelated bytes alone. A single alternate keeps a blocked
+        // staging name from stranding this turn without scanning the inbox.
+        let alternate = temp.with_extension("retry.pending");
+        let stage = [temp, alternate]
+            .into_iter()
+            .find(|candidate| match root.stat(candidate) {
+                Ok(None) => true,
+                Ok(Some(identity)) if identity.kind == EntryKind::File => {
+                    let Ok(file) = root.acquire_owned(candidate, &identity, "prompt-staging")
+                    else {
+                        return false;
+                    };
+                    file.read_bounded(text.len())
+                        .is_ok_and(|partial| text.as_bytes().starts_with(&partial))
+                        && file.remove().is_ok()
+                }
+                _ => false,
+            })?;
+        let mut file = root
+            .create_file(&stage, text.as_bytes(), file_mode())
+            .ok()?;
+        // Rotate only once the file is ready, but list it before publication
+        // so a crash after rename never leaves an untracked final file.
+        let listed = file.sync().and_then(|()| {
+            self.keep(Written {
+                cwd: self.cwd.to_path_buf(),
+                task: self.task.to_string(),
+                turn: self.turn.to_string(),
+                name: name.to_string(),
+                hash: hash(text.as_bytes()),
+            })
+        });
+        let Ok(mut listed) = listed else {
             let _ = file.remove();
+            return None;
+        };
+        if file.rename(destination).and_then(|()| file.sync()).is_err() {
+            // An ambiguous rename may already have installed the file.
+            // Only retract its entry when removal is confirmed.
+            if file.remove().is_ok() {
+                listed.pop();
+                let _ = self.save(&listed);
+            }
             return None;
         }
         Some(())
@@ -608,23 +749,16 @@ impl Inbox<'_> {
         let file = safe_name(&format!("{}--{}.md", safe(self.task), safe(name)));
         let shown = self.shown_path(&file);
         let path = Path::new(FOLDER).join(&file);
-        if root.stat(&path).ok()?.is_some() {
+        if let Some(identity) = root.stat(&path).ok()? {
             // The same turn prepared again finds its own file.
             return root
-                .read_bounded(&path, text.len() + 1)
+                .acquire_owned(&path, &identity, "prompt-overflow")
+                .ok()?
+                .read_bounded(text.len())
                 .is_ok_and(|bytes| bytes == text.as_bytes())
                 .then_some(shown);
         }
-        // Listed before it is written, so that nothing of ours goes unlisted.
-        self.keep(Written {
-            cwd: self.cwd.to_path_buf(),
-            task: self.task.to_string(),
-            turn: self.turn.to_string(),
-            name: file,
-            hash: hash(text.as_bytes()),
-        })
-        .ok()?;
-        Self::store_file(root.as_ref(), &path, text)?;
+        self.store_file(root.as_ref(), &file, text)?;
         Some(shown)
     }
 }
@@ -635,6 +769,9 @@ fn staging_path(path: &Path, text: &str) -> PathBuf {
 
 /// Every character a written file name may hold.
 fn safe_name(name: &str) -> String {
+    if matches!(name, "" | "." | "..") {
+        return "-".into();
+    }
     name.chars()
         .map(|c| match c {
             c if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') => c,
@@ -868,9 +1005,19 @@ fn fit_turn(
         let file = inbox
             .write(&format!("{id}-full-pack"), &full)
             .ok_or_else(|| unavailable("turn_prompt_pack_unavailable"))?;
-        rendered
-            .text
-            .push_str(&format!("\n... full pack ({} bytes) at {file}\nRead the full pack before you act. / 在採取行動前請閱讀完整內容。", full.len()));
+        let pointer = format!(
+            "\n... full pack ({} bytes) at {file}\nRead the full pack before you act. / 在採取行動前請閱讀完整內容。",
+            full.len()
+        );
+        // The pointer is part of the first page. Let the renderer keep
+        // its UTF-8 boundaries, tier ordering and separate dead-ends budget.
+        let ceiling = pack.pack_ceiling_bytes;
+        pack.pack_ceiling_bytes = ceiling
+            .checked_sub(pointer.len())
+            .ok_or_else(|| unavailable("turn_prompt_pack_unavailable"))?;
+        rendered = role_context::render_pack_with_prefix(pack, seat_fields);
+        pack.pack_ceiling_bytes = ceiling;
+        rendered.text.push_str(&pointer);
     }
     Ok(rendered)
 }

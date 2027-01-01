@@ -200,6 +200,29 @@ fn reviewer_rework_round_inlines_previous_verdict() {
 }
 
 #[test]
+fn advisory_reviewer_pack_omits_previous_verdict() {
+    let rig = review_rig();
+    rig.state
+        .project
+        .update("tasks", "t1", None, &mut |row| {
+            row.fields.insert(
+                "second_look_of".into(),
+                JsonValue::String("original".into()),
+            );
+            row.fields.insert(
+                "lastReworkFindings".into(),
+                JsonValue::String("prior secret finding".into()),
+            );
+            Ok(None)
+        })
+        .unwrap();
+    let text = run(&rig, "run1", false);
+    assert!(!text.contains("previous_verdict"), "{text}");
+    assert!(!text.contains("prior secret finding"), "{text}");
+    assert!(!text.contains("pack error"), "{text}");
+}
+
+#[test]
 fn reviewer_diff_text_inlined_under_cap() {
     let rig = review_rig();
     // SR-PM-03: use a valid 1000-char inline cap whose truncation line fits the 8192 B first page.
@@ -316,4 +339,30 @@ fn worker_pack_invalid_packs_policy_lines_use_defaults() {
     );
     assert!(text.contains(&"s".repeat(1000)), "{text}");
     assert!(!text.contains(&"s".repeat(8001)), "{text}");
+}
+
+#[test]
+fn reviewer_quoted_truncation_markers_do_not_require_a_prompt_file() {
+    let rig = review_rig();
+    let quoted = format!(
+        "{}9 bytes) x: rest at rest not stored",
+        wefton_session_rules::role_context::CEILING_MARKER_PREFIX
+    );
+    rig.state
+        .project
+        .update("tasks", "t1", None, &mut |row| {
+            row.fields
+                .insert("summary".into(), JsonValue::String(quoted.clone()));
+            Ok(None)
+        })
+        .unwrap();
+    let sent = run(&rig, "run1", false);
+    assert!(sent.contains(&quoted), "{sent}");
+    assert!(
+        rig.state
+            .project
+            .get("prompt-files", "a1")
+            .unwrap()
+            .is_none()
+    );
 }

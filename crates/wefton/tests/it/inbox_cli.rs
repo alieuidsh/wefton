@@ -356,6 +356,7 @@ fn inbox_says_a_broken_off_handover_goes_on_by_itself() {
         stdout.contains("goes on by itself at") && stdout.contains("try 2 of 4"),
         "the next start and its try are named: {stdout}"
     );
+    assert!(stdout.contains("第 2 次重試，共 4 次"), "{stdout}");
     assert!(
         !stdout.contains("will not start again by itself"),
         "no false final mark: {stdout}"
@@ -1830,6 +1831,30 @@ fn agentease_idle_seat_names_question_and_reply() {
         String::from_utf8(out.stdout).unwrap()
     };
     let answers = [list(true), list(false)];
+    let roster: serde_json::Value = serde_json::from_str(&answers[0]).unwrap();
+    let worker = roster["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "worker-1")
+        .unwrap();
+    assert_eq!(worker["busy"], true);
+    assert_eq!(worker["reason"], "agent_busy");
+    assert!(worker["turn"].is_null());
+    assert!(
+        worker["detail"]
+            .as_str()
+            .unwrap()
+            .contains("no current turn"),
+        "{worker}"
+    );
+    assert!(
+        answers[1].lines().any(|line| line.contains("worker-1")
+            && line.contains("no current turn")
+            && line.contains("leader question")),
+        "{}",
+        answers[1]
+    );
     store
         .update("tasks", "task-fail", None, &mut |row| {
             row.fields.insert("blocked".into(), JsonValue::Bool(false));
@@ -2290,6 +2315,293 @@ fn live_daemon(store: &impl StorePort) {
 }
 
 #[test]
+fn solo_held_work_waits_for_the_runner_without_a_fake_start_or_completion() {
+    use wefton_contracts::request::{COLLECTION, Hold, Kind, Row, State};
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    live_daemon(&store);
+    let root = dir.path().to_str().unwrap();
+    store
+        .insert(
+            "tasks",
+            &InsertRecord {
+                id: "task-solo".into(),
+                fields: BTreeMap::from([
+                    ("projectId".into(), text(PROJECT)),
+                    ("state".into(), text("ASSIGNED")),
+                    ("assignee".into(), text("worker-1")),
+                ]),
+            },
+        )
+        .unwrap();
+    let request = Row {
+        id: "msg-solo".into(),
+        project_id: PROJECT.into(),
+        task_id: Some("task-solo".into()),
+        agent_id: "worker-1".into(),
+        kind: Kind::Work,
+        state: State::Held,
+        hold: Some(Hold {
+            cause: "quota".into(),
+            until_ms: Some(1_990_000_000_000),
+        }),
+        ..Row::default()
+    };
+    store
+        .insert(
+            COLLECTION,
+            &wefton_feature_ports::request::encode(&request).unwrap(),
+        )
+        .unwrap();
+    let show_task = || {
+        inbox(&[
+            "task",
+            "show",
+            "task-solo",
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:test",
+            "--data-dir",
+            root,
+        ])
+    };
+    let show = show_task();
+    let shown = String::from_utf8_lossy(&show.stdout);
+    assert!(
+        show.status.success()
+            && shown.contains("held until")
+            && shown.contains(&format!(
+                "next: wefton runner status --project {PROJECT} --actor human:test --data-dir"
+            ))
+            && !shown.contains("wefton task report"),
+        "{show:?}"
+    );
+    let wait = wait_as_leader(root);
+    let waiting = String::from_utf8_lossy(&wait.stdout);
+    assert!(
+        waiting.contains("open msg-solo - task task-solo") && !waiting.contains("1970-01-01"),
+        "{wait:?}"
+    );
+    let early = inbox(&[
+        "review",
+        "verify",
+        "--task",
+        "task-solo",
+        "--project",
+        PROJECT,
+        "--actor",
+        "human:test",
+        "--data-dir",
+        root,
+    ]);
+    let next = String::from_utf8_lossy(&early.stderr);
+    assert!(
+        next.contains("next: wefton task show task-solo") && !next.contains("wefton review assign"),
+        "{early:?}"
+    );
+
+    // The reset lifts the hold before the runner takes the same request.
+    r3_change(&store, COLLECTION, "msg-solo", "hold", JsonValue::Null);
+    r3_change(&store, COLLECTION, "msg-solo", "state", text("queued"));
+    let queued = show_task();
+    let shown = String::from_utf8_lossy(&queued.stdout);
+    assert!(
+        shown.contains("next: wefton runner status") && !shown.contains("task report"),
+        "{queued:?}"
+    );
+    store.delete("runner-control", PROJECT, None).unwrap();
+    let stopped = show_task();
+    let shown = String::from_utf8_lossy(&stopped.stdout);
+    assert!(
+        shown.contains("next: wefton runner start")
+            && shown.matches("wefton runner start").count() == 1
+            && !shown.contains("runner status")
+            && !shown.contains("task report"),
+        "{stopped:?}"
+    );
+    // Once there is no request to start or inspect, the leader can wait
+    // for the assigned worker instead of reporting on its behalf.
+    store.delete(COLLECTION, "msg-solo", None).unwrap();
+    let assigned = inbox(&[
+        "task",
+        "show",
+        "task-solo",
+        "--project",
+        PROJECT,
+        "--actor",
+        "agent:leader-1",
+        "--data-dir",
+        root,
+    ]);
+    let shown = String::from_utf8_lossy(&assigned.stdout);
+    assert!(assigned.status.success(), "{assigned:?}");
+    assert!(shown.contains("next: wefton wait --project"), "{shown}");
+    assert!(
+        shown.contains("--actor agent:leader-1 --agent worker-1 --timeout 30"),
+        "{shown}"
+    );
+    assert!(!shown.contains("wefton task report"), "{shown}");
+}
+
+#[test]
+fn solo_quota_notice_suggests_status_without_a_reply_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    seed_leader_message(&store, "msg-quota", 1, "Waiting for reset");
+    r3_change(&store, "messages", "msg-quota", "type", text("INFO"));
+    r3_change(
+        &store,
+        "messages",
+        "msg-quota",
+        "body",
+        JsonValue::Object(BTreeMap::from([
+            ("reason".into(), text("QUOTA_WAIT")),
+            ("text".into(), text("Waiting for reset")),
+        ])),
+    );
+    let root = dir.path().to_str().unwrap();
+    for output in [
+        inbox_stdout(root),
+        String::from_utf8(wait_as_leader(root).stdout).unwrap(),
+    ] {
+        assert!(
+            output.contains("Waiting for reset")
+                && output.contains("wefton runner status")
+                && !output.contains("wefton message send"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn solo_queued_review_keeps_its_assignment_while_waiting_for_pickup() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    live_daemon(&store);
+    store
+        .insert(
+            "tasks",
+            &InsertRecord {
+                id: "task-review".into(),
+                fields: BTreeMap::from([
+                    ("projectId".into(), text(PROJECT)),
+                    ("state".into(), text("REPORTED")),
+                    ("assignee".into(), text("worker-1")),
+                    ("reviewerAgentId".into(), text("worker-2")),
+                    ("reviewRequestMessageId".into(), text("msg-review")),
+                ]),
+            },
+        )
+        .unwrap();
+    store
+        .insert(
+            "messages",
+            &InsertRecord {
+                id: "msg-review".into(),
+                fields: BTreeMap::from([
+                    ("project_id".into(), text(PROJECT)),
+                    ("task_id".into(), text("task-review")),
+                    ("to".into(), text("worker-2")),
+                    ("type".into(), text("REVIEW_REQUEST")),
+                    ("delivery_state".into(), text("QUEUED")),
+                ]),
+            },
+        )
+        .unwrap();
+    let root = dir.path().to_str().unwrap();
+    let out = inbox(&[
+        "review",
+        "verify",
+        "--task",
+        "task-review",
+        "--project",
+        PROJECT,
+        "--actor",
+        "human:test",
+        "--data-dir",
+        root,
+    ]);
+    let verify = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        verify.contains("next: wefton runner status")
+            && verify.contains("--data-dir")
+            && !verify.contains("wefton review assign"),
+        "{out:?}"
+    );
+    // The reply and the verdict are separate writes. A kept answer for
+    // this request still has to be applied, even after a runner restart.
+    r3_change(
+        &store,
+        "messages",
+        "msg-review",
+        "delivery_state",
+        text("ACKNOWLEDGED"),
+    );
+    store
+        .insert(
+            "settled-replies",
+            &InsertRecord {
+                id: "reply-solo".into(),
+                fields: BTreeMap::from([
+                    ("project_id".into(), text(PROJECT)),
+                    ("agent_id".into(), text("worker-2")),
+                    ("message_id".into(), text("msg-review")),
+                    ("turn_id".into(), text("turn-solo")),
+                ]),
+            },
+        )
+        .unwrap();
+    store
+        .insert(
+            "turn-intents",
+            &InsertRecord {
+                id: "turn-solo".into(),
+                fields: BTreeMap::from([
+                    ("projectId".into(), text(PROJECT)),
+                    ("agentId".into(), text("worker-2")),
+                    ("messageId".into(), text("msg-review")),
+                    ("role".into(), text("reviewer")),
+                ]),
+            },
+        )
+        .unwrap();
+    let pending = inbox_stdout(root);
+    assert!(
+        pending.contains("no verdict yet") && !pending.contains("wefton review assign"),
+        "{pending}"
+    );
+    let task = inbox(&[
+        "task",
+        "show",
+        "task-review",
+        "--project",
+        PROJECT,
+        "--actor",
+        "human:test",
+        "--data-dir",
+        root,
+    ]);
+    assert!(
+        String::from_utf8_lossy(&task.stdout).contains("next: wefton review verify"),
+        "{task:?}"
+    );
+    r3_change(
+        &store,
+        "turn-intents",
+        "turn-solo",
+        "messageId",
+        text("another-request"),
+    );
+    let stalled = inbox_stdout(root);
+    assert!(stalled.contains("wefton review assign"), "{stalled}");
+}
+
+#[test]
 fn leadsees_stopped_request_wins_over_a_live_runner_and_stale_runs() {
     use wefton_contracts::request::{COLLECTION, Kind, Row, State, Stop};
     let dir = tempfile::tempdir().unwrap();
@@ -2391,6 +2703,14 @@ fn leadsees_stopped_request_wins_over_a_live_runner_and_stale_runs() {
                     "{command:?} {state} json={json} {}",
                     all.chars().take(2200).collect::<String>()
                 );
+                if command[0] == "inbox" && !json {
+                    assert!(all.contains("重試 4 次均無進展"), "{all}");
+                    assert_eq!(
+                        all.matches("wefton message retry req-review").count(),
+                        1,
+                        "{all}"
+                    );
+                }
                 if json {
                     serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
                 }
@@ -3021,9 +3341,23 @@ fn leadsees_outside_text_matrix_and_executable_commands() {
         "review_{}",
         &wefton_foundation::sha256_hex(b"msg-review-1")[..32]
     );
-    for key in ["repairRefused", "summary", "findings", "report", "comment"] {
-        r3_change(&store, "review-records", &review, key, text(&attack(key)));
-    }
+    // Build each large record in one update. No command observes the
+    // intermediate fields, and rewriting each growing row dominates setup.
+    let seed_fields = |collection: &str, id: &str, keys: &[&str]| {
+        store
+            .update(collection, id, None, &mut |row| {
+                for &key in keys {
+                    row.fields.insert(key.into(), text(&attack(key)));
+                }
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+    };
+    seed_fields(
+        "review-records",
+        &review,
+        &["repairRefused", "summary", "findings", "report", "comment"],
+    );
     store
         .insert(
             "turn-continuations",
@@ -3087,28 +3421,30 @@ fn leadsees_outside_text_matrix_and_executable_commands() {
     }
     let name = attack("seat");
     r3_change(&store, "agents", "worker-1", "name", text(&name));
-    for key in [
-        "description",
-        "lastReworkFindings",
-        "wholeQuestionReply",
-        "summary",
-        "brief",
-        "title",
-        "newField",
-        "instructions",
-        "findings",
-        "notes",
-        "reviewSummary",
-        "failure",
-        "reason",
-        "path",
-        "fileName",
-        "vendor",
-        "reply",
-        "lastReport",
-    ] {
-        r3_change(&store, "tasks", "task-blocked", key, text(&attack(key)));
-    }
+    seed_fields(
+        "tasks",
+        "task-blocked",
+        &[
+            "description",
+            "lastReworkFindings",
+            "wholeQuestionReply",
+            "summary",
+            "brief",
+            "title",
+            "newField",
+            "instructions",
+            "findings",
+            "notes",
+            "reviewSummary",
+            "failure",
+            "reason",
+            "path",
+            "fileName",
+            "vendor",
+            "reply",
+            "lastReport",
+        ],
+    );
     r3_change(
         &store,
         "tasks",
@@ -3905,4 +4241,327 @@ fn leaselife_r5_dead_lease_cannot_claim_leader_notices() {
         );
         assert_eq!(deliver_page(&store).len(), 1);
     }
+}
+
+fn watch_queue(dir: &std::path::Path, actor: &str, extra: &[&str]) -> serde_json::Value {
+    let mut words = vec![
+        "wait",
+        "--project",
+        PROJECT,
+        "--actor",
+        actor,
+        "--timeout",
+        "1",
+        "--json",
+    ];
+    words.extend_from_slice(extra);
+    let out = crate::harness::ext::run_wefton(dir, &words);
+    assert!(
+        matches!(out.status.code(), Some(0 | 3)),
+        "{}",
+        out.stderr_str()
+    );
+    serde_json::from_str(&out.stdout_str()).unwrap()
+}
+
+#[test]
+fn wait_selects_the_watched_notice_before_paging() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    for n in 0..64 {
+        let change =
+            wefton_state_ports::leader_inbox::enqueue(&store, PROJECT, note("stall_notice", n))
+                .unwrap();
+        store.commit_batch(&[change]).unwrap();
+    }
+    r3_notice(&store, "spawn_failed", "late", "watched seat failed");
+    let page = watch_queue(dir.path(), "human:test", &["--agent", "worker-1"]);
+    assert_eq!(page["open"][0]["id"], "late", "{page}");
+    assert_eq!(page["open"].as_array().unwrap().len(), 1);
+    assert_eq!(page["openMore"], 0);
+    assert_eq!(wefton_state_ports::leader_inbox::peek(&store, PROJECT).1, 1);
+}
+
+#[test]
+fn wait_does_not_wake_the_leader_for_an_excluded_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    r3_notice(&store, "spawn_failed", "late", "watched seat failed");
+    let page = watch_queue(dir.path(), "agent:leader-1", &["--agent", "worker-1"]);
+    assert_eq!(page["timeout"], true, "{page}");
+    assert_eq!(page["events"], serde_json::json!([]));
+    assert_eq!(page["open"], serde_json::json!([]));
+    let next = watch_queue(dir.path(), "agent:leader-1", &[]);
+    assert_eq!(next["events"][0]["record"]["id"], "late");
+}
+
+#[test]
+fn wait_by_seat_name_finds_the_workers_question() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let store = open_file_store(options(dir.path().join("projects").join(PROJECT)));
+    seed_leader(&store);
+    r3_change(&store, "agents", "worker-1", "name", text("Reader"));
+    let named = watch_queue(dir.path(), "human:test", &["--agent", "reader"]);
+    let by_id = watch_queue(dir.path(), "human:test", &["--agent", "worker-1"]);
+    assert!(
+        by_id["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "task-blocked")
+    );
+    assert_eq!(named["open"], by_id["open"]);
+}
+
+#[test]
+fn wait_resuming_after_a_run_watch_does_not_repeat_delivered_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    seed_leader_message(&store, "letter", 1, "question during a run");
+    let first = watch_queue(
+        dir.path(),
+        "agent:leader-1",
+        &["--since", "0", "--for", "run"],
+    );
+    assert_eq!(first["open"][0]["id"], "letter");
+    assert_eq!(delivery_state(&store, "letter"), Some(text("ACKNOWLEDGED")));
+    seed_leader_message(&store, "next-letter", 2, "a different question");
+    let next = watch_queue(
+        dir.path(),
+        "agent:leader-1",
+        &["--since", first["cursor"].as_str().unwrap()],
+    );
+    assert_eq!(next["open"][0]["id"], "next-letter", "{next}");
+    assert!(
+        !next.to_string().contains("question during a run"),
+        "{next}"
+    );
+    assert_eq!(
+        delivery_state(&store, "next-letter"),
+        Some(text("ACKNOWLEDGED"))
+    );
+    for actor in ["agent:leader-1", "human:test"] {
+        let history = watch_queue(dir.path(), actor, &["--since", "0", "--for", "message"]);
+        assert_eq!(history["events"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn wait_delivers_only_the_latest_step_of_a_stuck_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    seed_leader_message(&store, "stuck", 1, "stuck message");
+    r3_change(&store, "messages", "stuck", "to", text("worker-2"));
+    r3_notice(&store, "timer_alert", "message:stuck:15", "first reminder");
+    r3_notice(&store, "timer_alert", "message:stuck:30", "second reminder");
+    let page = watch_queue(dir.path(), "agent:leader-1", &[]);
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+    assert_eq!(page["events"][0]["record"]["id"], "message:stuck:30");
+    assert!(
+        wefton_state_ports::leader_inbox::peek_result(&store, PROJECT)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    r3_notice(&store, "timer_alert", "message:stuck:60", "next reminder");
+    let next = watch_queue(
+        dir.path(),
+        "agent:leader-1",
+        &["--since", page["cursor"].as_str().unwrap()],
+    );
+    assert_eq!(next["events"][0]["record"]["id"], "message:stuck:60");
+    assert_eq!(delivery_state(&store, "stuck"), Some(text("QUEUED")));
+}
+
+#[test]
+fn timer_receipt_keeps_a_step_that_arrived_after_display() {
+    use wefton_state_ports::leader_inbox::{peek_result, plan_seen};
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    seed_leader_message(&store, "stuck", 1, "stuck message");
+    r3_change(&store, "messages", "stuck", "to", text("worker-2"));
+    r3_notice(&store, "timer_alert", "message:stuck:15", "first reminder");
+    r3_notice(&store, "timer_alert", "message:stuck:30", "second reminder");
+    let (page, _) = peek_result(&store, PROJECT).unwrap();
+    assert_eq!(page.len(), 1);
+    r3_notice(&store, "timer_alert", "message:stuck:60", "later reminder");
+    let mut writes = Vec::new();
+    plan_seen(&store, PROJECT, &[&page[0]], 0, &[], &mut writes).unwrap();
+    store.commit_batch(&writes).unwrap();
+    let next = watch_queue(dir.path(), "agent:leader-1", &[]);
+    assert_eq!(next["events"][0]["record"]["id"], "message:stuck:60");
+    assert!(peek_result(&store, PROJECT).unwrap().0.is_empty());
+}
+
+#[test]
+fn wait_coalesces_timer_steps_on_opposite_sides_of_a_page_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    seed_leader_message(&store, "stuck", 1, "stuck message");
+    r3_change(&store, "messages", "stuck", "to", text("worker-2"));
+    r3_notice(&store, "timer_alert", "message:stuck:15", "old alert");
+    for n in 0..63 {
+        let change =
+            wefton_state_ports::leader_inbox::enqueue(&store, PROJECT, note("stall_notice", n))
+                .unwrap();
+        store.commit_batch(&[change]).unwrap();
+    }
+    r3_notice(&store, "timer_alert", "message:stuck:30", "new alert");
+    let page = watch_queue(dir.path(), "agent:leader-1", &[]);
+    assert!(!page.to_string().contains("old alert"), "{page}");
+    assert_eq!(page["openMore"], 44);
+    let (pending, more) = wefton_state_ports::leader_inbox::peek_result(&store, PROJECT).unwrap();
+    assert_eq!(more, 0);
+    assert_eq!(pending.len(), 44);
+    assert_eq!(pending.last().unwrap().text, "new alert");
+}
+
+#[test]
+fn inbox_review_timers_expire_with_the_wait_they_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = empty_project(dir.path());
+    seed_leader(&store);
+    let one = JsonValue::Number(JsonNumber::Unsigned(1));
+    for (task, kind) in [("seat", "seat_wait"), ("pass", "unpromoted_pass")] {
+        let mut fields = BTreeMap::from([
+            ("projectId".into(), text(PROJECT)),
+            ("state".into(), text("REPORTED")),
+            ("assignee".into(), text("worker-1")),
+            ("reportRevision".into(), one.clone()),
+        ]);
+        if task == "seat" {
+            fields.insert(
+                "reviewSeatWait".into(),
+                JsonValue::Object(BTreeMap::from([
+                    ("reason".into(), text("no seat of another vendor")),
+                    ("since".into(), one.clone()),
+                    ("revision".into(), one.clone()),
+                ])),
+            );
+        } else {
+            fields.insert(
+                "reviews".into(),
+                JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+                    ("reviewerAgentId".into(), text("worker-2")),
+                    ("reportRevision".into(), one.clone()),
+                    ("verdict".into(), text("PASS")),
+                ]))]),
+            );
+        }
+        store
+            .insert(
+                "tasks",
+                &InsertRecord {
+                    id: task.into(),
+                    fields,
+                },
+            )
+            .unwrap();
+        for step in [30, 270] {
+            r3_notice(
+                &store,
+                "timer_alert",
+                &format!("{kind}:{task}:1:{step}"),
+                &format!("waiting for {task} {step}"),
+            );
+        }
+    }
+    let inbox = || {
+        let out = crate::harness::ext::run_wefton(
+            dir.path(),
+            &["inbox", "--actor", "human:test", "--project", PROJECT],
+        );
+        assert!(out.status.success(), "{}", out.stderr_str());
+        out.stdout_str()
+    };
+    let open = inbox();
+    assert!(open.contains("waiting for seat 270") && open.contains("waiting for pass 270"));
+    r3_change(&store, "tasks", "seat", "reviewerAgentId", text("worker-2"));
+    r3_change(&store, "tasks", "pass", "integratedBatch", text("batch-1"));
+    let after = inbox();
+    assert!(
+        !after.contains("waiting for seat") && !after.contains("waiting for pass"),
+        "{after}"
+    );
+    assert!(
+        !open.contains("waiting for seat 30") && !open.contains("waiting for pass 30"),
+        "{open}"
+    );
+    r3_change(&store, "tasks", "seat", "reviewerAgentId", text(""));
+    r3_change(
+        &store,
+        "tasks",
+        "seat",
+        "reportRevision",
+        JsonValue::Number(JsonNumber::Unsigned(2)),
+    );
+    assert!(!inbox().contains("waiting for seat"));
+    r3_change(&store, "tasks", "seat", "reportRevision", one.clone());
+    assert!(inbox().contains("waiting for seat"));
+    r3_change(
+        &store,
+        "tasks",
+        "seat",
+        "reviews",
+        JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+            ("reportRevision".into(), one),
+            ("verdict".into(), text("PASS")),
+        ]))]),
+    );
+    assert!(!inbox().contains("waiting for seat"));
+    r3_change(&store, "tasks", "seat", "reviews", JsonValue::Array(vec![]));
+    r3_change(&store, "tasks", "seat", "state", text("CANCELLED"));
+    assert!(!inbox().contains("waiting for seat"));
+}
+
+#[test]
+fn agentease_list_keeps_seats_when_questions_exceed_the_scan_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    fail_fixture(dir.path());
+    let store = open_file_store(options(dir.path().join("projects").join(PROJECT)));
+    for n in 0..1025 {
+        store
+            .insert(
+                "tasks",
+                &InsertRecord {
+                    id: format!("blocked-{n}"),
+                    fields: BTreeMap::from([
+                        ("projectId".into(), text(PROJECT)),
+                        ("state".into(), text("ASSIGNED")),
+                        ("assignee".into(), text("worker-1")),
+                        ("blocked".into(), JsonValue::Bool(true)),
+                    ]),
+                },
+            )
+            .unwrap();
+    }
+    let out = crate::harness::ext::run_wefton(
+        dir.path(),
+        &[
+            "agent",
+            "list",
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:op",
+            "--json",
+        ],
+    );
+    assert!(out.status.success(), "{}", out.stderr_str());
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(result["warning"].as_str().unwrap().contains("questions"));
+    assert!(
+        result["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == "worker-1")
+    );
 }

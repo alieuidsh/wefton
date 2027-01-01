@@ -8,7 +8,7 @@ After RISKS, add one more field:
 
 PROPOSALS: <none, or one line per request, each starting `Proposal:`: a skill to approve (`Proposal: skill <its folder in your worktree>: <why>`; the folder holds a SKILL.md), an MCP server to approve (what, source, why) or a study to dispatch; repeat a request in BLOCKERS when the task depends on it>
 
-If the task is too big, stop now. Ask once, for example `wefton task ask "Too big. Should I implement the parser and write the guide, or only implement the parser?"` Wait for the leader to answer before doing more work.
+Ordered work is not too big: start with the first part, commit each finished step, and continue. A PARTIAL with finished commits and the remaining work named is a good turn; the next turn starts automatically. Ask for a split only when parts need different people, contradict each other, or the brief’s own limit cannot hold. Start with “Too big”, name the parts and wait; never ask the same question again after an answer.
 
 When the task cannot finish without an input or a decision from the leader (an approval, a missing file, a reading that changes the result), do every independent part first, then run `wefton task ask "<what you need>"`, give the fields with status PARTIAL BLOCKED, and write no TASK_REPORT line. The task stays open and you continue when the answer arrives.
 

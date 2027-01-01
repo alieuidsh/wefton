@@ -165,11 +165,11 @@ fn assert_checks_hint(fixture: &Fixture, result: &Value, lang: &str, extra: &str
     );
     let expected = if lang == "zh-TW" {
         format!(
-            "找不到測試：除非任務指定要執行的指令，否則只有審查者會檢視成果。已搜尋 {markers}.{extra} 請在 checks.json 中定義檢查（見 docs/checks.zh-TW.md），然後執行 {set}"
+            "未設定專案檢查：除非任務指定要執行的指令，否則只有審查者會檢視成果。已搜尋 {markers}.{extra} 請在 checks.json 中定義檢查（見 docs/checks.zh-TW.md），然後執行 {set}"
         )
     } else {
         format!(
-            "no tests found: only a reviewer looks at the work, unless a task says what to run. Looked for {markers}.{extra} Describe your checks in checks.json (see docs/checks.md), then run {set}"
+            "no project checks configured: only a reviewer looks at the work, unless a task says what to run. Looked for {markers}.{extra} Describe your checks in checks.json (see docs/checks.md), then run {set}"
         )
     };
     assert_eq!(result["checksHint"], expected, "{result}");
@@ -222,20 +222,25 @@ fn show_checks(fixture: &Fixture, project: &str) -> Value {
 }
 
 fn wait_for_trial(fixture: &Fixture, project: &str) -> Value {
+    // Poll the producer's committed row, then verify the answer through
+    // the installed command once. A long trial used to start dozens of CLIs.
+    let store = store(&fixture.data);
     let until = Instant::now() + Duration::from_secs(60);
     loop {
-        let shown = show_checks(fixture, project);
-        if shown["checksTrial"]
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty())
+        let row = store.get("projects", project).unwrap().unwrap();
+        if matches!(row.fields.get("checkTrials"), Some(JsonValue::Object(trials)) if !trials.is_empty())
         {
+            let shown = show_checks(fixture, project);
+            assert!(
+                shown["checksTrial"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty()),
+                "{shown}"
+            );
             return shown;
         }
-        assert!(
-            Instant::now() < until,
-            "no background trial for {project}: {shown}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(Instant::now() < until, "no background trial for {project}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -272,6 +277,11 @@ fn real_iso_firstsetup_open_resumes_an_interrupted_copy() {
         let opened = opened(run_open_args(&fixture, "en", args, |_| {}));
         assert_eq!(opened["id"], before[0].id, "{phase}");
         assert_eq!(
+            opened["warnings"].to_string().contains("partial copies"),
+            phase != "published",
+            "{phase}: {opened}"
+        );
+        assert_eq!(
             store(&fixture.data)
                 .list("projects", &|_| true)
                 .unwrap()
@@ -293,7 +303,9 @@ fn real_iso_firstsetup_open_resumes_an_interrupted_copy() {
 #[cfg(target_arch = "x86_64")]
 fn real_iso_firstsetup_open_returns_before_normal_trial() {
     let fixture = setup_real(|repo| {
-        fs::write(repo.join("test.sh"), "sleep 10\nexit 0\n").unwrap();
+        // Keep the real nine-second measurement below, with a little
+        // headroom for millisecond rounding.
+        fs::write(repo.join("test.sh"), "sleep 9.1\nexit 0\n").unwrap();
     });
     let start = Instant::now();
     let first = opened(run_open(&fixture, "en", None));
@@ -394,6 +406,87 @@ fn real_iso_detect_npm_test() {
     );
     no_check(&fixture, &result);
     assert!(!result.to_string().contains("PRIVATE_FIXTURE_CONTENT"));
+}
+
+#[test]
+#[cfg(feature = "test-runtime")]
+fn real_iso_pnpm_workspace_uses_shared_lock_on_selected_main() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let fixture = setup(|repo| {
+        fs::write(repo.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+        fs::write(
+            repo.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .unwrap();
+        fs::create_dir_all(repo.join("packages/app")).unwrap();
+        fs::write(repo.join("packages/app/package.json"), PACKAGE).unwrap();
+    });
+    super::git(&fixture.repo, &["branch", "release"]);
+    super::git(&fixture.repo, &["rm", "-q", "pnpm-workspace.yaml"]);
+    super::git(
+        &fixture.repo,
+        &["commit", "-qm", "remove workspace on topic"],
+    );
+    let bin = fixture.root.join("bin");
+    for tool in ["pnpm", "npm"] {
+        wefton_testkit::exec_fixture::write_executable(
+            &bin.join(tool),
+            b"#!/bin/sh\nexit 0\n",
+            0o755,
+        )
+        .unwrap();
+    }
+    let mut args = super::open_args(&fixture.flags());
+    args.extend(["--main-branch".into(), "release".into()]);
+    let first = opened(run_open_args(&fixture, "en", args, |command| {
+        command.env("WEFTON_TEST_CHECK_TOOLS", &bin);
+    }));
+    let trial = wait_for_trial(&fixture, first["id"].as_str().unwrap());
+    assert_eq!(first["requiredChecks"], json!(["test-packages-app"]));
+    assert_eq!(trial["checksTrial"][0]["cwd"], "packages/app");
+    assert_eq!(trial["checksTrial"][0]["argv"], json!(["pnpm", "test"]));
+    assert!(!fixture.repo.join("pnpm-workspace.yaml").exists());
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn real_iso_pnpm_workspace_keeps_missing_tool_beside_shell_check() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let fixture = setup(|repo| {
+        fs::write(repo.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+        fs::write(
+            repo.join("pnpm-workspace.yaml"),
+            "packages: ['packages/*']\n",
+        )
+        .unwrap();
+        fs::create_dir_all(repo.join("packages/app")).unwrap();
+        fs::write(repo.join("packages/app/package.json"), PACKAGE).unwrap();
+        fs::write(repo.join("test.sh"), "exit 0\n").unwrap();
+    });
+    let result = opened(run_open(&fixture, "en", None));
+    wait_for_trial(&fixture, result["id"].as_str().unwrap());
+    let hint = result["checksHint"].as_str().unwrap();
+    assert!(
+        hint.contains("test (sh ./test.sh)") && hint.contains("trial running"),
+        "{hint}"
+    );
+    assert_eq!(
+        hint.matches("wefton project checks set").count(),
+        1,
+        "{hint}"
+    );
+    if wefton_review::verify_checks::host_check_tool_available("pnpm") {
+        assert!(hint.contains("pnpm test (packages/app)"), "{hint}");
+    } else {
+        assert!(hint.contains("does not provide pnpm"), "{hint}");
+        assert_eq!(result["requiredChecks"], json!(["test"]));
+    }
+    assert!(!hint.contains("no tests found") && !hint.contains("PRIVATE_FIXTURE_CONTENT"));
 }
 
 #[test]
@@ -730,9 +823,10 @@ fn real_iso_detect_none() {
     let entry = &status["checksNone"][0];
     assert_eq!(entry["project"], json!(id), "{status}");
     assert!(
-        entry["message"].as_str().is_some_and(
-            |message| message.contains("no tests found") && message.contains("checks.json")
-        ),
+        entry["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("no project checks configured")
+                && message.contains("checks.json")),
         "{status}"
     );
     assert!(
@@ -781,7 +875,43 @@ fn real_iso_open_file_wins_over_detection() {
 }
 
 #[test]
-fn real_iso_d34_explicit_file_cannot_enable_cargo_projection() {
+fn real_iso_explicit_cargo_file_accepted_with_toolchain() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let fixture = setup(|repo| fs::write(repo.join("Cargo.toml"), "[workspace]").unwrap());
+    // The child opens with this home, so its toolchain probe finds the
+    // fixture exactly as detection's does: one rule for both.
+    let rustup = fixture.root.join("home/.rustup");
+    let toolchain = rustup.join("toolchains/stable-fixture");
+    fs::create_dir_all(toolchain.join("lib/rustlib")).unwrap();
+    fs::create_dir(toolchain.join("bin")).unwrap();
+    fs::write(
+        rustup.join("settings.toml"),
+        "default_toolchain = \"stable-fixture\"",
+    )
+    .unwrap();
+    for tool in ["cargo", "rustc"] {
+        wefton_testkit::exec_fixture::write_executable(
+            &toolchain.join("bin").join(tool),
+            b"#!/bin/sh\nexit 0\n",
+            0o755,
+        )
+        .unwrap();
+    }
+    let file = fixture.root.join("explicit.json");
+    fs::write(&file, r#"{"test":{"argv":["cargo","test","--offline"]}}"#).unwrap();
+    let result = opened(run_open(&fixture, "en", Some(&file)));
+    assert_eq!(result["checksSource"], "file");
+    assert_eq!(result["requiredChecks"], json!(["test"]));
+    assert_eq!(
+        policy(&fixture, &result)["sandbox_checks"]["test"]["argv"],
+        json!(["cargo", "test", "--offline"])
+    );
+}
+
+#[test]
+fn real_iso_explicit_cargo_file_refused_without_toolchain() {
     if skip_unmapped_root() {
         return;
     }
@@ -791,9 +921,13 @@ fn real_iso_d34_explicit_file_cannot_enable_cargo_projection() {
     let output = run_open(&fixture, "en", Some(&file));
     assert!(
         !output.status.success(),
-        "explicit Cargo bypassed detection"
+        "cargo without a toolchain is refused"
     );
-    assert!(stderr(&output).contains("executable is not provided by the installed check image"));
+    let message = stderr(&output);
+    assert!(
+        message.contains("`cargo`") && message.contains("rustup toolchain install stable"),
+        "refusal names the tool and the remedy: {message}"
+    );
     assert!(
         store(&fixture.data)
             .list("projects", &|_| true)
@@ -812,7 +946,13 @@ fn real_iso_open_file_rejects_unavailable_executable() {
     fs::write(&file, r#"{"test":{"argv":["npm","test"]}}"#).unwrap();
     let output = run_open(&fixture, "en", Some(&file));
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("executable is not provided by the installed check image"));
+    let message = stderr(&output);
+    assert!(
+        message.contains("`npm`")
+            && message.contains("/usr/bin")
+            && message.contains("system package manager"),
+        "refusal names the tool, its lookup and the remedy: {message}"
+    );
     assert!(
         store(&fixture.data)
             .list("projects", &|_| true)
@@ -872,13 +1012,13 @@ fn real_iso_open_detects_shell_check_stored_and_audited() {
     assert_eq!(result["requiredChecks"], json!(["test"]));
     let hint = result["checksHint"].as_str().unwrap();
     assert!(
-        hint.starts_with("found your tests: ")
+        hint.starts_with("Found Cargo.toml.")
             && hint.contains("test (sh ./test.sh)")
             && hint.contains("trial running")
             && hint.contains("wefton project checks set"),
         "{hint}"
     );
-    assert_eq!(result["checksHintReason"], "checks_detected");
+    assert_eq!(result["checksHintReason"], "rust_toolchain_missing");
     let trial = wait_for_trial(&fixture, result["id"].as_str().unwrap());
     assert_eq!(trial["requiredChecks"], json!(["test"]), "{trial}");
     let policy = policy(&fixture, &result);
@@ -1589,9 +1729,10 @@ fn real_iso_checkfind_none_task_create_once_and_typed_set() {
         .cloned()
         .unwrap();
     assert!(
-        entry["message"].as_str().is_some_and(
-            |message| message.contains("no tests found") && message.contains("checks.json")
-        ),
+        entry["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("no project checks configured")
+                && message.contains("checks.json")),
         "{entry}"
     );
     let typed = entry["command"]
@@ -1787,7 +1928,21 @@ fn real_iso_task_create_names_failed_sibling_of_passed_check() {
 #[test]
 fn real_iso_checkgap_running_trial_is_required_and_silent_in_answers() {
     let fixture = setup_real(|repo| {
-        fs::write(repo.join("test.sh"), "#!/bin/sh\nsleep 15\n").unwrap();
+        // Only the trial's private working copy creates this file. Stay
+        // running through both commands, even on a loaded host.
+        fs::write(
+            repo.join("test.sh"),
+            r#"#!/bin/sh
+: > trial-waiting || exit 1
+i=0
+while [ ! -s trial-waiting ]; do
+    i=$((i + 1))
+    [ "$i" -lt 600 ] || exit 1
+    sleep 0.05 || exit 1
+done
+"#,
+        )
+        .unwrap();
     });
     let first = opened(run_open(&fixture, "en", None));
     let id = first["id"].as_str().unwrap().to_owned();
@@ -1796,6 +1951,33 @@ fn real_iso_checkgap_running_trial_is_required_and_silent_in_answers() {
     assert_eq!(first["requiredChecks"], json!(["test"]), "{first}");
     let hint = first["checksHint"].as_str().unwrap();
     assert!(hint.contains("trial running"), "{hint}");
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let tmp = fixture.data.join("tmp");
+    let mut release = loop {
+        if let Some(file) = fs::read_dir(&tmp)
+            .into_iter()
+            .flatten()
+            .take(64)
+            .filter_map(Result::ok)
+            .find_map(|entry| {
+                let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                let dir = open(entry.path(), flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
+                let fd = openat(
+                    dir,
+                    "trial-waiting",
+                    flags | OFlags::WRONLY | OFlags::NONBLOCK,
+                    Mode::empty(),
+                )
+                .ok()?;
+                Some(fs::File::from(fd))
+            })
+        {
+            break file;
+        }
+        assert!(Instant::now() < deadline, "the trial never started");
+        std::thread::sleep(Duration::from_millis(20));
+    };
     // Task create and status stay silent: the check will run, nothing
     // needs the leader's word.
     let made = create_task(&fixture, &id, R5_BRIEF, "r5-run-1");
@@ -1814,6 +1996,7 @@ fn real_iso_checkgap_running_trial_is_required_and_silent_in_answers() {
         "{status}"
     );
     // The trial passes in the background without changing required.
+    std::io::Write::write_all(&mut release, b"go").unwrap();
     let trial = wait_for_trial(&fixture, &id);
     assert_eq!(trial["checksTrial"][0]["outcome"], "passed", "{trial}");
     assert_eq!(trial["requiredChecks"], json!(["test"]), "{trial}");

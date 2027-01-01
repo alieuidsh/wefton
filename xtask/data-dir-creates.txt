@@ -21,4 +21,3 @@ crates/wefton/src/n01_integrate_owed.rs 1 n01 check first touch: scratch clone t
 crates/wefton/src/n01_integrate_run.rs 1 n01 check first touch: scratch clone tmp below the data folder; n01 owns the path
 crates/wefton/src/n01_integrate_stack.rs 1 n01 check first touch: scratch clone tmp below the data folder; n01 owns the path
 crates/wefton/src/project_checks_command.rs 1 n01 check first touch: main-export tmp below the data folder; n01 owns the path
-crates/wefton/src/runner_soak_leak.rs 1 test-runtime fault injection only: soak temp parent below the data folder when WEFTON_TEST_SOAK_LEAK=dir; the leak tests own the path

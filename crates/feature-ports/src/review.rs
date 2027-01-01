@@ -99,6 +99,10 @@ pub trait ReviewService: Send + Sync {
     ) -> Result<bool, wefton_foundation::core_error::WeftonError> {
         self.cross_vendor(task_id, reviewer_agent_id)
     }
+    /// A queued correction needs a new reviewer if its runtime signed out.
+    fn reviewer_signed_out(&self, _runtime: &str) -> bool {
+        false
+    }
     fn cross_vendor(
         &self,
         _task_id: &str,

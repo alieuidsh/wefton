@@ -443,7 +443,6 @@ pub(crate) fn build_view(
     let target = last_segment(query).to_owned();
     // Definitions an edge must reach to matter: `None` keeps every edge.
     let mut followed: Option<BTreeSet<SymKey>> = None;
-    let mut deeper = false;
     let mut names = BTreeSet::from([target.clone()]);
     let mut refs: Vec<Ref>;
     if mode == FindSubcommand::Callees {
@@ -499,15 +498,6 @@ pub(crate) fn build_view(
             names.extend(wanted);
         }
         if mode == FindSubcommand::Impact {
-            let last = frontier(&refs[from..], &mut BTreeSet::new());
-            let beyond: BTreeMap<String, Definitions> = last
-                .into_iter()
-                .filter(|(name, _)| !names.contains(name))
-                .collect();
-            let Some(any) = sources.refers_to(&beyond)? else {
-                return Ok(None);
-            };
-            deeper = any;
             followed = Some(reached);
         }
     }
@@ -549,23 +539,28 @@ pub(crate) fn build_view(
     symbols.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
     let mut order: Vec<&Ref> = refs.iter().collect();
     order.sort_by(|a, b| (&a.path, a.line, a.col, &a.name).cmp(&(&b.path, b.line, b.col, &b.name)));
-    let conn = write_view(
-        &target,
+    let (conn, mut beyond) = write_view(
+        query,
         &symbols,
         callers.into_values(),
         &order,
         followed.as_ref(),
     )?;
+    beyond.retain(|name, _| !names.contains(name));
+    let Some(deeper) = sources.refers_to(&beyond)? else {
+        return Ok(None);
+    };
     Ok(Some(View { conn, deeper }))
 }
 
 fn write_view<'s>(
-    target: &str,
+    query: &str,
     symbols: &'s [Sym],
     callers: impl Iterator<Item = &'s Sym>,
     refs: &[&Ref],
     followed: Option<&BTreeSet<SymKey>>,
-) -> Result<Connection, WeftonError> {
+) -> Result<(Connection, BTreeMap<String, Definitions>), WeftonError> {
+    let mut beyond = BTreeMap::<String, Definitions>::new();
     let conn = Connection::open_in_memory().map_err(err)?;
     create_tables(&conn)?;
     // Base, overlay and live files share one ID space. Only this transient graph
@@ -675,6 +670,7 @@ fn write_view<'s>(
             .map_err(err)?;
         let mut edges = resolve_references(&stored, &stored_refs);
         if let Some(followed) = followed {
+            let target = last_segment(query);
             // Definitions of the asked name are always kept: the query starts there.
             let wanted: BTreeSet<i64> = symbols
                 .iter()
@@ -683,6 +679,34 @@ fn write_view<'s>(
                 .map(|(index, _)| index as i64 + 1)
                 .collect();
             edges.retain(|e| wanted.contains(&e.to_symbol_id));
+            // Only a second hop reached from the requested definition can
+            // justify a depth warning. The scan above also loaded namesakes.
+            let suffix = format!("::{query}");
+            let roots: BTreeSet<_> = stored
+                .iter()
+                .filter(|s| {
+                    s.name == target
+                        && (!query.contains("::")
+                            || s.qualified_name == query
+                            || s.qualified_name.ends_with(&suffix))
+                })
+                .map(|s| s.symbol_id)
+                .collect();
+            let first: BTreeSet<_> = edges
+                .iter()
+                .filter(|e| roots.contains(&e.to_symbol_id))
+                .filter_map(|e| e.from_symbol_id)
+                .collect();
+            for edge in &edges {
+                if first.contains(&edge.to_symbol_id)
+                    && let Some(caller) = &refs[edge.ref_id as usize - 1].caller
+                {
+                    beyond
+                        .entry(caller.name.clone())
+                        .or_default()
+                        .add(&caller.qualified, caller.kind.as_str());
+                }
+            }
         }
         for (index, e) in edges.iter().enumerate() {
             insert
@@ -698,7 +722,7 @@ fn write_view<'s>(
                 .map_err(err)?;
         }
     }
-    Ok(conn)
+    Ok((conn, beyond))
 }
 
 #[cfg(test)]

@@ -10,11 +10,13 @@ use std::time::Duration;
 
 use wefton_code_index::bounds::IndexBounds;
 use wefton_code_index::exclusions::ExclusionConfig;
-use wefton_code_index::generations::{GenerationPointer, NoopPublishHook, RepoIndexPaths};
+use wefton_code_index::generations::{NoopPublishHook, RepoIndexPaths};
 use wefton_code_index::git_objects::resolve_commit;
 use wefton_code_index::incremental::{
     IncrementalBuildRequest, OverlayBuildRequest, build_incremental_base_with, build_space_overlay,
 };
+use wefton_code_index::reader::{GenerationReader, OpenedGeneration};
+#[cfg(any(test, target_os = "linux"))]
 use wefton_code_index::schema::SCHEMA_VERSION;
 use wefton_code_index::structure::StructureExtractor;
 use wefton_code_index::text_layer::Fts5TrigramBackend;
@@ -100,6 +102,7 @@ fn is_git_checkout(path: &Path) -> bool {
     path.is_dir() && path.join(".git").exists()
 }
 
+// gitrepo-reviewed: resolve_integration_rev
 fn resolve_integration_rev(
     data_dir: &Path,
     project_id: &str,
@@ -123,6 +126,60 @@ fn resolve_integration_rev(
     )
     .map(|resolved| resolved.oid)
     .map_err(|error| error.message)
+}
+
+/// Check the commit and the exclusion inputs on the same opened generation.
+/// The overlay depends on which files were allowed in the base as well.
+fn generation_current(
+    paths: &RepoIndexPaths,
+    root: &Path,
+    commit: &str,
+    grammar: &str,
+    overlay: Option<(&str, &OpenedGeneration)>,
+) -> bool {
+    let Ok(engine) = wefton_code_index::exclusions::ExclusionEngine::compile(&ExclusionConfig {
+        data_dir: Some(paths.data_dir.clone()),
+        ..Default::default()
+    }) else {
+        return false;
+    };
+    let base_policy = match overlay {
+        Some((space, base)) => {
+            if base.pointer.grammar_version != grammar {
+                return false;
+            }
+            let Ok(stored) = wefton_code_index::schema::get_meta(&base.conn, "exclusion_policy_fp")
+            else {
+                return false;
+            };
+            if base.pointer.commit == commit
+                && base.pointer.grammar_version == grammar
+                && stored.as_deref() == Some(engine.generation_fingerprint(root, None).as_str())
+                && paths
+                    .overlay_pointer_path(space)
+                    .is_ok_and(|path| wefton_foundation::fs_probe::path_is_absent(&path))
+            {
+                return true;
+            }
+            stored
+        }
+        None => None,
+    };
+    let opened = match overlay {
+        Some((space, _)) => GenerationReader::open_overlay(paths, space),
+        None => GenerationReader::open_base(paths),
+    };
+    let Ok(opened) = opened else { return false };
+    if opened.pointer.commit != commit
+        || opened.pointer.grammar_version != grammar
+        || opened.pointer.base_commit.as_deref()
+            != overlay.map(|(_, base)| base.pointer.commit.as_str())
+    {
+        return false;
+    }
+    let expected = engine.generation_fingerprint(root, base_policy.as_deref());
+    wefton_code_index::schema::get_meta(&opened.conn, "exclusion_policy_fp")
+        .is_ok_and(|stored| stored.as_deref() == Some(expected.as_str()))
 }
 
 /// Build or incrementally update the repository base index on the integration branch
@@ -159,6 +216,7 @@ pub fn trigger_base_build_with(
 
 /// The same build with the failure reason kept for progress reporting.
 /// Every `false` the boolean wrapper ever returned is an `Err` here, and vice versa.
+// gitrepo-reviewed: trigger_base_build_with_result
 fn trigger_base_build_with_result(
     data_dir: &Path,
     project_id: &str,
@@ -181,27 +239,8 @@ fn trigger_base_build_with_result(
     .and_then(|value| wefton_foundation::git_repo::VerifiedGitFolder::from_json(&value));
     let whose = GitRepo::project_record_or_legacy(verified, repo_root);
     let paths = RepoIndexPaths::new(data_dir, project_id).map_err(|error| error.message.clone())?;
-    if let Ok(cur) = GenerationPointer::read_file(&paths.base_pointer_path())
-        && cur.repo_id == project_id
-        && cur.commit == rev
-        && cur.schema_version == SCHEMA_VERSION
-    {
-        // The same commit is not enough: a changed list means a rebuild.
-        let engine = wefton_code_index::exclusions::ExclusionEngine::compile(&ExclusionConfig {
-            data_dir: Some(data_dir.to_path_buf()),
-            ..Default::default()
-        })
-        .map_err(|e| e.message.clone())?;
-        let stored = wefton_code_index::reader::GenerationReader::open_base(&paths)
-            .ok()
-            .and_then(|opened| {
-                wefton_code_index::schema::get_meta(&opened.conn, "exclusion_policy_fp")
-                    .ok()
-                    .flatten()
-            });
-        if stored.as_deref() == Some(engine.policy_fingerprint()) {
-            return Ok(());
-        }
+    if generation_current(&paths, repo_root, &rev, extractor.grammar_version(), None) {
+        return Ok(());
     }
     let bounds = IndexBounds::default();
     let backend = Fts5TrigramBackend::default();
@@ -243,6 +282,7 @@ pub fn trigger_space_overlay(
 }
 
 /// Build or refresh a space's per-space overlay with an explicitly injected extractor.
+// gitrepo-reviewed: trigger_space_overlay_with
 pub fn trigger_space_overlay_with(
     data_dir: &Path,
     project_id: &str,
@@ -272,28 +312,22 @@ pub fn trigger_space_overlay_with(
     let Ok(paths) = RepoIndexPaths::new(data_dir, project_id) else {
         return false;
     };
-    let Ok(base_ptr) = GenerationPointer::read_file(&paths.base_pointer_path()) else {
+    let Ok(base) = GenerationReader::open_base(&paths) else {
         return false;
     };
     let Ok(space_head) = resolve_commit(worktree_root, "HEAD", &whose) else {
         return false;
     };
-    let Ok(ov_ptr_name) = RepoIndexPaths::overlay_pointer_filename(space_id) else {
-        return false;
-    };
-    let ov_ptr_path = paths.repo_dir.join(&ov_ptr_name);
-    if let Ok(existing) = GenerationPointer::read_file(&ov_ptr_path)
-        && existing.repo_id == project_id
-        && existing.space_id.as_deref() == Some(space_id)
-        && existing.commit == space_head
-        && existing.base_commit.as_deref() == Some(base_ptr.commit.as_str())
-        && existing.schema_version == SCHEMA_VERSION
-    {
+    if generation_current(
+        &paths,
+        worktree_root,
+        &space_head,
+        extractor.grammar_version(),
+        Some((space_id, &base)),
+    ) {
         return true;
     }
-    if space_head == base_ptr.commit && !ov_ptr_path.exists() {
-        return true;
-    }
+    drop(base);
     let bounds = IndexBounds::default();
     let backend = Fts5TrigramBackend::default();
     let req = OverlayBuildRequest {
@@ -518,12 +552,20 @@ pub fn on_project_opened(data_dir: &Path, project_id: &str, repo: Option<&str>) 
         return;
     }
     let status = wefton_code_index::builder::read_index_status(&paths);
-    // An index of this very commit in today's format has nothing to gain.
+    // Even an unchanged commit may need reindexing after a move.
     if status.last_build_failure.is_none()
         && status.schema_version.as_deref() == Some(SCHEMA_VERSION)
+        && status.grammar_version.as_deref() == Some(wefton_code_index::schema::GRAMMAR_VERSION_V1)
         && status.degraded_reason.is_none()
-        && status.index_commit.is_some()
-        && status.index_commit == resolve_integration_rev(data_dir, project_id, repo_path).ok()
+        && let Some(commit) = status.index_commit.as_deref()
+        && resolve_integration_rev(data_dir, project_id, repo_path).as_deref() == Ok(commit)
+        && generation_current(
+            &paths,
+            repo_path,
+            commit,
+            wefton_code_index::schema::GRAMMAR_VERSION_V1,
+            None,
+        )
     {
         return;
     }
@@ -792,7 +834,7 @@ pub fn prepare_space_code_index_mount_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wefton_code_index::generations::GenerationReader;
+    use wefton_code_index::generations::GenerationPointer;
     use wefton_code_index::schema::set_meta;
     use wefton_code_index::structure::NoGrammarsExtractor;
 
@@ -872,6 +914,12 @@ mod tests {
             published_at_ms: None,
         };
         let identity = wefton_code_index::incremental::base_build_identity(&req, &rev).unwrap();
+        let mut moved = req.clone();
+        moved.repo_root = repo.with_file_name("moved");
+        assert_ne!(
+            identity,
+            wefton_code_index::incremental::base_build_identity(&moved, &rev).unwrap()
+        );
         wefton_code_index::lock_lease::record_build_outcome_with_identity(
             &paths,
             false,
@@ -896,6 +944,101 @@ mod tests {
             identity,
             wefton_code_index::incremental::base_build_identity(&req, &next).unwrap()
         );
+    }
+
+    #[test]
+    fn same_commit_triggers_refresh_changed_extractor() {
+        let (_temp, data_dir, repo) = fixture();
+        let paths = RepoIndexPaths::new(&data_dir, "proj1").unwrap();
+        let parser = wefton_code_index::ts_extractor::TreeSitterExtractor::global();
+        commit_file(&repo, "base.rs", "fn first() {}", "base");
+        for extractor in [&NoGrammarsExtractor as &dyn StructureExtractor, parser] {
+            assert!(trigger_base_build_with(
+                &data_dir, "proj1", &repo, extractor
+            ));
+            let base = GenerationReader::open_base(&paths).unwrap();
+            assert_eq!(base.pointer.grammar_version, extractor.grammar_version());
+        }
+        commit_file(&repo, "new.rs", "fn second() {}", "next");
+        for extractor in [&NoGrammarsExtractor as &dyn StructureExtractor, parser] {
+            assert!(trigger_space_overlay_with(
+                &data_dir, "proj1", "s1", &repo, extractor
+            ));
+            let overlay = GenerationReader::open_overlay(&paths, "s1").unwrap();
+            assert_eq!(overlay.pointer.grammar_version, extractor.grammar_version());
+        }
+    }
+
+    #[test]
+    fn warm_index_refuses_an_oversize_exclusion_list_and_retries() {
+        let (_temp, data, repo) = fixture();
+        let build = || trigger_base_build_with(&data, "proj1", &repo, &NoGrammarsExtractor);
+        assert!(build());
+        let policy = data.join("index-exclusions.txt");
+        std::fs::File::create(&policy)
+            .unwrap()
+            .set_len(4 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(!build());
+        std::fs::write(policy, "note.txt\n").unwrap();
+        assert!(build());
+    }
+
+    #[test]
+    fn moving_only_the_checkout_invalidates_base_and_overlay_at_the_same_commit() {
+        let (_temp, data, repo) = fixture();
+        let moved = repo.with_file_name("moved");
+        let paths = RepoIndexPaths::new(&data, "proj1").unwrap();
+        let extractor = NoGrammarsExtractor;
+        let base = |path| trigger_base_build_with(&data, "proj1", path, &extractor);
+        let overlay = |path| trigger_space_overlay_with(&data, "proj1", "space1", path, &extractor);
+        let has = |opened: OpenedGeneration, name: &str| {
+            opened
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1 AND is_tombstone=0)",
+                    [name],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        };
+        let path = repo
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        std::fs::write(
+            data.join("red-list.txt"),
+            format!("{path}/note.txt\n{path}/second.txt\n"),
+        )
+        .unwrap();
+        assert!(base(&repo));
+        assert!(!has(
+            GenerationReader::open_base(&paths).unwrap(),
+            "note.txt"
+        ));
+        std::fs::rename(&repo, &moved).unwrap();
+        assert!(overlay(&moved));
+        assert!(has(
+            GenerationReader::open_overlay(&paths, "space1").unwrap(),
+            "note.txt"
+        ));
+        assert!(base(&moved));
+        assert!(has(
+            GenerationReader::open_base(&paths).unwrap(),
+            "note.txt"
+        ));
+        commit_file(&moved, "second.txt", "more", "second");
+        assert!(overlay(&moved));
+        assert!(has(
+            GenerationReader::open_overlay(&paths, "space1").unwrap(),
+            "second.txt"
+        ));
+        std::fs::rename(&moved, &repo).unwrap();
+        assert!(overlay(&repo));
+        assert!(!has(
+            GenerationReader::open_overlay(&paths, "space1").unwrap(),
+            "second.txt"
+        ));
     }
 
     #[test]

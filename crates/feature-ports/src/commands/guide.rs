@@ -9,7 +9,8 @@ pub struct Page {
 
 macro_rules! pages {
     ($($name:literal),+ $(,)?) => {
-        pub const PAGES: &[Page] = &[$(Page {
+        // Setup, CLI suggestions and topic lookup share both languages.
+        pub static PAGES: &[Page] = &[$(Page {
             topic: $name,
             file: concat!($name, ".md"),
             english: include_str!(concat!(

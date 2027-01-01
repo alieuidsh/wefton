@@ -517,6 +517,81 @@ fn reply_retention_open_work_does_not_evict_all_recent_replies() {
 }
 
 #[test]
+fn reply_retention_keeps_the_command_in_an_unread_message_until_ack() {
+    let rig = build_rig("forwarded reply", &standard_fixture());
+    let prefix = old_replies(&rig, 1, 512, Duration::from_secs(300_000));
+    let answer = "the only copy of this answer\n".repeat(4000);
+    let saved = save(rig.state.as_ref(), source("old-01"), &answer).unwrap();
+    let display = bound_settlement_reply(&answer, Some(&saved), None);
+    let set_state = |state: &str| {
+        project_store(&rig)
+            .update("messages", REQ, None, &mut |row| {
+                row.fields.insert("delivery_state".into(), text(state));
+                row.fields.insert(
+                    "body".into(),
+                    JsonValue::Object([("text".into(), text(&display))].into()),
+                );
+                Ok(None)
+            })
+            .unwrap();
+    };
+    let prune = |dry_run| {
+        let mut request = request(&rig);
+        request.now += Duration::from_secs(2 * 86_400);
+        request.dry_run = dry_run;
+        // An empty evidence directory reports no reply category at all.
+        prune_data_dir(rig.state.as_ref(), rig.agents.as_ref(), &request)
+            .unwrap()
+            .counts
+            .get("reply_evidence.pruned")
+            .map_or(0, |count| count.records)
+    };
+    set_state("QUEUED");
+    assert_eq!(prune(true), 1);
+    assert_eq!(prune(false), 1);
+    assert!(!prefix.exists(), "old-01 must not protect old-0");
+    set_state("INJECTED");
+    assert_eq!(prune(false), 0);
+    check_printed_reply(&rig, &saved, &answer);
+    set_state("ACKNOWLEDGED");
+    assert_eq!(prune(false), 1);
+    assert_eq!(prune(false), 0);
+}
+
+#[test]
+fn reply_retention_checks_notices_beyond_the_first_wait_page() {
+    use wefton_state_ports::leader_inbox::{Notice, enqueue, remove_where};
+    let rig = build_rig("reply on second inbox page", &standard_fixture());
+    let oldest = old_replies(&rig, 2, 64, Duration::from_secs(300_000));
+    let store = project_store(&rig);
+    for index in 0..65 {
+        let notice = Notice {
+            id: format!("notice-{index}"),
+            kind: "worker_question".into(),
+            agent: REVIEWER.into(),
+            text: if index == 64 {
+                "See `wefton task reply old-0`.".into()
+            } else {
+                "other".into()
+            },
+            at_ms: index,
+        };
+        store
+            .commit_batch(&[enqueue(store, PROJECT, notice).unwrap()])
+            .unwrap();
+    }
+    assert_eq!(dry_sweep(&rig).counts["reply_evidence.pruned"].records, 1);
+    assert_eq!(sweep(&rig).counts["reply_evidence.pruned"].records, 1);
+    assert!(oldest.exists());
+    let seen = remove_where(store, PROJECT, |notice| notice.id == "notice-64")
+        .unwrap()
+        .unwrap();
+    store.commit_batch(&[seen]).unwrap();
+    assert_eq!(sweep(&rig).counts["reply_evidence.pruned"].records, 1);
+    assert!(!oldest.exists());
+}
+
+#[test]
 fn reply_retention_dry_run_matches_live_cap_removal() {
     let rig = build_rig("retention cap dry run", &standard_fixture());
     old_replies(&rig, 3, 400_000, Duration::from_secs(3600));

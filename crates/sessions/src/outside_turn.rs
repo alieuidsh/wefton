@@ -196,11 +196,16 @@ impl OutsideGate {
         lock.release()?;
         match admitted? {
             TurnAdmissionOutcome::Admitted(admitted) => Ok((admitted, work)),
-            TurnAdmissionOutcome::QuotaHeld(hold) => Err(refusal(
-                "turn_quota_held",
-                &format!("the quota of {vendor} is paused: {}", hold.hint),
-                &format!("{vendor} 的額度已暫停：{}", hold.hint),
-            )),
+            TurnAdmissionOutcome::QuotaHeld(hold) => {
+                Err(crate::session_command::with_ledger_details(
+                    refusal(
+                        "turn_quota_held",
+                        &format!("the quota of {vendor} is paused: {}", hold.hint),
+                        &format!("{vendor} 的額度已暫停：{}", hold.hint),
+                    ),
+                    &hold,
+                ))
+            }
             TurnAdmissionOutcome::BudgetRefused(_) => Err(refusal(
                 "turn_budget_exhausted",
                 &format!("the project's turn budget for {vendor} is used up"),

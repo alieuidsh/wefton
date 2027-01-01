@@ -62,6 +62,7 @@ pub(crate) struct PlatformReport {
     pub(crate) faults: Vec<Item>,
     pub(crate) human_steps: Vec<Item>,
     namespace_advisory: Option<Item>,
+    core_dump_advisory: Option<Item>,
     canary: canary::CanaryResult,
     runtime_list: Option<Value>,
     wsl: WslStatus,
@@ -182,6 +183,15 @@ impl PlatformReport {
             {
                 for (item, row) in self.human_steps.iter().zip(rows) {
                     if matches!(item.code, "vendor_sign_in" | "runtime_binary_unavailable") {
+                        if super::paid_models::untypeable(&context.data_dir) {
+                            use super::paid_models::{RENAME_DATA_DIR, RENAME_DATA_DIR_ZH};
+                            row["next"] = RENAME_DATA_DIR.into();
+                            row["detail"] =
+                                wefton_cli::ui_text::pick(RENAME_DATA_DIR, RENAME_DATA_DIR_ZH)
+                                    .into();
+                            row["fix"] = json!({"en":RENAME_DATA_DIR, "zh-TW":RENAME_DATA_DIR_ZH});
+                            continue;
+                        }
                         let download;
                         let (state, next) = match item.runtime.as_deref() {
                             Some(id) if item.code == "runtime_binary_unavailable" => {
@@ -203,10 +213,10 @@ impl PlatformReport {
                             let (en, zh) = match (item.code, state) {
                                 ("runtime_binary_unavailable", _) | (_, "not_installed") => (
                                     format!(
-                                        "Run `{next}` for Wefton’s {tool} copy (about 190 to 410 MB per vendor). Your own programs are left alone."
+                                        "Run `{next}` for Wefton’s {tool} copy (about 60 to 565 MB per vendor). Your own programs are left alone."
                                     ),
                                     format!(
-                                        "請執行 `{next}` 下載 Wefton 的 {tool} 副本（每家廠商約 190 至 410 MB），您原有的程式不會被更動。"
+                                        "請執行 `{next}` 下載 Wefton 的 {tool} 副本（每家廠商約 60 至 565 MB），您原有的程式不會被更動。"
                                     ),
                                 ),
                                 (_, "refused" | "present_not_checked") => {
@@ -257,8 +267,13 @@ impl PlatformReport {
             ("canary", canary),
             ("wsl", self.wsl.json()),
         ];
-        if let Some(item) = &self.namespace_advisory {
-            fields.push(("platform_advisories", json!([item.to_json()])));
+        let advisories: Vec<Value> = [&self.namespace_advisory, &self.core_dump_advisory]
+            .into_iter()
+            .flatten()
+            .map(Item::to_json)
+            .collect();
+        if !advisories.is_empty() {
+            fields.push(("platform_advisories", Value::Array(advisories)));
         }
         if let Some(runtime_list) = &self.runtime_list {
             fields.push(("runtime_list", runtime_list.clone()));
@@ -556,7 +571,7 @@ fn runtime_human_steps(
                 return Some(Item {
                     code: "runtime_binary_unavailable",
                     detail: format!(
-                        "{id}: Run `{fetch}` to download Wefton’s copy (about 190 to 410 MB per vendor). Your own programs are left alone. / 執行 `{fetch}` 下載 Wefton 的副本（每家廠商約 190 至 410 MB），您原有的程式不會被更動。"
+                        "{id}: Run `{fetch}` to download Wefton’s copy (about 60 to 565 MB per vendor). Your own programs are left alone. / 執行 `{fetch}` 下載 Wefton 的副本（每家廠商約 60 至 565 MB），您原有的程式不會被更動。"
                     ),
                     runtime: Some(id.to_owned()),
                 });
@@ -634,6 +649,7 @@ fn assemble(
         faults,
         human_steps,
         namespace_advisory: None,
+        core_dump_advisory: None,
         canary,
         runtime_list: None,
         wsl,
@@ -876,9 +892,23 @@ fn for_host_on(
         }
     }
     report_namespace_finding(&mut report, data_dir, &host.apparmor);
+    report_core_dump_advisory(&mut report, wefton_process::core_limit::host_hard_limit());
     push_wsl_steps(&mut report, &host.wsl);
     push_drive_step(&mut report);
     report
+}
+
+/// A host hard core limit of 0 forbids every dump, so the sandbox
+/// launch keeps 0/0 and cannot arm its 1-byte no-dump guard: doctor
+/// says what that means. Any other limit (or an unreadable one) leaves
+/// the report alone.
+fn report_core_dump_advisory(report: &mut PlatformReport, host_hard: Option<u64>) {
+    if host_hard == Some(0) {
+        report.core_dump_advisory = Some(Item::new(
+            "sandbox_core_dump_guard_off",
+            "host hard core limit is 0",
+        ));
+    }
 }
 
 fn report_namespace_finding(

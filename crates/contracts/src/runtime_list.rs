@@ -106,12 +106,18 @@ impl std::fmt::Display for ListError {
 
 /// The compiled floor: the reviewed rows plus the reviewed trust policies.
 pub fn production_floor() -> Result<document::ListDocument, ListError> {
-    let mut floor = document::parse_document(FLOOR_JSON.as_bytes())?;
-    if let Some(part) = floor.skipped.first() {
-        return Err(ListError::rejected(format!("floor: {}", part.detail)));
-    }
-    floor.policies = policy::compiled_policies()?;
-    Ok(floor)
+    // Only the two compiled inputs are constant. Callers get their own
+    // document to merge with the current signed list.
+    static FLOOR: std::sync::LazyLock<Result<document::ListDocument, ListError>> =
+        std::sync::LazyLock::new(|| {
+            let mut floor = document::parse_document(FLOOR_JSON.as_bytes())?;
+            if let Some(part) = floor.skipped.first() {
+                return Err(ListError::rejected(format!("floor: {}", part.detail)));
+            }
+            floor.policies = policy::compiled_policies()?;
+            Ok(floor)
+        });
+    FLOOR.clone()
 }
 
 pub fn hex(bytes: &[u8]) -> String {

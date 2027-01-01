@@ -173,11 +173,16 @@ impl RunnerHold {
     }
 }
 
+/// Share the catalog only within one scan of a set of holds. A new
+/// admission check (including a retry under the project lock) reads anew.
+type HoldCatalog = std::cell::OnceCell<Vec<wefton_contracts::launch_answer::CatalogRow>>;
+
 fn seat_hold<'a>(
     runner: &RunnerService,
     project: &str,
     agent: &wefton_state_ports::store::StoredRecord,
     holds: &'a [RunnerHold],
+    catalog: &HoldCatalog,
 ) -> Result<Option<&'a RunnerHold>, WeftonError> {
     if holds.is_empty() {
         return Ok(None);
@@ -185,13 +190,15 @@ fn seat_hold<'a>(
     let project_store = runner._state.project_store(project)?;
     let root = runner._state.root_store();
     let pools = wefton_feature_ports::launch_judge::seat_pools(root, project_store, agent)?;
-    let catalog = wefton_feature_ports::launch_judge::pool_catalog(
-        wefton_state_ports::store::RecordReader::Store(root),
-    );
+    let catalog = catalog.get_or_init(|| {
+        wefton_feature_ports::launch_judge::pool_catalog(
+            wefton_state_ports::store::RecordReader::Store(root),
+        )
+    });
     let find = |pool: &wefton_contracts::model_ids::SeatPool| {
         holds
             .iter()
-            .filter(|hold| hold.covers_catalog(&agent.id, pool, &catalog))
+            .filter(|hold| hold.covers_catalog(&agent.id, pool, catalog))
             .max_by_key(|hold| (hold.next_eligible.is_none(), hold.next_eligible))
     };
     if let Some(held) = find(&pools[0]) {
@@ -339,7 +346,7 @@ pub struct RunnerService {
     /// Enabled when running with a real wall clock so `wait_interval` waits on
     /// `child_wake`'s condvar instead of `clock.sleep` while a child runs.
     wake_on_child: bool,
-    /// Set once this runner has started cleaning because the disk reached warn.
+    /// Set while this disk warning or shortage has already triggered cleaning.
     disk_clean_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Every started turn child, paired with whether its watcher has seen it
     /// exit. An exited tree no longer counts as live work for the idle exit,
@@ -1186,7 +1193,7 @@ pub struct RunningSession {
     pub idle_ms: u64,
     pub stalled: bool,
     /// Silent beyond the stall threshold while the newest sample shows work:
-    /// `Some(true)` by commands of its tools.
+    /// `Some(true)` while a reported foreground tool is running.
     pub work: Option<bool>,
     pub runtime: Option<String>,
     pub container_name: Option<String>,

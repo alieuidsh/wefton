@@ -24,12 +24,38 @@ pub fn arm(command: &mut std::process::Command) {
             if current.rlim_max == 0 {
                 return Ok(());
             }
+            // When core_pattern pipes to a program the kernel ignores RLIMIT_CORE,
+            // 0 included, and hands the crashed process's memory to that program
+            // (core(5), do_coredump). Only the value 1 makes the kernel abort
+            // the dump, so a soft 0 is raised to 1 wherever the hard limit
+            // allows it.
             current.rlim_cur = BOX_CORE_LIMIT;
             current.rlim_max = BOX_CORE_LIMIT;
             let _ = libc::setrlimit(libc::RLIMIT_CORE, &current);
             Ok(())
         });
     }
+}
+
+/// The host's own hard core limit, when it can be read. `Some(0)` means
+/// the host forbids cores, so a box stays 0/0 and doctor says what that
+/// means; `None` is unreadable (or not Linux), never a fault.
+#[cfg(target_os = "linux")]
+pub fn host_hard_limit() -> Option<u64> {
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit only reads the calling process.
+    #[allow(unsafe_code)]
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut current) };
+    (read == 0).then_some(current.rlim_max)
+}
+
+/// No core limit outside Linux: there is no hard 0 to report.
+#[cfg(not(target_os = "linux"))]
+pub fn host_hard_limit() -> Option<u64> {
+    None
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -69,6 +95,11 @@ mod tests {
             "1 1\n"
         };
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    }
+
+    #[test]
+    fn host_hard_limit_reads_the_same_hard_limit() {
+        assert_eq!(host_hard_limit(), Some(host_core_hard()));
     }
 
     #[test]

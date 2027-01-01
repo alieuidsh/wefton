@@ -180,6 +180,35 @@ pub fn open_receipt_with_tasks(
     Ok(Box::new(writer))
 }
 
+pub fn compaction_attempt(message: &str) -> String {
+    format!(
+        "compaction-{}",
+        wefton_foundation::sha256_hex(message.as_bytes())
+    )
+}
+
+/// The host opens revision zero before calling the transport. The first
+/// observation, degradation or close is published only after it returns.
+/// A display hint left behind by a failed clear cannot outlive that call.
+pub fn compaction_in_progress(
+    store: &dyn wefton_state_ports::store::StorePort,
+    project: &str,
+    agent: &str,
+    run: &str,
+    message: &str,
+) -> Result<bool, WeftonError> {
+    let attempt = compaction_attempt(message);
+    let Some(row) = store.get(RECEIPTS, &namespace(&attempt, 0))? else {
+        return Ok(false);
+    };
+    Ok(row.fields.get("project_id") == Some(&string(project))
+        && row.fields.get("agent_id") == Some(&string(agent))
+        && row.fields.get("run_id") == Some(&string(run))
+        && row.fields.get("request_id") == Some(&string(message))
+        && row.fields.get("purpose") == Some(&string("compaction"))
+        && store.get(RECEIPTS, &namespace(&attempt, 1))?.is_none())
+}
+
 /// A retried host turn can use the result already recorded for its message.
 pub fn compaction_succeeded(store: &ReceiptStore, request: &ReceiptOpenRequest) -> bool {
     let Some(attempt) = &request.attempt_id else {

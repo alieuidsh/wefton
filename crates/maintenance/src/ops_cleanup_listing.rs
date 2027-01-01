@@ -230,11 +230,11 @@ pub fn list_retired_leftovers(
                 .real_path(Path::new("."))
                 .and_then(|root| {
                     let whose = whose_for_leftover(&path, repo);
-                    git_output_at(_process, &root, &path, &["status", "--porcelain"], &whose)
+                    git_dirty(_process, &root, &path, &whose)
                 }) {
-                Ok(output) => {
+                Ok(dirty) => {
                     item.repo = repo.map(str::to_string);
-                    item.dirty = Some(!output.trim().is_empty());
+                    item.dirty = Some(dirty);
                     listing.leftovers.push(item);
                 }
                 Err(error) if wefton_execution_ports::process::is_spawn_uncertain(&error) => {

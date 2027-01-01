@@ -374,6 +374,11 @@ fn real_iso_limits_refusal_speaks_both_languages() {
         "{}",
         stderr(&bad_zh)
     );
+    let fraction = set("zh-TW", "heartbeat_s=3.5");
+    assert!(!fraction.status.success(), "{}", stderr(&fraction));
+    let hint = stderr(&fraction);
+    assert_eq!(hint.matches("（請寫 3，不要寫 3.5）").count(), 1, "{hint}");
+    assert!(!hint.contains("write 3, not 3.5"), "{hint}");
     let bespoke_zh = set("zh-TW", "review.copy_max_bytes=0");
     assert!(!bespoke_zh.status.success(), "{}", stderr(&bespoke_zh));
     let text = stderr(&bespoke_zh);
@@ -463,6 +468,13 @@ fn real_iso_review_off_warning_follows_only_the_applied_mode() {
     assert!(!standard.contains(warning), "{standard}");
     let off = change(&["settings", "set", "review.mode", "off"]);
     assert_eq!(off.matches(warning).count(), 1, "{off}");
+    let output = run_limits(&fixture, &["status", "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["reviewOff"], serde_json::json!([project]));
+    let review = &report["projectSettings"][&project]["review"];
+    assert_eq!(review["mode"], "off");
+    assert_eq!(review["diversity"], "off");
     let status = || {
         let output = run_limits(&fixture, &["status", "--human"]);
         assert!(output.status.success(), "{}", stderr(&output));
@@ -562,9 +574,16 @@ fn real_iso_settings_show_set_and_models_list_through_the_program() {
         show_setting(&fixture, &project, "gateway_key")["value"],
         "not set"
     );
-    let audit = std::fs::read_to_string(fixture.data.join("audit.log")).unwrap();
-    assert_eq!(audit.matches("\"policy.limits_set\"").count(), 1, "{audit}");
-    assert!(audit.contains("\"changes\""), "{audit}");
+    assert_eq!(limits_events(&fixture.data).len(), 1);
+    let changed = set("retention.run_log_days", "31", "human:test");
+    assert!(changed.status.success(), "{}", stderr(&changed));
+    let events = limits_events(&fixture.data);
+    assert_eq!(events.len(), 2);
+    let data: serde_json::Value =
+        serde_json::from_str(&wefton_storage::st_audit_log::canonical_json(&events[1].1)).unwrap();
+    let change = &data["changes"]["retention"];
+    assert_eq!(change["before"]["run_log_days"], 30);
+    assert_eq!(change["after"]["run_log_days"], 31);
 
     let list = run_limits(&fixture, &["models", "list", "--json"]);
     assert!(list.status.success(), "{}", stderr(&list));
@@ -628,6 +647,12 @@ fn real_iso_settings_show_set_and_models_list_through_the_program() {
     let selected: serde_json::Value = serde_json::from_slice(&selected.stdout).unwrap();
     assert_eq!(selected["models"].as_array().unwrap().len(), 1);
     assert_eq!(selected["models"][0]["runtime"], "runtime.a");
+    let human = run_limits(&fixture, &["models", "list", "--runtime", "runtime.a"]);
+    assert!(human.status.success(), "{}", stderr(&human));
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("runtime.a  alpha"), "{text}");
+    assert!(!text.contains("runtime.b  beta"), "{text}");
+    assert!(!text.contains("beta"), "{text}");
 }
 
 #[test]

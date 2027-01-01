@@ -348,9 +348,23 @@ pub fn review_with_git(
             let agents = agents_of(handles)?.list_agent_rows(&project, None, None, true)?;
             let evidence = review_evidence(&agents)?;
             let store = state.state.project_store(&project)?;
-            let task_record = store.get("tasks", task)?.ok_or_else(no_idle_reviewer)?;
+            let task_record = store
+                .get("tasks", task)?
+                .ok_or_else(part_dispatch::review_task_scope_error)?;
             let author = required_field(&task_record.fields, "assignee")?;
             evidence.get(author).ok_or_else(invalid_evidence)?;
+            let part = flags.value("part").map(str::to_owned);
+            let area = flags.value("area").map(str::to_owned);
+            if part.is_some() != area.is_some() {
+                return Err(usage(wefton_cli::ui_text::pick(
+                    "review assign --part requires --area (and --area requires --part)",
+                    "review assign --part 需要 --area（--area 也需要 --part）",
+                )));
+            }
+            if let Some((part, area)) = part.as_deref().zip(area.as_deref()) {
+                wefton_review::review::parts::validate_part_id(part)?;
+                wefton_review::review::parts::validate_area(area)?;
+            }
             let reviewer = match &reviewer_flag {
                 Some(reference) => {
                     agents_of(handles)?.resolve_agent_id(reference, Some(&project))?
@@ -358,7 +372,11 @@ pub fn review_with_git(
                 // No flag: the one choice names the seat; a tell waits
                 // with its commands instead of failing for no idle seat.
                 None => {
-                    let decision = owner.choose_reviewer(task)?;
+                    let decision = if flags.has("override-diversity") {
+                        owner.choose_reviewer_with_override(task, &actor)?
+                    } else {
+                        owner.choose_reviewer(task)?
+                    };
                     match decision.choice {
                         wefton_contracts::review_choice::ReviewChoice::Assign { seat, .. } => {
                             // A busy seat under `off` still requires an explicit --reviewer.
@@ -370,10 +388,24 @@ pub fn review_with_git(
                             seat
                         }
                         wefton_contracts::review_choice::ReviewChoice::Wait { seat } => seat,
-                        wefton_contracts::review_choice::ReviewChoice::Tell { .. } => {
-                            let said = owner.retell_seat_wait(task)?.unwrap_or_else(|| {
-                                "review waits for a seat / 審查等待席位".to_string()
-                            });
+                        wefton_contracts::review_choice::ReviewChoice::Tell { kind, .. } => {
+                            let Some(said) = owner.wait_for_reviewer(
+                                task,
+                                &actor,
+                                part.as_deref().zip(area.as_deref()),
+                            )?
+                            else {
+                                return Err(failure(
+                                    ErrorCode::Conflict,
+                                    "review waits for a seat / 審查等待席位",
+                                    "review_waits_for_other_vendor",
+                                ));
+                            };
+                            if kind == wefton_contracts::review_choice::TellKind::Seat
+                                && part.is_none()
+                            {
+                                return Ok((waiting_receipt(task, &said), None));
+                            }
                             return Err(failure(
                                 ErrorCode::Conflict,
                                 &said,
@@ -410,14 +442,6 @@ pub fn review_with_git(
                 task,
                 &reviewer,
             )?;
-            let part = flags.value("part").map(str::to_owned);
-            let area = flags.value("area").map(str::to_owned);
-            if part.is_some() != area.is_some() {
-                return Err(usage(wefton_cli::ui_text::pick(
-                    "review assign --part requires --area (and --area requires --part)",
-                    "review assign --part 需要 --area（--area 也需要 --part）",
-                )));
-            }
             let _admission = state
                 .state
                 .project_store(&project)?
@@ -479,6 +503,12 @@ pub fn review_with_git(
                 audit_of: flags.value("audit-of"),
                 part: part.as_deref().zip(area.as_deref()),
             });
+            if let Err(error) = &outcome
+                && wefton_review::review_assign::waits_for_seat(error)
+                && error.details.get("waitingForSeat") == Some(&JsonValue::Bool(true))
+            {
+                return Ok((waiting_receipt(task, &error.message), None));
+            }
             // Under require, an assignment that names nobody waits.
             if let Err(error) = &outcome
                 && reviewer_flag.is_none()
@@ -492,10 +522,13 @@ pub fn review_with_git(
                     &reviewer,
                     part.as_deref().zip(area.as_deref()),
                 )?;
-                return Err(usage(wefton_cli::ui_text::pick(
-                    "review waits for a seat of another vendor and starts by itself",
-                    "審查等待另一家廠商的席位，之後會自動開始",
-                )));
+                return Ok((
+                    waiting_receipt(
+                        task,
+                        "review waits for a seat of another vendor and starts by itself / 審查等待另一家廠商的席位，之後會自動開始",
+                    ),
+                    None,
+                ));
             }
             // Keep the reviewer instructions in the reviewer's own pack.
             if let Ok((assigned, None)) = &mut outcome {
@@ -572,7 +605,7 @@ pub fn review_with_git(
                     findings,
                 )?;
                 #[cfg(target_os = "linux")]
-                crate::app_entry::n01_check_return::recheck_repair(
+                let rechecked = crate::app_entry::n01_check_return::recheck_repair(
                     &context.data_dir,
                     state.state.clone(),
                     &project,
@@ -588,9 +621,13 @@ pub fn review_with_git(
                         std::time::SystemTime::now(),
                         std::process::id(),
                     )?;
-                    if flags
-                        .value("summary")
-                        .is_some_and(|text| text.trim() == "CONFIRM")
+                    // The recheck can make a repaired PASS deliverable when
+                    // the task does not require confirmation. after_verdict
+                    // re-reads the selected PASS and the delivery receipt.
+                    if rechecked
+                        || flags
+                            .value("summary")
+                            .is_some_and(|text| text.trim() == "CONFIRM")
                     {
                         wefton_feature_ports::compose::compose_dispatch::compose_auto_review::after_verdict(
                             handles.as_ref(), task, &format!("agent:{reviewer}"), reviewer,
@@ -623,6 +660,15 @@ pub fn review_with_git(
                     let parts_pending = matches!(&recorded,
                         JsonValue::Object(fields) if matches!(fields.get("reason"), Some(JsonValue::String(reason)) if reason == "review_parts_pending")
                     );
+                    // The last part may say PASS even though the set failed.
+                    let failed = wefton_feature_ports::required_checks::object(&recorded)
+                        .and_then(|fields| fields.get("recorded_review"))
+                        .and_then(wefton_feature_ports::required_checks::object)
+                        .and_then(|review| {
+                            wefton_feature_ports::required_checks::string(review, "verdict")
+                        })
+                        .unwrap_or(verdict)
+                        .eq_ignore_ascii_case("FAIL");
                     let mut lines = Vec::new();
                     let row = project_store.get("tasks", task)?;
                     if let Some(row) = row.as_ref()
@@ -647,15 +693,16 @@ pub fn review_with_git(
                                 &context.data_source,
                             ),
                         ));
-                    } else if verdict.eq_ignore_ascii_case("FAIL") {
-                        let worker =
-                            row.as_ref()
-                                .and_then(|row| match row.fields.get("assignee") {
-                                    Some(JsonValue::String(assignee)) => {
-                                        Some(format!("agent:{assignee}"))
-                                    }
-                                    _ => None,
-                                });
+                    } else if failed {
+                        let worker = row
+                            .as_ref()
+                            .filter(|row| crate::next_commands::rework_in_progress(row))
+                            .and_then(|row| match row.fields.get("assignee") {
+                                Some(JsonValue::String(assignee)) => {
+                                    Some(format!("agent:{assignee}"))
+                                }
+                                _ => None,
+                            });
                         let epoch = row
                             .as_ref()
                             .map(|row| crate::next_commands::task_epoch(&row.fields))
@@ -886,9 +933,14 @@ pub fn review_with_git(
         wefton_foundation::eprintln_clean!("{}", SAME_VENDOR_NOTE);
     }
     if operation == Some("assign") {
-        print_assign_warnings(&result, &project);
-    }
-    if let JsonValue::Object(fields) = &result
+        print_assign_warnings(&result, &project, &actor, context);
+        if let JsonValue::Object(fields) = &result
+            && fields.get("status") == Some(&text("waiting"))
+            && let Some(JsonValue::String(message)) = fields.get("message")
+        {
+            wefton_foundation::eprintln_clean!("{message}");
+        }
+    } else if let JsonValue::Object(fields) = &result
         && let Some(JsonValue::Array(warnings)) = fields.get("warnings")
     {
         for warning in warnings {
@@ -1256,6 +1308,18 @@ fn assigned_reviewer<'a>(assigned: &'a JsonValue, requested: &'a str) -> &'a str
     }
 }
 
+fn waiting_receipt(task: &str, message: &str) -> JsonValue {
+    JsonValue::Object(
+        [
+            ("taskId".into(), text(task)),
+            ("status".into(), text("waiting")),
+            ("reason".into(), text("review_waits_for_other_vendor")),
+            ("message".into(), text(message)),
+        ]
+        .into(),
+    )
+}
+
 /// Use the same assignment receipt on the first call and a retry.
 fn assign_short_lines(result: &JsonValue, task: &str) -> Option<Vec<String>> {
     let JsonValue::Object(fields) = result else {
@@ -1277,20 +1341,14 @@ fn assign_short_lines(result: &JsonValue, task: &str) -> Option<Vec<String>> {
 
 /// Effort warnings in words, each with the command that
 /// fixes it. Free-text notices pass through as plain warnings.
-fn print_assign_warnings(result: &JsonValue, project: &str) {
+fn print_assign_warnings(result: &JsonValue, project: &str, actor: &str, context: &GlobalContext) {
     let mut warnings: &[JsonValue] = &[];
     if let JsonValue::Object(fields) = result
         && let Some(JsonValue::Array(items)) = fields.get("warnings")
     {
         warnings = items;
     }
-    let mut reviewer = "the reviewer";
-    if let JsonValue::Object(fields) = result
-        && let Some(JsonValue::Object(request)) = fields.get("review_request")
-        && let Some(JsonValue::String(to)) = request.get("to")
-    {
-        reviewer = to;
-    }
+    let reviewer = assigned_reviewer(result, "<agent-id>");
     for warning in warnings {
         let JsonValue::String(code) = warning else {
             continue;
@@ -1298,7 +1356,13 @@ fn print_assign_warnings(result: &JsonValue, project: &str) {
         let set = wefton_foundation::next_command::PrintedCommand::wefton(&["agent", "set-model"])
             .arg(reviewer)
             .flag_raw("effort", "<effort>")
-            .flag("project", project);
+            .flag("project", project)
+            .flag("actor", actor);
+        let set = crate::next_commands::command_at_data_dir(
+            set.to_string(),
+            &context.data_dir,
+            &context.data_source,
+        );
         let fix = format!("{set} (valid efforts: wefton models list)");
         let line = match code.as_str() {
             "unresolved_effort" => format!(
@@ -1356,7 +1420,9 @@ pub(crate) fn assign_join_review(
         // withdraw it and churn the reviewer's run.
         {
             let store = state.state.project_store(project)?;
-            let current = store.get("tasks", task)?.ok_or_else(no_idle_reviewer)?;
+            let current = store
+                .get("tasks", task)?
+                .ok_or_else(part_dispatch::review_task_scope_error)?;
             if let (
                 Some(JsonValue::String(request)),
                 Some(JsonValue::String(tip)),
@@ -1404,7 +1470,7 @@ pub(crate) fn assign_join_review(
             .state
             .project_store(project)?
             .get("tasks", task)?
-            .ok_or_else(no_idle_reviewer)?;
+            .ok_or_else(part_dispatch::review_task_scope_error)?;
         let author = required_field(&task_record.fields, "assignee")?;
         evidence.get(author).ok_or_else(invalid_evidence)?;
         // The same reviewer; another seat when it is gone, named by

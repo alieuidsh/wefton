@@ -1,6 +1,6 @@
 #[allow(dead_code)]
 #[path = "common/read_state_fakes.rs"]
-mod fakes;
+pub(super) mod fakes;
 use std::time::{Duration, UNIX_EPOCH};
 use wefton_contracts::usage_records::{MeasurementBasis, ReadingCompleteness, ResetSemantics};
 use wefton_usage::read_state::{read_state, record_read};

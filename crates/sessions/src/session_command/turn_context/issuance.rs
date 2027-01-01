@@ -172,6 +172,15 @@ mod tests {
             assert_eq!(token.work().attempt_id, "w1");
             assert_eq!((request.project_id.as_str(), request.message_id.as_str(), request.attempt, actor, _pool.model(), ignore), ("p1", "m1", 1, "agent:a1", None, false));
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.id == "held" {
+                use wefton_feature_ports::usage::{PreTurnAdmission, QuotaHold, QuotaHoldSource};
+                return Ok(PreTurnAdmission::QuotaHeld(QuotaHold {
+                    limits: vec![], runtime: "runtime.r".into(), pool: "daily".into(),
+                    quota_group: wefton_contracts::usage_records::QuotaGroup { pool: "daily".into(), model_scope: None },
+                    window: "day".into(), exhausted: true, resets_at: None,
+                    hint: "daily quota reached".into(), source: QuotaHoldSource::Reading,
+                }));
+            }
             Ok(wefton_feature_ports::usage::PreTurnAdmission::Budget(wefton_feature_ports::usage::TurnReservation { ok: true, reservation_id: Some(self.id.into()), used: 1, max: None, window_start: None, window_ends: None, scope: self.invalid_scope.then_some(wefton_feature_ports::usage::BudgetScope::Runtime) }))
         }
         fn refund_start_failure(&self, _: &TurnReservationRequest, _: &str) -> Result<bool, WeftonError> { panic!("unexpected") }
@@ -456,6 +465,24 @@ mod tests {
         assert_eq!(forwarded.evidence.principal, "agent:a1");
         drop(forwarded.guard);
         assert_eq!(owner.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let held = UsageOwner {
+            id: "held",
+            invalid_scope: false,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let held_gate = crate::session_command::turn_invocation::UsageBudgetGate::new(&held, &key);
+        let refusal = run(
+            invocation(),
+            "agent:a1",
+            Some(&admitted),
+            &effects,
+            &held_gate,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(refusal.message, "daily quota reached");
+        assert_eq!(refusal.details.get("quota_source"), Some(&s("reading")));
+        assert_eq!(refusal.details.get("pool"), Some(&s("daily")));
         let wrong_owner = UsageOwner {
             id: "different",
             invalid_scope: false,

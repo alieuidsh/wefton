@@ -114,6 +114,7 @@ fn git_command(dir: &Path) -> Command {
 fn real_iso_sandbox_init_run() {
     let Some(data) = std::env::var_os("WEFTON_TEST_SANDBOX_DATA") else {
         assert!(std::env::var_os("WEFTON_TEST_SANDBOX_DATA").is_none());
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let actor = std::env::var("WEFTON_TEST_SANDBOX_ACTOR").ok();

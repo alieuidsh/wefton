@@ -118,6 +118,7 @@ fn windows_sandbox_parser_rejects_hostile_documents() {
 }
 
 #[test]
+// gitrepo-reviewed: owned_worktree_is_at_recorded_commit_and_rejects_mismatch
 fn owned_worktree_is_at_recorded_commit_and_rejects_mismatch() {
     let root = tempfile::tempdir().unwrap();
     let repo = root.path().join("repo");

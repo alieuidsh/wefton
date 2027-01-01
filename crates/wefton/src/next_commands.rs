@@ -113,12 +113,13 @@ pub(crate) fn restack_pending(row: &StoredRecord) -> bool {
 /// a suggestion lookup never fails the line it serves.
 pub(crate) fn first_idle_reviewer(project_store: &dyn StorePort, project: &str) -> Option<String> {
     use wefton_state_ports::store::Bounded;
+    let occupied =
+        wefton_agents::agent_lifecycle::occupied_seats(project_store, project, "reviewer").ok()?;
     let rows = match project_store.list_bounded(
         "agents",
         &|row| {
-            matches!(row.fields.get("projectId"), Some(JsonValue::String(found)) if found == project)
-                && matches!(row.fields.get("role"), Some(JsonValue::String(role)) if role == "reviewer")
-                && matches!(row.fields.get("status"), Some(JsonValue::String(status)) if status == "IDLE")
+            wefton_feature_ports::task_wait::handover_candidate(row, project, "reviewer")
+                && !occupied.contains(&row.id)
         },
         64,
         100_000,
@@ -809,6 +810,47 @@ pub(crate) fn main_oid(root_store: &dyn StorePort, project: &str) -> Option<Stri
         .map(|main| main.oid)
 }
 
+/// Verification and promotion retries can both revisit a published task.
+/// Recheck the receipt against today's main before suggesting close.
+pub(crate) fn after_promotion(
+    state: &dyn StatePorts,
+    project: &str,
+    row: &StoredRecord,
+    leader: &str,
+    data_dir: &std::path::Path,
+    data_source: &str,
+) -> Option<String> {
+    use wefton_feature_ports::required_checks::string;
+    use wefton_foundation::next_command::{next_line, next_none};
+    let batch = string(&row.fields, "integratedBatch")?;
+    let store = state.project_store(project).ok()?;
+    let receipt = store.get("integration-batches", batch).ok()??;
+    wefton_feature_ports::main_ref::promoted_tip_for_report(row, &receipt)?;
+    match string(&row.fields, "state")? {
+        "REPORTED" => {
+            let situation = wefton_feature_ports::task_wait::review_situation(store, row).ok()?;
+            crate::task_close::task_settlement::ready_to_close_on_main(
+                state.store(),
+                store,
+                project,
+                row,
+                &situation,
+            )
+            .then(|| {
+                next_line(&close_words(
+                    &row.id,
+                    project,
+                    leader,
+                    data_dir,
+                    data_source,
+                ))
+            })
+        }
+        "DONE" => Some(next_none("task is done", "任務已完成")),
+        _ => None,
+    }
+}
+
 /// The verify state label: a recorded FAIL verdict reads as fail, a moved
 /// tip as stale, otherwise the display state.
 pub(crate) fn verify_state_label(
@@ -821,6 +863,12 @@ pub(crate) fn verify_state_label(
         (Some(_), Some(_)) => "stale".to_string(),
         _ => display.to_string(),
     }
+}
+
+/// Only a FAIL that reopened the task can ask the worker for another
+/// report. At the round limit or after retirement the leader acts first.
+pub(crate) fn rework_in_progress(row: &StoredRecord) -> bool {
+    matches!(row.fields.get("state"), Some(JsonValue::String(state)) if state == "IN_PROGRESS")
 }
 
 /// The `next:`/`also:` lines for `review verify`. Empty when the project is
@@ -845,6 +893,9 @@ pub(crate) fn verify_next_lines(
     let leader = leader_actor(project_store, project, caller);
     if leader.is_empty() || leader == "system:wefton" {
         return Vec::new();
+    }
+    if let Some(line) = after_promotion(state, project, row, &leader, data_dir, data_source) {
+        return vec![line];
     }
     use wefton_feature_ports::task_wait::{DeliveryStep, delivery_step};
     let task = row.id.as_str();
@@ -897,7 +948,7 @@ pub(crate) fn verify_next_lines(
             data_dir,
             data_source,
         ))],
-        "fail" => {
+        "fail" if rework_in_progress(row) => {
             let worker = match row.fields.get("assignee") {
                 Some(JsonValue::String(assignee)) => Some(format!("agent:{assignee}")),
                 _ => None,

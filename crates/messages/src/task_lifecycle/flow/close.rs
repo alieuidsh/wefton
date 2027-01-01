@@ -1,13 +1,99 @@
 use super::*;
+
+fn published_batch(
+    store: &dyn StorePort,
+    task: &StoredRecord,
+) -> Result<Option<StoredRecord>, WeftonError> {
+    if matches!(record_text(task, "state"), Some("REPORTED" | "DONE"))
+        && record_text(task, "tip").is_some_and(wefton_feature_ports::main_ref::is_commit_oid)
+        && let Some(batch) = record_text(task, "integratedBatch")
+        && let Some(receipt) = store.get("integration-batches", batch)?
+        && wefton_feature_ports::main_ref::promoted_tip_for_report(task, &receipt).is_some()
+    {
+        return Ok(Some(receipt));
+    }
+    Ok(None)
+}
+
+/// After publication the worker may take another task. Compare the PASS
+/// with the original report commit. Git still checks landing separately.
+pub fn fixed_review_tip<'a>(
+    store: &dyn StorePort,
+    task: &'a StoredRecord,
+) -> Result<Option<&'a str>, WeftonError> {
+    if let Some(base) = filed_answer_base(task) {
+        return Ok(Some(base));
+    }
+    if !cfg!(windows) && published_batch(store, task)?.is_some() {
+        return Ok(record_text(task, "tip"));
+    }
+    Ok(None)
+}
+
+/// Promotion can defer a required check to another platform. Keep it owed
+/// there only for this exact publication and the same check definition.
+pub fn require_report_checks(
+    store: &dyn StorePort,
+    policy: &JsonValue,
+    task: &StoredRecord,
+    project: &str,
+) -> Result<(), WeftonError> {
+    use wefton_feature_ports::required_checks::{self, object, string};
+    let Err(hold) = required_checks::require(policy, &task.fields, project) else {
+        return Ok(());
+    };
+    let Some(batch) = published_batch(store, task)? else {
+        return Err(hold);
+    };
+    let Some(JsonValue::Array(rows)) = batch.fields.get("owedChecks") else {
+        return Err(hold);
+    };
+    // The integration queue admits at most 512 owed rows per batch.
+    if rows.len() > 512 {
+        return Err(hold);
+    }
+    let Ok((_, digest)) = wefton_foundation::core_error::canonical_body_digest(policy) else {
+        return Err(hold);
+    };
+    let tip = record_text(&batch, "stackedTip");
+    let mut elsewhere = Vec::new();
+    for row in rows.iter().filter_map(object) {
+        let Some(platform) = string(row, "platform") else {
+            continue;
+        };
+        let deferred = match platform {
+            "linux" => !cfg!(target_os = "linux"),
+            "windows" => !cfg!(windows),
+            "macos" => !cfg!(target_os = "macos"),
+            _ => false,
+        };
+        if deferred
+            && let Some(name) = string(row, "checkId")
+            && let Some(argv) = required_checks::command(policy, name)
+            && let Some(id) = string(row, "id")
+            && let Some(owed) = store.get("integration-owed", id)?
+            && field_is(&owed, "projectId", project)
+            && field_is(&owed, "policyDigest", &digest)
+            && field_is(&owed, "batch", &batch.id)
+            && field_is(&owed, "platform", platform)
+            && field_is(&owed, "checkId", name)
+            && record_text(&owed, "tip") == tip
+            && record_text(&owed, "promotedMain") == tip
+            && owed.fields.get("argv") == Some(argv)
+        {
+            elsewhere.push(name.to_owned());
+        }
+    }
+    required_checks::require_except(policy, &task.fields, project, &elsewhere)
+}
+
 pub(crate) fn check_pass(
     tasks: &TaskLifecycle,
     stored: &mut wefton_state_ports::store::StoredRecord,
     actor: &str,
 ) -> Result<(), WeftonError> {
-    if let Some(base) = filed_answer_base(stored) {
-        // Review of an answer is bound to the report, even if the holder
-        // now has a different checkout. Do not adopt that checkout's tip.
-        return wefton_feature_ports::review_freshness::compare(&stored.fields, Some(base))
+    if let Some(tip) = fixed_review_tip(tasks._state.store(), stored)? {
+        return wefton_feature_ports::review_freshness::compare(&stored.fields, Some(tip))
             .require_fresh();
     }
     let tip = live_tip(tasks, stored)?;
@@ -107,8 +193,11 @@ fn finish_task(
 /// assignment can change the holder and base without changing the report.
 fn filed_answer_base(task: &StoredRecord) -> Option<&str> {
     use wefton_feature_ports::required_checks::{number, object, string};
+    use wefton_feature_ports::task_wait::{DeliveryStep, delivery_step};
     let fields = &task.fields;
-    if !wefton_feature_ports::messages::answer_for_delivery(fields)
+    // Verify can also revisit a saved answer after delivery has finished.
+    if !(wefton_feature_ports::messages::answer_for_delivery(fields)
+        || delivery_step(task) == DeliveryStep::AnswerSaved)
         || wefton_feature_ports::review_freshness::repair_followup(fields)
         || !matches!(fields.get("partialReport"), None | Some(JsonValue::Null))
     {
@@ -258,7 +347,7 @@ fn waiver_forbidden(task_id: &str, project_id: &str, holder: Option<&str>) -> We
     WeftonError {
         code: ErrorCode::Forbidden,
         message: format!(
-            "only the leader may waive task review for {task_id} in project {project_id}; {ask}"
+            "Only a person or the current leader may waive task review for {task_id} in project {project_id} / 只有本人或專案 {project_id} 的負責人可免除任務 {task_id} 的審查。 {ask}"
         ),
         details,
     }
@@ -598,7 +687,12 @@ fn close_attempt(
 
     // Closing a REPORTED task finishes it as done, so the review requirement
     // applies here; the force-cancel path below is unchanged.
-    let live = if cancel_export_wait {
+    let fixed = if matches!(task.state, TaskState::Reported) && !cancel_export_wait {
+        fixed_review_tip(_tasks._state.store(), &stored).map_err(note_pending)?
+    } else {
+        None
+    };
+    let live = if cancel_export_wait || fixed.is_some() {
         None
     } else {
         live_tip(_tasks, &stored).map_err(note_pending)?
@@ -631,10 +725,10 @@ fn close_attempt(
             _task_id,
             _actor,
             _waive_reason,
-            live.as_deref(),
+            fixed.or(live.as_deref()),
         )
         .map_err(note_pending)?;
-        (Some(gate), live_present)
+        (Some(gate), live_present && fixed.is_none())
     } else if rewaiving {
         require_waiver_authority(_tasks, _actor, _task_id, &project_id)?;
         (
@@ -1008,4 +1102,21 @@ fn close_attempt(
         audit,
     ))?;
     decode_record(&load_stored(_tasks, _task_id)?)
+}
+
+#[test]
+fn waiver_refusal_explains_the_decision_in_both_languages() {
+    for holder in [None, Some("lead")] {
+        let error = waiver_forbidden("task_1", "project_1", holder);
+        assert!(
+            error
+                .message
+                .contains("Only a person or the current leader may waive task review")
+        );
+        assert!(
+            error
+                .message
+                .contains("只有本人或專案 project_1 的負責人可免除任務 task_1 的審查")
+        );
+    }
 }

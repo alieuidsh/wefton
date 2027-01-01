@@ -179,10 +179,10 @@ pub(crate) fn run_setup(
         host_probe: Some(HostProbePorts {
             probe: execution.probe.clone(),
             isolated: isolated_launch(context)?,
-            list: RuntimeListInputs::production(Arc::new(HostFetch::new(
-                execution.http.clone(),
-                context.data_dir.join("runtimes"),
-            ))),
+            list: RuntimeListInputs::production(Arc::new(
+                HostFetch::new(execution.http.clone(), context.data_dir.join("runtimes"))
+                    .for_setup(),
+            )),
             data_dir_identity: execution.platform_scope.data_dir_identity.clone(),
             registry: wefton_transports::runtime_identity::production_table()
                 .entries()

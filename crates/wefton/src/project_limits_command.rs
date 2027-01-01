@@ -172,6 +172,20 @@ pub(crate) fn limits(
                 changed_network = Some((mode.clone(), previous));
             }
             if !patch.is_empty() {
+                if let Some(JsonValue::Object(usage)) = patch.get_mut("usage") {
+                    if let Some(JsonValue::String(zone)) = usage.get("display_zone") {
+                        wefton_usage_rules::present::resolve_display_zone(None, Some(zone), None)?;
+                    }
+                    // Both spellings set one daily count. Replace or clear the other
+                    // spelling in this same patch, preserving explicit conflicts.
+                    let snake = "fallback_turns_per_day";
+                    let camel = "fallbackTurnsPerDay";
+                    if usage.contains_key(snake) {
+                        usage.entry(camel.into()).or_insert(JsonValue::Null);
+                    } else if usage.contains_key(camel) {
+                        usage.insert(snake.into(), JsonValue::Null);
+                    }
+                }
                 if let Some(JsonValue::Object(runner)) = patch.get("runner")
                     && runner
                         .get("maxConsecutiveFailures")
@@ -1021,6 +1035,7 @@ mod tests {
                 digest: "d".into(),
                 mode: "off".into(),
                 max_rework_rounds: 3,
+                second_look_percent: 0,
                 blocks_after_first: "all".into(),
                 rerun_failed_once: false,
             }

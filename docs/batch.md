@@ -17,6 +17,8 @@ The same input works with `wefton batch --file ops.jsonl`. A JSON line can speci
 
 After interruption, send identical input with the same batch request ID, context and mode. Finished steps replay their status, IDs and referenced fields without repeating work. An unfinished task creation, spawn or ask with its own request ID can retry. Other uncertain effects are held for inspection. Use a fresh batch ID for new work.
 
+If a command returned an unexpected exit code, replaying the same batch stops at that saved failure again in the default mode. Changing the input or mode requires a new batch `--request-id`. Check the effects of the failed command first. Submit only the work still needed. Replace references to completed lines with the values they returned, and renumber references within the new list.
+
 ## Linux workers and forms
 
 Use references from the last browser look. You can also start with `open <url>` when you know the page. Only a final look is returned.

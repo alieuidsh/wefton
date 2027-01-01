@@ -6,6 +6,11 @@
 //! host-visible state bind); host `status` reads only the host's own
 //! session record, never the agent's state.
 
+// X11 uses 16-bit screen dimensions. Input, capture and change
+// reporting all use full-screen coordinates, including for cropped PNGs.
+const WIDTH: u16 = 1280;
+const HEIGHT: u16 = 800;
+
 #[cfg(target_os = "linux")]
 pub mod apps;
 pub mod messages;

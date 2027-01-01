@@ -494,10 +494,19 @@ fn release_one(root: &Path, seat: &Path, task: &str, index: usize) {
     std::fs::write(go, token).unwrap();
 }
 
+fn acknowledged(store: &dyn StorePort, asked: &str) -> bool {
+    store
+        .get("messages", asked)
+        .unwrap()
+        .is_some_and(|row| row.fields.get("delivery_state") == Some(&text("ACKNOWLEDGED")))
+}
+
 /// Every active file gets its go file until the ask acknowledges.
 fn release_until_acked(root: &Path, seat: &Path, task: &str, asked: &str, budget: Duration) {
     let start = Instant::now();
-    while msg_state(root, PROJECT, asked) != "ACKNOWLEDGED" {
+    let store = project_reader(root);
+    let _reader = store.hold_read_connection();
+    while !acknowledged(&store, asked) {
         assert!(
             start.elapsed() < budget,
             "ask {asked} never acknowledged: {}",
@@ -521,13 +530,15 @@ fn release_until_acked(root: &Path, seat: &Path, task: &str, asked: &str, budget
 
 fn wait_acked(root: &Path, asked: &str, budget: Duration) {
     let start = Instant::now();
-    while msg_state(root, PROJECT, asked) != "ACKNOWLEDGED" {
+    let store = project_reader(root);
+    let _reader = store.hold_read_connection();
+    while !acknowledged(&store, asked) {
         assert!(
             start.elapsed() < budget,
             "ask {asked} never acknowledged: {}",
             stall_dump(root, PROJECT, std::slice::from_ref(&asked.to_owned()))
         );
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -536,13 +547,19 @@ fn wait_acked(root: &Path, asked: &str, budget: Duration) {
 /// the sweep, by design.
 fn wait_reported(root: &Path, task: &str, budget: Duration) {
     let start = Instant::now();
-    while task_field(root, task, "state") != "REPORTED" {
+    let store = project_reader(root);
+    let _reader = store.hold_read_connection();
+    while !store
+        .get("tasks", task)
+        .unwrap()
+        .is_some_and(|row| row.fields.get("state") == Some(&text("REPORTED")))
+    {
         assert!(
             start.elapsed() < budget,
             "task {task} never reported (state {})",
             task_field(root, task, "state")
         );
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -598,6 +615,11 @@ pub(super) fn session_host_pid(root: &Path, agent: &str) -> Option<(u32, u64)> {
         }
     }
     found
+}
+
+fn start_retry_runner(rig: &Rig) {
+    // Pick up work promptly without changing retry or recovery deadlines.
+    runner_start_with(&rig.root, &rig.home, PROJECT, &rig.lead, "0.2", "");
 }
 
 /// Crash wefton mid-turn the way the sheet means it: daemon, session host
@@ -672,7 +694,7 @@ fn crash_restart(rig: &Rig, seat: &Path, agent: &str) -> (u32, u32, Vec<u32>) {
     // No second wait: every pinned kill above already waited through its
     // pidfd for the exit (a second number-based wait could spin on a
     // stranger that recycled the number, now that orphans stay visible).
-    runner_start(&rig.root, &rig.home, PROJECT, &rig.lead);
+    start_retry_runner(rig);
     (daemon, host, pids)
 }
 
@@ -716,15 +738,18 @@ fn arm_stop(root: &Path, point: &str) {
 /// Wait until the stop row for `point` reads `fired`: the host died there.
 fn wait_fired(root: &Path, point: &str, budget: Duration) {
     let start = Instant::now();
+    let store = project_reader(root);
+    let _reader = store.hold_read_connection();
     loop {
-        let fired = rows(root, PROJECT, "retry-stop")
-            .into_iter()
-            .any(|row| row["id"] == point && row["fields"]["fired"] == "true");
+        let fired = store
+            .get("retry-stop", point)
+            .unwrap()
+            .is_some_and(|row| row.fields.get("fired") == Some(&JsonValue::Bool(true)));
         if fired {
             return;
         }
         assert!(start.elapsed() < budget, "stop {point} never fired");
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -970,7 +995,7 @@ fn worker_stop(rig: &Rig, index: usize, point: &str) {
 fn real_iso_retry_worker_stops() {
     eprintln!("retry worker program {}", env!("CARGO_BIN_EXE_wefton"));
     let rig = setup();
-    runner_start(&rig.root, &rig.home, PROJECT, &rig.lead);
+    start_retry_runner(&rig);
     for (index, point) in stop_points().iter().enumerate() {
         eprintln!("retry worker stop {index}: {point}");
         worker_stop(&rig, index, point);
@@ -1095,7 +1120,7 @@ fn reviewer_stop(rig: &Rig, index: usize, point: &str) {
             "digest": wefton_foundation::sha256_hex(&original),
         });
         fs::write(copy.join("review-scratch-check"), check.to_string()).unwrap();
-        runner_start(&rig.root, &rig.home, PROJECT, &rig.lead);
+        start_retry_runner(rig);
         let start = Instant::now();
         while !scratch.join("left-ready").is_file() || !scratch.join("hold-ready").is_file() {
             assert!(
@@ -1134,7 +1159,7 @@ fn reviewer_stop(rig: &Rig, index: usize, point: &str) {
         assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"outside");
         return;
     }
-    runner_start(&rig.root, &rig.home, PROJECT, &rig.lead);
+    start_retry_runner(rig);
     wait_fired(&rig.root, point, Duration::from_secs(180));
     wait_acked(&rig.root, &asked, Duration::from_secs(300));
     assert_eq!(settlements_for(&rig.root, &asked), 1, "{tag}");
@@ -1641,7 +1666,7 @@ fn two_commits(rig: &Rig) {
 fn real_iso_retry_leftover_work() {
     eprintln!("retry leftover program {}", env!("CARGO_BIN_EXE_wefton"));
     let rig = setup();
-    runner_start(&rig.root, &rig.home, PROJECT, &rig.lead);
+    start_retry_runner(&rig);
     uncommitted_files(&rig);
     two_commits(&rig);
     runner_stop(&rig.root, &rig.home, PROJECT, &rig.lead);
@@ -1743,7 +1768,7 @@ fn handover(rig: &Rig) {
     let task2 = create_task(rig, "H-two");
     let asked_a2 = ask(rig, &seat_a, &task2);
     instrument(&folder_a, &task2, "serve");
-    runner_start(&rig.root, &rig.home, PROJECT, &rig.lead);
+    start_retry_runner(rig);
     release_until_acked(
         &rig.root,
         &folder_a,
@@ -1908,7 +1933,7 @@ fn real_iso_retry_handover_and_ignore() {
         format!("agent:{}", rig.lead),
         |dir| Box::new(crate::harness::review_loop::bind(&dir)),
     );
-    runner_start(&rig.root, &rig.home, PROJECT, &rig.lead);
+    start_retry_runner(&rig);
     handover(&rig);
     ignore_brief(&rig);
     // Wait for the runner even if systemd unloads its unit during stop.

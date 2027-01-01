@@ -376,6 +376,42 @@ fn utf8_byte_order_mark_is_not_document_text() {
     assert!(notes.3.starts_with("plain notes"), "{notes:?}");
 }
 
+#[cfg(feature = "pdf")]
+#[test]
+fn pdf_read_timeout_drops_the_previous_documents_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let data = tmp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    let file = root.join("report.pdf");
+    // The parser fixture emits one complete page before its injected fault.
+    fs::write(&file, b"%PDF-1.4\n%test-panic").unwrap();
+    let registry = Registry::new(data.clone());
+    registry
+        .add(crate::AddRequest {
+            root,
+            scope: "global".into(),
+            id: Some("test".into()),
+            include: vec![],
+            exclude: vec![],
+        })
+        .unwrap();
+    registry.index("test").unwrap();
+    assert_eq!(chunk_paths(&data), ["report.pdf"]);
+
+    fs::write(&file, b"%PDF-1.4\nchanged").unwrap();
+    let report = registry
+        .with_pdf_timeout(Duration::ZERO)
+        .index("test")
+        .unwrap()
+        .json();
+    assert_eq!(
+        report["skipped"][0]["reason"], "timeout:page>=1",
+        "{report}"
+    );
+    assert!(chunk_paths(&data).is_empty());
+}
+
 #[cfg(not(feature = "pdf"))]
 #[test]
 fn pdf_disabled_skips_ingest_without_deleting_existing_rows() {
@@ -1224,6 +1260,7 @@ fn purge_without_keyword_backend_removes_tantivy_folder() {
 #[test]
 fn purge_pause_child_entry() {
     let Some(data) = std::env::var_os("WEFTON_SAFELIB_KILL_DATA") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let data = std::path::PathBuf::from(data);

@@ -21,7 +21,7 @@ use wefton_contracts::runtime_list::{
 };
 use wefton_execution_ports::http::{HttpPort, HttpTransferRequest};
 use wefton_foundation::core_error::{ErrorCode, JsonValue, WeftonError};
-use wefton_plugins::registry::n01_runtime_list_store::{read_cache, read_sequence};
+use wefton_plugins::registry::n01_runtime_list_store::read_cache_and_sequence;
 use wefton_state_ports::audit::sanitize_audit_event;
 use wefton_state_ports::filesystem::{AcquisitionRequest, EntryKind, FilesystemPort};
 use wefton_state_ports::store::{
@@ -33,6 +33,10 @@ pub(crate) use wefton_contracts::runtime_list::MAX_LIST_BYTES;
 
 pub trait RuntimeFetchPort: Send + Sync {
     fn fetch(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, String>;
+
+    fn fetch_with_cached_list(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        self.fetch(url, max_bytes)
+    }
 
     fn embedded_envelope(&self) -> Option<&[u8]> {
         None
@@ -49,6 +53,10 @@ impl RuntimeFetchPort for ReleaseListFetch {
         self.host.fetch(url, max_bytes)
     }
 
+    fn fetch_with_cached_list(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        self.host.fetch_with_cached_list(url, max_bytes)
+    }
+
     fn embedded_envelope(&self) -> Option<&[u8]> {
         self.embedded.as_deref()
     }
@@ -58,6 +66,9 @@ pub(crate) struct HostFetch {
     http: Arc<dyn HttpPort>,
     stage: PathBuf,
     pin: Option<wefton_storage::st_must_exist::DataDirPin>,
+    setup: bool,
+    setup_source: Option<String>,
+    setup_reply: std::sync::OnceLock<Result<Vec<u8>, String>>,
 }
 
 impl HostFetch {
@@ -66,7 +77,19 @@ impl HostFetch {
             http,
             stage,
             pin: None,
+            setup: false,
+            setup_source: None,
+            setup_reply: std::sync::OnceLock::new(),
         }
+    }
+
+    pub(crate) fn for_setup(mut self) -> Self {
+        self.setup = true;
+        self.setup_source = std::env::var(LIST_URL_ENV)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .or_else(default_source);
+        self
     }
 
     /// Fetches below the pinned data root: the stage is made through the
@@ -143,11 +166,15 @@ pub(crate) fn read_list_file(
     }
 }
 
-impl RuntimeFetchPort for HostFetch {
-    fn fetch(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-        let end = Instant::now() + FETCH_BUDGET;
+impl HostFetch {
+    fn fetch_with_budget(
+        &self,
+        url: &str,
+        max_bytes: u64,
+        budget: Duration,
+    ) -> Result<Vec<u8>, String> {
         if let Some(path) = url.strip_prefix("file://") {
-            return read_list_file(Path::new(path), max_bytes, end)
+            return read_list_file(Path::new(path), max_bytes, Instant::now() + budget)
                 .map_err(|error| error.detail().into());
         }
         #[cfg(all(target_os = "linux", debug_assertions, feature = "test-runtime"))]
@@ -157,6 +184,12 @@ impl RuntimeFetchPort for HostFetch {
             .is_some_and(|port| port > 0 && url.starts_with(&format!("http://127.0.0.1:{port}/")));
         #[cfg(not(all(target_os = "linux", debug_assertions, feature = "test-runtime")))]
         let loopback = false;
+        // Lists, vendor metadata and evidence use this path without
+        // passing through setup's artifact URL rewrite.
+        #[cfg(debug_assertions)]
+        if !loopback && super::setup_fetch::loopback_only() {
+            return Err("the list transfer failed".into());
+        }
         if !loopback && !url.starts_with("https://") {
             return Err("only https:// and file:// list sources are accepted".into());
         }
@@ -179,8 +212,9 @@ impl RuntimeFetchPort for HostFetch {
                 stage_ready.map_err(|_| "the list transfer failed".to_owned())?;
             }
         }
-        let remaining = end.saturating_duration_since(Instant::now());
-        let remaining_ms = u64::try_from(remaining.as_millis()).unwrap_or(0);
+        // Start the network budget at the transfer, after local staging preparation.
+        let end = Instant::now() + budget;
+        let remaining_ms = u64::try_from(budget.as_millis()).unwrap_or(0);
         if remaining_ms == 0 {
             return Err(FileReadError::Expired.detail().into());
         }
@@ -217,6 +251,40 @@ impl RuntimeFetchPort for HostFetch {
         std::fs::remove_file(&result.staged_path)
             .map_err(|_| "the list transfer failed".to_owned())?;
         read.map_err(|error| error.detail().into())
+    }
+}
+
+impl HostFetch {
+    fn fetch_setup_list(
+        &self,
+        url: &str,
+        max_bytes: u64,
+        budget: Duration,
+    ) -> Result<Vec<u8>, String> {
+        // A setup admission must reuse its first list response for every candidate.
+        if self.setup_source.as_deref() == Some(url) && max_bytes == MAX_LIST_BYTES {
+            self.setup_reply
+                .get_or_init(|| self.fetch_with_budget(url, max_bytes, budget))
+                .clone()
+        } else {
+            self.fetch_with_budget(url, max_bytes, budget)
+        }
+    }
+}
+
+impl RuntimeFetchPort for HostFetch {
+    fn fetch(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        self.fetch_setup_list(url, max_bytes, FETCH_BUDGET)
+    }
+
+    fn fetch_with_cached_list(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        // Setup can use a verified cache, but an ordinary refresh still gets its full budget.
+        let budget = if self.setup {
+            Duration::from_secs(4)
+        } else {
+            FETCH_BUDGET
+        };
+        self.fetch_setup_list(url, max_bytes, budget)
     }
 }
 
@@ -318,6 +386,10 @@ impl RuntimeFetchPort for NpmFixture {
         }
     }
 
+    fn fetch_with_cached_list(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        self.inner.fetch_with_cached_list(url, max_bytes)
+    }
+
     fn embedded_envelope(&self) -> Option<&[u8]> {
         self.inner.embedded_envelope()
     }
@@ -369,9 +441,15 @@ pub(crate) fn runner_list_environment(
         environment.insert(LIST_URL_ENV.into(), value);
     }
     #[cfg(all(debug_assertions, feature = "test-runtime"))]
-    for name in ["WEFTON_TEST_SIGNED_FETCH_PORT", "WEFTON_TEST_FETCH_TABLE"] {
-        if let Ok(value) = std::env::var(name) {
-            environment.insert(name.into(), value);
+    {
+        for name in [
+            "WEFTON_TEST_SIGNED_FETCH_PORT",
+            "WEFTON_TEST_FETCH_TABLE",
+            "WEFTON_TEST_QUOTA_PASS_SECS",
+        ] {
+            if let Ok(value) = std::env::var(name) {
+                environment.insert(name.into(), value);
+            }
         }
     }
     environment
@@ -610,7 +688,10 @@ impl LoadedList {
             Some((reason, detail)) => {
                 let (en, zh) = list_notice_text(reason, self.source);
                 let detail = public_detail(detail);
-                format!("{prefix}: runtime list {source}: {en} ({detail}) / {zh}")
+                format!(
+                    "{prefix}: runtime list {source}: sequence {}: {en} ({detail}) / {zh}",
+                    self.merged.sequence
+                )
             }
         }
     }
@@ -716,10 +797,10 @@ fn public_plain_detail(detail: &str) -> &str {
 }
 
 fn list_notice_text(reason: &str, source: ListSource) -> (String, String) {
-    if reason == LIST_OFFLINE && source == ListSource::Cached {
+    if reason == LIST_OFFLINE && matches!(source, ListSource::Cached | ListSource::Embedded) {
         return (
-            "The runtime list source is unavailable. The last verified list remains usable; automatic updates will retry when enabled.".into(),
-            "無法取得執行階段清單來源，仍可使用上次驗證的清單；啟用自動更新時會自動重試。".into(),
+            "The runtime list source is unavailable. The last verified list remains usable; automatic updates will retry when enabled. Run `wefton setup` later to refresh it.".into(),
+            "無法取得執行階段清單來源，仍可使用上次驗證的清單；啟用自動更新時會自動重試。稍後執行 `wefton setup` 更新清單。".into(),
         );
     }
     if source == ListSource::Rejected {
@@ -787,24 +868,25 @@ impl TrustedList {
 
     fn read_from(store: &dyn StorePort, fs: &dyn FilesystemPort) -> Result<Self, WeftonError> {
         let Some(row) = store.get(COLLECTION, CURRENT)? else {
-            return Ok(Self {
-                version: None,
-                envelope: read_cache(fs)?,
-                sequence: read_sequence(fs)?,
-            });
+            return Self::read_files(fs);
         };
         Self::decode(row)
     }
 
     fn read_snapshot(state: &dyn StatePorts) -> Result<Self, WeftonError> {
         let Some(row) = state.store().snapshot_record(COLLECTION, CURRENT)? else {
-            return Ok(Self {
-                version: None,
-                envelope: read_cache(state.filesystem())?,
-                sequence: read_sequence(state.filesystem())?,
-            });
+            return Self::read_files(state.filesystem());
         };
         Self::decode(row)
+    }
+
+    fn read_files(fs: &dyn FilesystemPort) -> Result<Self, WeftonError> {
+        let (envelope, sequence) = read_cache_and_sequence(fs)?;
+        Ok(Self {
+            version: None,
+            envelope,
+            sequence,
+        })
     }
 
     fn decode(mut row: StoredRecord) -> Result<Self, WeftonError> {

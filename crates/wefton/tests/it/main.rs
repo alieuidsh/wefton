@@ -192,6 +192,8 @@ pub mod dg_packets_v2;
 pub mod dg_rvro_cli;
 mod disk_acceptance;
 #[cfg(target_os = "linux")]
+mod disk_scratch;
+#[cfg(target_os = "linux")]
 pub mod diskfull_cures;
 pub mod dispatcher_resources_real;
 mod docs_cmd_truth;

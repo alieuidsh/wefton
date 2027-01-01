@@ -1,7 +1,7 @@
 //! Disk usage walker: one walk over the union of the caller's roots.
 //! One answer per look (entries, bytes, `exact`, first reason in `note`).
 //! Limits and the deadline are arguments of one look; the walker stores
-//! none. Off Linux the walk is main's walker, byte for byte.
+//! none. Windows uses a bounded traversal by open handles.
 
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
@@ -219,6 +219,7 @@ fn note(usage: &mut DiskUsage, text: &str) {
         usage.note = text.to_string();
     }
 }
+#[cfg(unix)]
 fn order_roots(roots: &[DiskRoot]) -> Vec<DiskRoot> {
     let mut ordered: Vec<DiskRoot> = roots.to_vec();
     ordered.sort_by(|a, b| a.kind.cmp(&b.kind));
@@ -339,9 +340,9 @@ impl FileStat {
 }
 #[cfg(target_os = "linux")]
 pub type PlatformReader = UnixReader;
-/// Off Linux the walk is main's walker, byte for byte: `space_disk_main.rs`
-/// must stay identical to `refs/stack/main:crates/process/src/space_disk.rs`.
-#[cfg(not(target_os = "linux"))]
+/// Off Linux use the platform walker. Its handle traversal is also
+/// exercised with synthetic entries in Linux tests.
+#[cfg(any(not(target_os = "linux"), test))]
 #[path = "space_disk_main.rs"]
 #[allow(dead_code)]
 mod main_walker;
@@ -366,7 +367,7 @@ pub struct DiskWalker<R = PlatformReader> {
     next: usize,
     counted: HashSet<(u64, u64)>,
     seen_linked: HashSet<(u64, u64)>,
-    root_dev: Vec<Option<u64>>,
+    charged_roots: HashMap<(u64, u64), usize>,
     acc: DiskUsage,
     pass_open: bool,
 }
@@ -390,22 +391,30 @@ impl<R: FolderReader + Default> DiskWalker<R> {
             attempts: 0,
         };
         self.pending = (0..ordered.len()).map(fresh).collect();
-        self.root_dev = vec![None; ordered.len()];
+        self.charged_roots = HashMap::new();
         self.roots = ordered;
         self.next = 0;
-        self.counted.clear();
-        self.seen_linked.clear();
+        self.counted = HashSet::new();
+        self.seen_linked = HashSet::new();
         self.acc = DiskUsage::default();
         self.pass_open = true;
     }
     fn finish_pass(&mut self) -> DiskUsage {
         self.pass_open = false;
+        self.pending = Vec::new();
+        self.charged_roots = HashMap::new();
+        self.counted = HashSet::new();
+        self.seen_linked = HashSet::new();
         self.acc.status = if self.acc.note.is_empty() {
             DiskStatus::Complete
         } else {
             DiskStatus::Partial
         };
         self.acc.exact = self.acc.note.is_empty();
+        // A per-look yield no longer limits the completed answer.
+        if self.acc.exact {
+            self.acc.capped = false;
+        }
         self.acc.clone()
     }
     fn yield_pass(&mut self) -> DiskUsage {
@@ -484,7 +493,6 @@ impl<R: FolderReader + Default> DiskWalker<R> {
         let kind = root.kind.clone();
         let slot = &self.pending[index];
         let want = (slot.dev != 0 || slot.ino != 0).then_some((slot.dev, slot.ino));
-        let mut hit_limit = false;
         let mut timed_out = false;
         // An unfinished read starts over in the next look: keep what to take back.
         let (before, listed) = (self.acc.clone(), self.pending.len());
@@ -493,6 +501,19 @@ impl<R: FolderReader + Default> DiskWalker<R> {
         let pending = &mut self.pending;
         let seen_linked = &mut self.seen_linked;
         let mut visit = |folder_dev: u64, name: &OsStr, stat: &FileStat| {
+            *visited += 1;
+            // Longer roots were read first. Skip their own directory entry
+            // here, before testing the limit. A different name for the same
+            // inode (a bind mount), or a replacement, is still an entry.
+            if stat.is_dir
+                && let Some(&i) = self.charged_roots.get(&(stat.dev, stat.ino))
+                && self.roots[i].path.strip_prefix(&root_path).is_ok_and(|relative| {
+                    relative.iter().eq(chain.iter().map(OsString::as_os_str).chain([name]))
+                })
+            {
+                timed_out = (*visited).is_multiple_of(512) && Instant::now() >= deadline;
+                return !timed_out;
+            }
             acc.entries += 1;
             if kept {
                 acc.kept_entries += 1;
@@ -502,15 +523,8 @@ impl<R: FolderReader + Default> DiskWalker<R> {
                     acc.kept_charge = acc.kept_charge.saturating_add(stat.allocated.max(stat.size));
                 }
             }
-            *visited += 1;
             if stat.dev != folder_dev {
                 mark_partial(acc, &kind);
-            } else if stat.is_link {
-                acc.links_skipped += 1;
-                if stat.nlink <= 1 || seen_linked.insert((stat.dev, stat.ino)) {
-                    if stat.nlink > 1 { linked.push((stat.dev, stat.ino)); }
-                    charge(acc, &kind, stat.allocated, 0);
-                }
             } else if stat.is_dir {
                 let deep = chain.len() + 1 > MAX_WALK_DEPTH;
                 let capped = pending.len() >= ENTRY_CAP;
@@ -528,11 +542,27 @@ impl<R: FolderReader + Default> DiskWalker<R> {
                         attempts: 0,
                     });
                 }
-            } else if stat.nlink <= 1 || seen_linked.insert((stat.dev, stat.ino)) {
-                if stat.nlink > 1 { linked.push((stat.dev, stat.ino)); }
-                charge(acc, &kind, stat.allocated, stat.size);
+            } else {
+                acc.links_skipped += u64::from(stat.is_link);
+                let id = (stat.dev, stat.ino);
+                let logical = if stat.is_link { 0 } else { stat.size };
+                if stat.nlink <= 1 {
+                    charge(acc, &kind, stat.allocated, logical);
+                } else if !seen_linked.contains(&id) {
+                    // Never guess whether an untracked link was charged.
+                    // Keep counting names, and report a lower bound on bytes.
+                    if seen_linked.len() == ENTRY_CAP {
+                        note(acc, "too many hard links");
+                        acc.capped = true;
+                        acc.by_kind.entry(kind.clone()).or_default().partial = true;
+                    } else {
+                        seen_linked.insert(id);
+                        linked.push(id);
+                        charge(acc, &kind, stat.allocated, logical);
+                    }
+                }
             }
-            hit_limit = limits_hit(entry_limit, byte_limit, acc.seat_entries(), acc.seat_allocated());
+            let hit_limit = limits_hit(entry_limit, byte_limit, acc.seat_entries(), acc.seat_allocated());
             timed_out = !hit_limit && (*visited).is_multiple_of(512) && Instant::now() >= deadline;
             !hit_limit && !timed_out
         };
@@ -541,15 +571,13 @@ impl<R: FolderReader + Default> DiskWalker<R> {
         if let Some(this) = this {
             self.pending[index].dev = this.dev;
             self.pending[index].ino = this.ino;
-            if is_root && self.root_dev[root_idx].is_none() {
-                self.root_dev[root_idx] = Some(this.dev);
-            }
         }
         match (end, this) {
             (FolderEnd::Read, Some(this)) if timed_out => {
-                self.counted.remove(&(this.dev, this.ino));
                 self.unfinished(index);
                 if !self.pending[index].done {
+                    // Only a rolled-back read may be retried via another root.
+                    self.counted.remove(&(this.dev, this.ino));
                     let note = std::mem::take(&mut self.acc.note);
                     self.acc = before;
                     self.acc.note = note;
@@ -562,6 +590,9 @@ impl<R: FolderReader + Default> DiskWalker<R> {
                 true
             }
             (FolderEnd::Read, Some(this)) => {
+                if is_root {
+                    self.charged_roots.insert((this.dev, this.ino), root_idx);
+                }
                 self.acc.entries += u64::from(is_root);
                 if kept && is_root {
                     self.acc.kept_entries += 1;
@@ -589,7 +620,7 @@ impl<R: FolderReader + Default> DiskWalker<R> {
                 true
             }
             (FolderEnd::Unreadable, Some(this))
-                if is_root && self.root_dev[root_idx].is_some_and(|kept| this.dev != kept) =>
+                if is_root && want.is_some_and(|(dev, _)| this.dev != dev) =>
             {
                 mark_partial(&mut self.acc, &kind);
                 self.finish_pass();
@@ -646,12 +677,14 @@ pub fn walk_roots(roots: &[DiskRoot], deadline: Instant) -> DiskUsage {
     }
     usage
 }
-/// Off Linux main's walk reports no entry count, so never exact here.
-#[cfg(not(target_os = "linux"))]
-const OTHER_NO_ENTRIES: &str = "entries are not counted on this system";
+#[cfg(not(any(target_os = "linux", windows)))]
+const ESTIMATE: &str = "entries are not counted on this system";
+#[cfg(windows)]
+const ESTIMATE: &str = "logical sizes are used on this system";
 #[cfg(not(target_os = "linux"))]
 #[derive(Debug, Default)]
 pub struct DiskWalker {
+    #[cfg(unix)]
     last: Option<(Vec<DiskRoot>, DiskUsage)>,
 }
 #[cfg(not(target_os = "linux"))]
@@ -659,7 +692,16 @@ impl DiskWalker {
     pub fn new() -> Self {
         Self::default()
     }
-    fn once(roots: &[DiskRoot], deadline: Instant) -> DiskUsage {
+    fn once(roots: &[DiskRoot], deadline: Instant, cap: usize) -> DiskUsage {
+        if roots.len() > cap.min(ENTRY_CAP) || Instant::now() >= deadline {
+            return DiskUsage {
+                status: DiskStatus::Partial,
+                exact: false,
+                capped: true,
+                note: "time or entry limit".into(),
+                ..Default::default()
+            };
+        }
         let input: Vec<main_walker::DiskRoot> = roots
             .iter()
             .map(|root| main_walker::DiskRoot {
@@ -667,7 +709,7 @@ impl DiskWalker {
                 path: root.path.clone(),
             })
             .collect();
-        let got = main_walker::walk_roots(&input, deadline);
+        let got = main_walker::walk_capped(&input, deadline, cap);
         let mut by_kind = BTreeMap::new();
         for (kind, usage) in &got.by_kind {
             let one = KindUsage {
@@ -678,11 +720,11 @@ impl DiskWalker {
             by_kind.insert(kind.clone(), one);
         }
         let note = if got.status == main_walker::DiskStatus::Unconfirmed {
-            "time"
+            "time or entry limit"
         } else if got.unreadable_entries > 0 {
             "unreadable"
         } else {
-            OTHER_NO_ENTRIES
+            ESTIMATE
         };
         DiskUsage {
             status: match got.status {
@@ -692,7 +734,7 @@ impl DiskWalker {
             },
             total_allocated: got.total_allocated,
             total_logical: got.total_logical,
-            entries: 0,
+            entries: got.entries,
             kept_entries: 0,
             kept_charge: 0,
             by_kind,
@@ -703,23 +745,29 @@ impl DiskWalker {
             exact: false,
         }
     }
+    #[cfg(unix)]
     fn cached(&mut self, roots: &[DiskRoot], deadline: Instant) -> DiskUsage {
         let ordered = order_roots(roots);
         if self.last.as_ref().is_none_or(|(kept, _)| *kept != ordered) {
-            self.last = Some((ordered, Self::once(roots, deadline)));
+            self.last = Some((ordered, Self::once(roots, deadline, ENTRY_CAP)));
         }
         let (_, usage) = self.last.as_ref().expect("cached above");
         usage.clone()
     }
-    /// One look: the first runs main's walk, later looks replay it.
-    pub fn look_capped(&mut self, roots: &[DiskRoot], deadline: Instant, _cap: usize) -> DiskUsage {
-        self.cached(roots, deadline)
+    pub fn look_capped(&mut self, roots: &[DiskRoot], deadline: Instant, cap: usize) -> DiskUsage {
+        #[cfg(unix)]
+        {
+            let _ = cap;
+            self.cached(roots, deadline)
+        }
+        #[cfg(not(unix))]
+        Self::once(roots, deadline, cap)
     }
     /// One look over a [`DiskWatch`]: only the byte budget applies here.
     pub fn look_watch(&mut self, watch: &DiskWatch, deadline: Instant) -> DiskUsage {
-        let mut usage = self.cached(&watch.roots, deadline);
+        let mut usage = self.look_capped(&watch.roots, deadline, ENTRY_CAP);
         if watch.budget_bytes > 0 && usage.seat_allocated() >= watch.budget_bytes {
-            if usage.note == OTHER_NO_ENTRIES {
+            if usage.note == ESTIMATE {
                 usage.note = "byte limit".to_string();
             }
             (usage.status, usage.capped) = (DiskStatus::Partial, true);
@@ -727,7 +775,7 @@ impl DiskWalker {
         usage
     }
 }
-/// Walk `roots` until `deadline`: one main walk, never exact.
+/// Walk `roots` until `deadline` with the platform estimate.
 #[cfg(not(target_os = "linux"))]
 pub fn walk_roots(roots: &[DiskRoot], deadline: Instant) -> DiskUsage {
     DiskWalker::new().look_capped(roots, deadline, ENTRY_CAP)
@@ -740,44 +788,106 @@ pub fn held_open_usage(
     roots: &[DiskRoot],
     deadline: Instant,
 ) -> HeldOpen {
+    held_open_capped(cgroup, data_dev, roots, deadline, 65_536)
+}
+#[cfg(target_os = "linux")]
+fn held_open_capped(
+    cgroup: &Path,
+    data_dev: u64,
+    roots: &[DiskRoot],
+    deadline: Instant,
+    fd_limit: usize,
+) -> HeldOpen {
+    use rustix::fs::{Dir, Mode, OFlags, open, openat};
     use std::io::Read as _;
+    use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::MetadataExt;
-    let mut procs = String::new();
-    let Ok(file) = std::fs::File::open(cgroup.join("cgroup.procs")) else {
-        return HeldOpen::default();
+    const MAX_PROCS_BYTES: usize = 512 * 1024;
+    let mut sum = HeldOpen {
+        partial: true,
+        ..Default::default()
     };
-    if file.take(512 * 1024).read_to_string(&mut procs).is_err() {
-        return HeldOpen::default();
+    if Instant::now() >= deadline {
+        return sum;
     }
-    // The last line may be cut off at the bound.
-    let procs = procs.rsplit_once('\n').map_or("", |(whole, _)| whole);
-    let mut seen = HashSet::new();
-    let mut sum = HeldOpen::default();
-    let mut fds_seen = 0;
-    for pid in procs
-        .split_whitespace()
-        .filter_map(|word| word.parse::<u32>().ok().filter(|pid| *pid > 1))
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW;
+    let Ok(file) = open(cgroup.join("cgroup.procs"), flags, Mode::empty()) else {
+        return sum;
+    };
+    let file = std::fs::File::from(file);
+    let mut procs = Vec::new();
+    if !file.metadata().is_ok_and(|meta| meta.is_file())
+        || file
+            .take(MAX_PROCS_BYTES as u64 + 1)
+            .read_to_end(&mut procs)
+            .is_err()
     {
+        return sum;
+    }
+    sum.partial = procs.len() > MAX_PROCS_BYTES;
+    procs.truncate(MAX_PROCS_BYTES);
+    let mut seen = HashSet::new();
+    let mut fds_seen = 0;
+    for line in procs.split_inclusive(|byte| *byte == b'\n') {
         if Instant::now() >= deadline {
+            sum.partial = true;
             break;
         }
-        let Ok(dir) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        // Never interpret a PID prefix at the byte bound as a different task.
+        let Some(pid) = line
+            .strip_suffix(b"\n")
+            .and_then(|word| std::str::from_utf8(word).ok())
+            .and_then(|word| word.parse::<u32>().ok())
+            .filter(|pid| *pid > 1)
+        else {
+            sum.partial = true;
             continue;
         };
-        for entry in dir.flatten() {
-            fds_seen += 1;
-            if Instant::now() >= deadline || fds_seen > 65_536 {
+        let Ok(dir) = open(
+            format!("/proc/{pid}/fd"),
+            flags | OFlags::DIRECTORY,
+            Mode::empty(),
+        ) else {
+            // A pid that vanished mid-scan holds nothing: only a live
+            // but unreadable process makes the count uncertain.
+            if Path::new(&format!("/proc/{pid}")).exists() {
+                sum.partial = true;
+            }
+            continue;
+        };
+        let Ok(entries) = Dir::read_from(&dir) else {
+            sum.partial = true;
+            continue;
+        };
+        for entry in entries {
+            if Instant::now() >= deadline {
+                sum.partial = true;
                 return sum;
             }
-            use rustix::fs::{Mode, OFlags};
-            use std::os::fd::AsRawFd as _;
-            let Ok(file) =
-                rustix::fs::open(entry.path(), OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
-            else {
+            let Ok(entry) = entry else {
+                sum.partial = true;
+                break;
+            };
+            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
+                continue;
+            }
+            if fds_seen >= fd_limit {
+                sum.partial = true;
+                return sum;
+            }
+            fds_seen += 1;
+            let Ok(file) = openat(
+                &dir,
+                entry.file_name(),
+                OFlags::PATH | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) else {
+                sum.partial = true;
                 continue;
             };
             let file = std::fs::File::from(file);
             let Ok(meta) = file.metadata() else {
+                sum.partial = true;
                 continue;
             };
             if !meta.file_type().is_file()
@@ -787,10 +897,12 @@ pub fn held_open_usage(
             {
                 continue;
             }
-            if let Some(kept) = fd_budget(
-                Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())),
-                roots,
-            ) {
+            let Ok(target) = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            else {
+                sum.partial = true;
+                continue;
+            };
+            if let Some(kept) = fd_budget(&target, roots) {
                 seen.insert((meta.dev(), meta.ino()));
                 let sum = if kept { &mut sum.kept } else { &mut sum.seat };
                 *sum = sum.saturating_add(meta.blocks().saturating_mul(512));
@@ -800,9 +912,8 @@ pub fn held_open_usage(
     sum
 }
 #[cfg(target_os = "linux")]
-fn fd_budget(fd: &Path, roots: &[DiskRoot]) -> Option<bool> {
+fn fd_budget(target: &Path, roots: &[DiskRoot]) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt as _;
-    let target = std::fs::read_link(fd).ok()?;
     let bytes = target.as_os_str().as_bytes();
     let path = bytes.strip_suffix(b" (deleted)").unwrap_or(bytes);
     let path = Path::new(std::ffi::OsStr::from_bytes(path));
@@ -825,11 +936,14 @@ const GUEST_KEPT_BUILDS: &str = "/tmp/wefton-cargo/target";
 pub struct HeldOpen {
     pub seat: u64,
     pub kept: u64,
+    /// The scan missed descriptors. Both counts are lower bounds.
+    pub partial: bool,
 }
 #[cfg(not(target_os = "linux"))]
 pub fn held_open_usage(_: &Path, _: u64, _: &[DiskRoot], _: Instant) -> HeldOpen {
     HeldOpen::default()
 }
+/// Combined lower bound only. Use held_open_usage for completeness.
 pub fn held_open_bytes(cgroup: &Path, data_dev: u64, roots: &[DiskRoot], deadline: Instant) -> u64 {
     let held = held_open_usage(cgroup, data_dev, roots, deadline);
     held.seat.saturating_add(held.kept)
@@ -855,6 +969,7 @@ pub fn disk_free_bytes(_dir: &Path) -> Option<u64> {
 pub struct MeasuredSpace {
     pub walk: DiskUsage,
     pub held_open: u64,
+    pub held_open_partial: bool,
     pub total: u64,
     pub partial: bool,
 }
@@ -1005,6 +1120,36 @@ mod tests {
     }
 
     #[test]
+    fn held_open_bounds_preserve_uncertainty_and_count_deleted_blocks_once() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().canonicalize().unwrap();
+        let roots = [root(KIND_WORK, &path)];
+        let dev = data_device(&path).unwrap();
+        let procs = path.join("cgroup.procs");
+        let scan = || held_open_usage(&path, dev, &roots, open_deadline());
+        assert!(scan().partial);
+        std::fs::write(&procs, "").unwrap();
+        assert!(!scan().partial);
+        assert!(held_open_usage(&path, dev, &roots, Instant::now()).partial);
+        let pid = std::process::id();
+        std::fs::write(&procs, format!("{pid}")).unwrap();
+        assert!(scan().partial);
+        std::fs::write(&procs, format!("{pid}\n")).unwrap();
+        assert!(held_open_capped(&path, dev, &roots, open_deadline(), 0).partial);
+        let deleted = path.join("deleted");
+        std::fs::write(&deleted, vec![1; 8192]).unwrap();
+        let file = std::fs::File::open(&deleted).unwrap();
+        let _another = file.try_clone().unwrap();
+        std::fs::remove_file(deleted).unwrap();
+        std::fs::write(&procs, format!("{pid}\n{pid}\n4294967295\n")).unwrap();
+        let held = scan();
+        use std::os::unix::fs::MetadataExt;
+        assert!(!held.partial, "a pid that is gone holds nothing");
+        assert!(held.seat > 0);
+        assert_eq!(held.seat, file.metadata().unwrap().blocks() * 512);
+    }
+
+    #[test]
     fn kept_disk_watch_bytes_and_entries_stay_outside_the_seat_budget() {
         let fixture = tempfile::tempdir().unwrap();
         let work = fixture.path().join("work");
@@ -1120,24 +1265,64 @@ mod tests {
 
     #[test]
     fn nested_roots_walk_the_child_subtree_once() {
+        for (relative, yields) in [("cache", 1), ("sub/cache", 2)] {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path().join("home");
+            let cache = home.join(relative);
+            std::fs::create_dir_all(&cache).unwrap();
+            std::fs::write(home.join("top.bin"), vec![1u8; 1024]).unwrap();
+            symlink("/nonexistent-wefton-target", cache.join("link")).unwrap();
+            let usage = walk_roots(
+                &[root(KIND_WORK, &home), root(KIND_CACHE, &cache)],
+                open_deadline(),
+            );
+            assert_eq!(usage.status, DiskStatus::Complete, "{usage:?}");
+            assert!(usage.exact, "{usage:?}");
+            assert_eq!(usage.links_skipped, 1, "{usage:?}");
+            let single = walk_roots(&[root(KIND_WORK, &home)], open_deadline());
+            assert_eq!(single.entries, usage.entries);
+            let watch = watched(&[root(KIND_WORK, &home), root(KIND_CACHE, &cache)], 0, single.entries + 1);
+            let observed = DiskWalker::new().look_watch(&watch, open_deadline());
+            assert_eq!(observed, usage);
+            let mut walker = DiskWalker::new();
+            for _ in 0..yields {
+                let part = walker.look_capped(&watch.roots, open_deadline(), 1);
+                assert_eq!(part.status, DiskStatus::Unconfirmed);
+            }
+            let done = walker.look_capped(&watch.roots, open_deadline(), 1);
+            assert!(done.exact);
+            assert_eq!(done.entries, single.entries);
+            assert_eq!(single.total_allocated, usage.total_allocated);
+            assert_eq!(single.total_logical, usage.total_logical);
+            assert_eq!(single.links_skipped, usage.links_skipped);
+            assert_eq!(single.unreadable_entries, usage.unreadable_entries);
+        }
+    }
+
+    #[test]
+    fn sparse_hard_links_across_looks_charge_one_allocation() {
+        use std::os::unix::fs::MetadataExt;
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().join("home");
-        let cache = home.join("cache");
-        std::fs::create_dir_all(&cache).unwrap();
-        std::fs::write(home.join("top.bin"), vec![1u8; 1024]).unwrap();
-        symlink("/nonexistent-wefton-target", cache.join("link")).unwrap();
-        let usage = walk_roots(
-            &[root(KIND_WORK, &home), root(KIND_CACHE, &cache)],
-            open_deadline(),
-        );
-        assert_eq!(usage.status, DiskStatus::Complete, "{usage:?}");
-        assert!(usage.exact, "{usage:?}");
-        assert_eq!(usage.links_skipped, 1, "{usage:?}");
-        let single = walk_roots(&[root(KIND_WORK, &home)], open_deadline());
-        assert_eq!(single.total_allocated, usage.total_allocated);
-        assert_eq!(single.total_logical, usage.total_logical);
-        assert_eq!(single.links_skipped, usage.links_skipped);
-        assert_eq!(single.unreadable_entries, usage.unreadable_entries);
+        let work = temp.path();
+        let sub = work.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let file = std::fs::File::create(work.join("sparse")).unwrap();
+        file.set_len(8 * 1024 * 1024).unwrap();
+        std::fs::hard_link(work.join("sparse"), sub.join("second")).unwrap();
+        let roots = [root(KIND_WORK, work)];
+        let once = walk_roots(&roots, open_deadline());
+        let mut walker = DiskWalker::new();
+        let first = walker.look_capped(&roots, open_deadline(), 1);
+        assert_eq!(first.status, DiskStatus::Unconfirmed);
+        let done = walker.look_capped(&roots, open_deadline(), 1);
+        assert_eq!(done.status, DiskStatus::Complete);
+        assert!(done.exact);
+        assert_eq!(done.entries, 4);
+        assert_eq!(done.total_logical, 8 * 1024 * 1024);
+        let blocks = file.metadata().unwrap().blocks()
+            + sub.metadata().unwrap().blocks() + work.metadata().unwrap().blocks();
+        assert_eq!(done.total_allocated, blocks * 512);
+        assert_eq!(done, once);
     }
 
     #[test]
@@ -1206,6 +1391,35 @@ mod tests {
         };
     }
 
+    fake_reader!(ManyLinkedFiles, _root, _chain, counted, visit, {
+        let this = fake(1, true, 512, 0);
+        counted.insert((this.dev, this.ino));
+        for index in 0..=ENTRY_CAP {
+            let mut stat = fake(2 + index as u64, false, 512, 64);
+            stat.nlink = 2;
+            if !visit(7, OsStr::new("file"), &stat) {
+                break;
+            }
+        }
+        (FolderEnd::Read, Some(this))
+    });
+
+    #[test]
+    fn too_many_link_identities_give_a_bounded_lower_estimate() {
+        let roots = [root(KIND_WORK, Path::new("/fake"))];
+        let mut walker = DiskWalker::<ManyLinkedFiles>::default();
+        let usage = walker.look_capped(&roots, open_deadline(), ENTRY_CAP);
+        assert_eq!(usage.status, DiskStatus::Partial);
+        assert!(!usage.exact);
+        assert_eq!(usage.entries, ENTRY_CAP as u64 + 2);
+        assert_eq!(usage.total_logical, ENTRY_CAP as u64 * 64);
+        assert_eq!(usage.note, "too many hard links");
+        assert!(usage.capped && usage.by_kind[KIND_WORK].partial);
+        assert_eq!(walker.seen_linked.capacity(), 0);
+        assert_eq!(walker.counted.capacity(), 0);
+        assert_eq!(walker.pending.capacity(), 0);
+    }
+
     // A root with one folder more than fits the pending list.
     fake_reader!(FakeMany, _root, chain, counted, visit, {
         let this = fake(1, true, 512, 0);
@@ -1241,6 +1455,74 @@ mod tests {
         assert!(!usage.exact, "{usage:?}");
         assert_eq!(usage.note, "too many folders", "{usage:?}");
         assert!(usage.unreadable_entries > 0, "{usage:?}");
+    }
+
+    fake_reader!(FakeInterrupted, _root, _chain, _counted, visit, {
+        visit(7, OsStr::new("first"), &fake(2, false, 512, 64));
+        UNREADABLE
+    });
+
+    #[test]
+    fn error_inside_a_folder_preserves_the_lower_bound() {
+        let roots = [root(KIND_WORK, Path::new("/fake"))];
+        let mut walker = DiskWalker::<FakeInterrupted>::default();
+        let usage = walker.look_capped(&roots, open_deadline(), ENTRY_CAP);
+        assert_eq!(usage.status, DiskStatus::Partial);
+        assert_eq!(usage.note, "unreadable");
+        assert_eq!((usage.entries, usage.total_logical), (1, 64));
+        assert!(usage.by_kind[KIND_WORK].partial);
+    }
+
+    fake_reader!(FakeLinks, _root, _chain, _counted, visit, {
+        for index in 0..=ENTRY_CAP {
+            let stat = FileStat { nlink: 2, ..fake(100 + index as u64, false, 512, 64) };
+            if !visit(7, OsStr::new("linked"), &stat) {
+                break;
+            }
+        }
+        (FolderEnd::Read, Some(fake(1, true, 512, 0)))
+    });
+
+    #[test]
+    fn excess_hard_links_keep_the_entry_count_and_bound_the_bytes() {
+        let roots = [root(KIND_WORK, Path::new("/fake"))];
+        let mut walker = DiskWalker::<FakeLinks>::default();
+        let usage = walker.look_capped(&roots, open_deadline(), ENTRY_CAP);
+        assert_eq!(usage.status, DiskStatus::Partial, "{usage:?}");
+        assert_eq!(usage.note, "too many hard links");
+        assert!(!usage.exact);
+        assert_eq!(usage.entries, ENTRY_CAP as u64 + 2);
+        assert_eq!(usage.total_logical, ENTRY_CAP as u64 * 64);
+        assert_eq!(walker.seen_linked.capacity(), 0);
+        assert_eq!(walker.pending.capacity(), 0);
+    }
+
+    #[test]
+    fn sparse_hard_links_across_looks_charge_blocks_once() {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path();
+        let sub = top.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let file = std::fs::File::create(top.join("sparse")).unwrap();
+        file.set_len(16 * 1024 * 1024).unwrap();
+        std::fs::hard_link(top.join("sparse"), sub.join("second")).unwrap();
+        let roots = [root(KIND_WORK, top)];
+        let once = walk_roots(&roots, open_deadline());
+        let mut walker = DiskWalker::new();
+        let first = walker.look_capped(&roots, open_deadline(), 1);
+        assert_eq!(first.status, DiskStatus::Unconfirmed);
+        let done = walker.look_capped(&roots, open_deadline(), 1);
+        assert_eq!(done.status, DiskStatus::Complete);
+        assert_eq!(done.entries, 4);
+        assert_eq!(done.total_logical, file.metadata().unwrap().len());
+        let blocks = file.metadata().unwrap().blocks() + top.metadata().unwrap().blocks()
+            + sub.metadata().unwrap().blocks();
+        assert_eq!(done.total_allocated, blocks * 512);
+        assert_eq!(done.total_allocated, once.total_allocated);
+        assert_eq!(done.total_logical, once.total_logical);
+        assert_eq!(done.entries, once.entries);
+        assert_eq!(walker.seen_linked.capacity(), 0);
     }
 
     /// A folder on another device is never entered; its marker stays uncounted.

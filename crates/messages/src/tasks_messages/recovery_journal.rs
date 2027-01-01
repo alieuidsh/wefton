@@ -311,7 +311,13 @@ pub fn staged_for_work(
     )?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        out.push(decode_staged(&row)?);
+        out.push(decode_staged(&row).map_err(|mut error| {
+            error
+                .details
+                .entry("reason".into())
+                .or_insert_with(|| text("reply_stage_unreadable"));
+            error
+        })?);
     }
     Ok(out)
 }
@@ -411,13 +417,35 @@ fn dispatch_matches(record: &StoredRecord, work: &str) -> bool {
         || matches_field(record, "attempt_id", work)
 }
 
+/// Secondary evidence can associate a damaged row with work to hold.
+/// Never use it to fill in a missing message id for settlement.
+pub(super) fn addresses(record: &StoredRecord, work: &str) -> bool {
+    matches_field(record, "message_id", work)
+        || matches!(record.fields.get("envelope"), Some(JsonValue::Object(fields))
+            if matches!(fields.get("message_id"), Some(JsonValue::String(id)) if id == work))
+}
+
+/// Read failures prevent a decision. Keep decoding separate so bad evidence
+/// for one work id cannot abort decisions about other ids in the same pass.
+pub(super) fn work_rows(
+    journal: &RecoveryJournal,
+    work: &str,
+) -> Result<Vec<StoredRecord>, WeftonError> {
+    super::route_owner::bounded(
+        journal._state.store(),
+        COLLECTION,
+        &|row| dispatch_matches(row, work) || staged_matches(row, work),
+        1024,
+    )
+}
+
 fn staged_matches(record: &StoredRecord, work: &str) -> bool {
     if !is_kind(record, KIND_STAGED) {
         return false;
     }
     matches_field(record, "request_id", work)
         || matches_field(record, "run_id", work)
-        || matches_field(record, "message_id", work)
+        || addresses(record, work)
 }
 
 fn matches_field(record: &StoredRecord, key: &str, value: &str) -> bool {
@@ -586,6 +614,11 @@ pub(crate) fn decode_staged(record: &StoredRecord) -> Result<StagedReply, Wefton
         .get("envelope")
         .ok_or_else(|| integrity_err("staged reply envelope is missing"))?;
     let reply = decode_envelope(envelope)?;
+    if required_string(record, "message_id")? != reply.message_id
+        || reply.message_id.trim().is_empty()
+    {
+        return Err(integrity_err("staged reply message is inconsistent"));
+    }
     if required_string(record, "project_id")? != reply.project_id {
         return Err(integrity_err("staged reply project is inconsistent"));
     }

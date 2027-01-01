@@ -123,6 +123,9 @@ pub(super) fn bindings(
     let agents = project_agents(&registry, project_id)?;
     let mut out = Vec::with_capacity(agents.len());
     for agent in &agents {
+        if !has_seat_runtime(&agent.runtime_plugin_id, agent.role == AgentRole::Leader) {
+            continue;
+        }
         let mut binding = binding_of(agent);
         if let Some(entry) = inventory.iter().find(|e| e.id == agent.runtime_plugin_id) {
             let status_label = match entry.state {
@@ -559,9 +562,15 @@ pub(super) fn begin_ask(
     let result = crate::agent_dispatch::begin_ask(&dispatch, &request)?;
     let store = registry._state.project_store(&result.project_id)?;
     let mut task_tier = JsonValue::Null;
+    let mut assignee = JsonValue::Null;
     let decision = if let Some(id) = &result.task_id
         && let Some(task) = store.get("tasks", id)?
     {
+        // RunStart holds the owner before assignment. Answer from the same
+        // post-queue task snapshot as the tier and dependencies, also on replay.
+        if let Some(JsonValue::String(owner)) = task.fields.get("assignee") {
+            assignee = JsonValue::String(owner.clone());
+        }
         // The dispatcher's hand-off hint needs the tier of this same task.
         if let Some(JsonValue::String(tier)) = task.fields.get("tier") {
             task_tier = JsonValue::String(tier.clone());
@@ -590,10 +599,7 @@ pub(super) fn begin_ask(
         ),
         ("taskChanged".into(), JsonValue::Bool(result.task_changed)),
         ("taskTier".into(), task_tier),
-        (
-            "assignee".into(),
-            result.assignee.map_or(JsonValue::Null, JsonValue::String),
-        ),
+        ("assignee".into(), assignee),
         (
             "waitingFor".into(),
             JsonValue::Array(waiting_for.into_iter().map(JsonValue::String).collect()),

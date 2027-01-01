@@ -78,17 +78,7 @@ fn enqueue_little_room_note(
     project: &str,
     note: &Notice,
 ) -> Result<(), WeftonError> {
-    leader_inbox::tell(project_store, || {
-        let (pending, _) = leader_inbox::peek(project_store, project);
-        if pending.iter().any(|queued| queued.id == note.id) {
-            return Ok(Vec::new());
-        }
-        Ok(vec![leader_inbox::enqueue(
-            project_store,
-            project,
-            note.clone(),
-        )?])
-    })
+    leader_inbox::tell_once(project_store, project, note)
 }
 
 fn quota_probe_wait(outcome: &wefton_usage::read_now::FreshRead) -> u64 {
@@ -308,6 +298,22 @@ impl Round<'_> {
                 "runner-host-maintenance.lock".into(),
             ),
         };
+        let interval = step.interval;
+        let retry = if step.name == "wefton-release-check" {
+            interval
+        } else {
+            RETRY
+        };
+        // The installed hang and restart tests need another maintenance
+        // pass while held. Keep the actual probe timeout and claim lifetime.
+        #[cfg(all(target_os = "linux", debug_assertions, feature = "test-runtime"))]
+        let (interval, retry) = if step.name == "held-quota-read"
+            && std::env::var("WEFTON_TEST_QUOTA_PASS_SECS").as_deref() == Ok("10")
+        {
+            (Duration::from_secs(10), Duration::from_secs(10))
+        } else {
+            (interval, retry)
+        };
         let due = |row: Option<&StoredRecord>| {
             let number = |field: &str| match row.and_then(|r| r.fields.get(field)) {
                 None => Ok(None),
@@ -323,9 +329,7 @@ impl Round<'_> {
             let last = number("last_ok")?;
             Ok::<_, WeftonError>(
                 retry.is_none_or(|at| now >= at)
-                    && last.is_none_or(|at| {
-                        now.saturating_sub(at) >= step.interval.as_millis() as u64
-                    }),
+                    && last.is_none_or(|at| now.saturating_sub(at) >= interval.as_millis() as u64),
             )
         };
         if !due(store.get(collection, key)?.as_ref())? {
@@ -374,11 +378,6 @@ impl Round<'_> {
             store.commit_batch(&[record(collection, key, row, fields)])?;
             return lock.release().map(|()| false);
         }
-        let retry = if step.name == "wefton-release-check" {
-            step.interval
-        } else {
-            RETRY
-        };
         fields.insert("retry_at".into(), number(millis(self.now + retry)));
         store.commit_batch(&[record(collection, key, row, fields.clone())])?;
 
@@ -424,6 +423,25 @@ impl Round<'_> {
             else {
                 continue;
             };
+            // A manual query may have committed just before an interruption.
+            // Replay before checking the probe timer, even for turn-only sources.
+            let saved = wefton_usage::report_service::signin_binding(
+                self.project,
+                runtime,
+                manifest,
+                self.now,
+            );
+            wefton_usage::read_state::resume_release(&self.state.state, &saved, self.now)?;
+            let mut active = false;
+            for key in keys {
+                if runtime_holds::peek(store, key, now)?.is_some() {
+                    active = true;
+                    break;
+                }
+            }
+            if !active {
+                continue;
+            }
             // Beside-turns readers (codex: its runs only read the sign-in)
             // may be asked on any pass; the rest only between turns. A
             // runtime the table names neither way (muse renews its sign-in
@@ -1021,6 +1039,63 @@ mod storage_schedule_tests {
             let data_dir = self.services.state_inputs().unwrap().data_dir.clone();
             std::fs::read_dir(data_dir.join("runs")).unwrap().count()
         }
+    }
+
+    #[test]
+    fn pending_quota_and_skill_notices_stay_unique_beyond_page_one() {
+        use wefton_state_ports::leader_inbox::{Notice, enqueue, peek_result, plan_seen};
+        let fixture = Fixture::new(false);
+        let state = &fixture.services.state_inputs().unwrap().state;
+        let store = state.project_store(PROJECT).unwrap();
+        let root = &fixture.context.data_dir;
+        let note = Notice {
+            id: "quota-little-room:stub:123".into(),
+            kind: "quota_little_room".into(),
+            agent: "system:runner".into(),
+            text: "waiting for more".into(),
+            at_ms: 1,
+        };
+        for i in 0..64 {
+            let other = Notice {
+                id: format!("other-{i}"),
+                kind: "stall_notice".into(),
+                ..note.clone()
+            };
+            store
+                .commit_batch(&[enqueue(store, PROJECT, other).unwrap()])
+                .unwrap();
+        }
+        for now in [1, 2] {
+            super::enqueue_little_room_note(store, PROJECT, &note).unwrap();
+            wefton_skills::propose_notice(
+                store,
+                PROJECT,
+                AGENT,
+                root,
+                &root.join("tools/card"),
+                "used twice",
+                now,
+            )
+            .unwrap();
+        }
+        let (first, more) = peek_result(store, PROJECT).unwrap();
+        assert_eq!(more, 2);
+        let mut writes = Vec::new();
+        plan_seen(
+            store,
+            PROJECT,
+            &first.iter().collect::<Vec<_>>(),
+            more,
+            &[],
+            &mut writes,
+        )
+        .unwrap();
+        store.commit_batch(&writes).unwrap();
+        let (rest, more) = peek_result(store, PROJECT).unwrap();
+        assert_eq!(more, 0);
+        assert_eq!(rest.len(), 2);
+        assert_eq!(rest[0], note);
+        assert_eq!(rest[1].kind, "skill_proposed");
     }
 
     #[test]

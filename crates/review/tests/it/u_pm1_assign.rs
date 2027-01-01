@@ -1640,6 +1640,62 @@ fn the_reviewer_differs_from_every_author_of_the_work() {
 }
 
 #[test]
+fn additional_seat_notice_failure_keeps_the_review_queued_once() {
+    let fx = fixture(Some("prefer"), &[("rev-x", "openai")]);
+    set_up(&fx, "openai.cli");
+    set_up(&fx, "anthropic.cli");
+    fx.messages
+        .fail_at_send
+        .store(2, std::sync::atomic::Ordering::SeqCst);
+    let outcome = assign(&fx, LEAD, "rev-x", false).expect("review queued");
+    assert!(
+        outcome
+            .notices
+            .iter()
+            .any(|line| line.contains("notice could not be sent"))
+    );
+    let sent = outcome.review_request.expect("sent to the reviewer");
+    assert_eq!(sent.to, "rev-x");
+    assert_eq!(notices_to_lead(&fx, "To review across vendors"), 0);
+    for _ in 0..2 {
+        let retry = assign(&fx, LEAD, "rev-x", false).expect("retry advice");
+        assert!(retry.review_request.is_none());
+        assert_eq!(
+            field(&task(&fx), "reviewRequestMessageId"),
+            s(&sent.message_id)
+        );
+        assert_eq!(notices_to_lead(&fx, "To review across vendors"), 1);
+    }
+}
+
+#[test]
+fn off_fallback_skips_an_idle_former_holder() {
+    let fx = fixture(
+        Some("off"),
+        &[
+            ("rev-a", "anthropic"),
+            ("rev-b", "google"),
+            ("rev-x", "xai"),
+        ],
+    );
+    fx.ports
+        .store
+        .seed("fake-signed-out", "xai.cli", obj(vec![]));
+    fx.ports
+        .store
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields
+                .insert("heldBy".into(), JsonValue::Array(vec![s("rev-a")]));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+
+    let outcome = assign(&fx, LEAD, "rev-x", false).expect("independent replacement");
+    assert_eq!(assigned_to(&outcome), "rev-b");
+    assert_eq!(field(&task(&fx), "reviewerAgentId"), s("rev-b"));
+}
+
+#[test]
 fn held_by_former_holder_is_never_offered_as_reviewer() {
     let fx = fixture(None, &[("rev-y", "anthropic"), ("rev-g", "google")]);
     fx.ports
@@ -2313,6 +2369,48 @@ fn copytruth_a114_failed_start_without_leader_tells_assignee() {
     );
 }
 
+#[test]
+fn partition_scope_caps_five_available_reviewers_at_four_parts() {
+    use wefton_feature_ports::review::ReviewService;
+    let git = Arc::new(wefton_process::worktree_git::GitRunAdapter);
+    let seats = ["a", "b", "c", "d", "e"].map(|name| (name, "openai"));
+    let fx = fixture_with_ports(Some("off"), &seats, git.clone(), git);
+    let base = git_head(&fx.work);
+    git_commit(
+        &fx.work,
+        "five areas",
+        &[
+            ("aa/file", "a"),
+            ("bb/file", "b"),
+            ("cc/file", "c"),
+            ("dd/file", "d"),
+            ("ee/file", "e"),
+        ],
+    );
+    let tip = git_head(&fx.work);
+    fx.ports
+        .store
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields.insert("assignedBase".into(), s(&base));
+            row.fields.insert("tip".into(), s(&tip));
+            Ok(None)
+        })
+        .unwrap();
+    for (available, count) in [(2, 2), (seats.len(), 4)] {
+        let scope = fx
+            .coordinator
+            .review_partition_scope(TASK, available)
+            .unwrap();
+        let Some(JsonValue::Array(areas)) = scope_field(&scope, "areas") else {
+            panic!("{scope:?}")
+        };
+        assert_eq!(areas.len(), count, "{scope:?}");
+        assert!(
+            matches!(scope_field(&scope, "changedFiles"), Some(JsonValue::Array(files)) if files.len() == 5)
+        );
+    }
+}
+
 /// A124/A125/A119: a `-diff` attribute of the worker no longer hides numstat
 /// counts (the review pins attributes to empty), so partitioning cuts on the
 /// true lines instead of giving up.
@@ -2352,6 +2450,63 @@ fn copytruth_a119_diff_attribute_does_not_suppress_counts() {
         format!("{areas:?}").contains("Unsigned(2000)"),
         "the true lines: {scope:?}"
     );
+}
+
+#[test]
+fn partition_does_not_assign_a_repeated_path_twice() {
+    use wefton_execution_ports::process::{GitRunOutput, GitRunPort};
+    struct Duplicate;
+    impl GitRunPort for Duplicate {
+        fn run_git(
+            &self,
+            cwd: &Path,
+            args: &[String],
+            env: &wefton_contracts::child_env::ChildEnvironment,
+            input: Option<&[u8]>,
+            repo: &wefton_foundation::git_repo::GitRepo,
+        ) -> Result<GitRunOutput, WeftonError> {
+            if args.iter().any(|word| word == "--numstat") {
+                return Ok(GitRunOutput {
+                    exit_code: 0,
+                    stdout: b"0\t2\tfile\x001\t0\tfile\0".to_vec(),
+                    stderr: vec![],
+                });
+            }
+            wefton_process::worktree_git::GitRunAdapter.run_git(cwd, args, env, input, repo)
+        }
+    }
+    let fx = fixture_with_ports(None, &[], Arc::new(Duplicate), Arc::new(Duplicate));
+    let base = git_head(&fx.work);
+    git_commit(&fx.work, "tip", &[("file", "text")]);
+    pin_base_tip(&fx, &base, &git_head(&fx.work));
+    let scope = wefton_feature_ports::review::ReviewService::review_partition_scope(
+        &fx.coordinator,
+        TASK,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        scope_field(&scope, "complete"),
+        Some(&JsonValue::Bool(false))
+    );
+}
+
+#[test]
+fn partition_refuses_option_and_control_endpoints_before_the_empty_delta_shortcut() {
+    let fx = fixture(None, &[]);
+    for invalid in ["--stat", "HEAD\n"] {
+        pin_base_tip(&fx, invalid, invalid);
+        let scope = wefton_feature_ports::review::ReviewService::review_partition_scope(
+            &fx.coordinator,
+            TASK,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            scope_field(&scope, "complete"),
+            Some(&JsonValue::Bool(false))
+        );
+    }
 }
 
 /// The same change without the attribute partitions by its true lines.
@@ -3409,6 +3564,11 @@ fn assign_writes_a_note_when_the_last_submodule_section_is_cut() {
     assign(&fx, LEAD, "rev-x", false).expect("assignment with a cut packet");
     let patch = assigned_diff_text(&fx);
     assert!(patch.contains("the diff is cut here"), "{patch}");
+    assert!(
+        patch.contains("patch limit") && patch.contains("差異檔上限"),
+        "{patch}"
+    );
+    assert!(!patch.contains("no room on the data disk"));
     assert!(patch.contains("z-sub"), "{patch}");
     assert!(patch.contains(&sub_oid), "{patch}");
     assert!(

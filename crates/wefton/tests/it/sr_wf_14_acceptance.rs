@@ -670,7 +670,11 @@ fn cli_setup(tag: &str) -> (tempfile::TempDir, GlobalContext) {
     use wefton_usage_rules::read_parse::{
         NormalizedRead, NormalizedWindow, ReadFailureReason, ReadStage,
     };
-    // pool-a: live reading with remaining/reset unknown.
+    // One answer carries both pools: pool-a with remaining/reset unknown,
+    // pool-b complete. A source reports its pools together; separate
+    // partial answers would replace each other, and an older answer never
+    // wins over a newer attempt. The failed attempt after it exercises
+    // the cache fallback with a 600s-old cache.
     let live = NormalizedRead {
         windows: vec![NormalizedWindow {
             quota: quota("pool-a", "meta.muse"),
@@ -685,9 +689,6 @@ fn cli_setup(tag: &str) -> (tempfile::TempDir, GlobalContext) {
         reason: None,
         stage: None,
     };
-    wefton_usage::read_state::record_read(&reads, &binding("meta.muse", LEADER), &live, at(0))
-        .expect("record live pool-a");
-    // pool-b: success, then a failed attempt (cache fallback).
     let good = NormalizedRead {
         windows: vec![NormalizedWindow {
             quota: quota("pool-b", "runtime-b"),
@@ -702,13 +703,22 @@ fn cli_setup(tag: &str) -> (tempfile::TempDir, GlobalContext) {
         reason: None,
         stage: None,
     };
+    let mut windows = live.windows;
+    windows.extend(good.windows);
+    let both = NormalizedRead {
+        windows,
+        completeness: wefton_contracts::usage_records::ReadingCompleteness::Complete,
+        missing: Vec::new(),
+        reason: None,
+        stage: None,
+    };
     wefton_usage::read_state::record_read(
         &reads,
-        &binding("runtime-b", "worker-1"),
-        &good,
+        &binding("meta.muse", LEADER),
+        &both,
         at(0) - Duration::from_secs(600),
     )
-    .expect("record pool-b success");
+    .expect("record both pools");
     let failed = NormalizedRead {
         windows: Vec::new(),
         completeness: wefton_contracts::usage_records::ReadingCompleteness::Unknown,

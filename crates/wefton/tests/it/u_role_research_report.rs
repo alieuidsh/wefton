@@ -456,6 +456,8 @@ fn researcher_blocker_reply_not_reported() {
         .unwrap()
     );
     for nonfinal in [
+        format!("**Blocker:** need access\nTASK_REPORT {id}: COMPLETE; wrong"),
+        format!("```\nTASK_REPORT {id}: COMPLETE; example"),
         format!("TASK_REPORT {id}: COMPLETE; not final\nmore text"),
         "TASK_REPORT another-task: COMPLETE; wrong task".into(),
     ] {
@@ -763,6 +765,14 @@ fn worker_unregistrable_replies_stay_assigned_and_leave_a_visible_reason() {
         (
             format!("x\nTASK_REPORT other-row: COMPLETE tip={TIP}"),
             "worker_report_task_mismatch",
+        ),
+        (
+            "QUESTION: Which file?\nNothing to commit\nTASK_REPORT t1: COMPLETE".to_string(),
+            "worker_reply_blocker",
+        ),
+        (
+            "I looked.\nBlocker - file missing\nTASK_REPORT t1: COMPLETE".to_string(),
+            "worker_reply_blocker",
         ),
         (
             format!("BLOCKER: no key\nTASK_REPORT t1: COMPLETE tip={TIP}"),
@@ -1121,7 +1131,7 @@ fn researcher_complete_report_marks_reported_and_persists_settlement() {
         wefton_host_state::fs_boundary::host_filesystem_adapter(root.path()).unwrap(),
     );
     let id = "t1";
-    let done = format!("Findings complete\nTASK_REPORT {id}: COMPLETE; all findings delivered\n");
+    let done = format!("Findings complete\n`TASK_REPORT {id}: COMPLETE; all findings delivered`\n");
 
     let outcome = host_fixture::research_production_report_turns(
         fs,

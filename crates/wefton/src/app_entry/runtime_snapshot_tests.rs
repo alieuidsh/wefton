@@ -1090,6 +1090,7 @@ fn read_only_folders_inside_do_not_stop_the_removal() {
 #[test]
 fn an_unremovable_entry_is_kept_and_reported_once() {
     if running_as_root() {
+        eprintln!("SKIP: privileged user bypasses file permissions");
         return; // ownership alone lets root unlink from a read-only folder
     }
     let data = snapshot_tempdir();
@@ -1326,6 +1327,7 @@ fn links_inside_a_pruned_snapshot_are_removed_as_links_without_following_them() 
 #[test]
 fn a_half_removed_copy_never_stands_in_for_the_previous_one() {
     if running_as_root() {
+        eprintln!("SKIP: privileged user bypasses file permissions");
         return; // ownership alone lets root unlink from a read-only folder
     }
     let data = snapshot_tempdir();

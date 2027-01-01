@@ -391,6 +391,13 @@ fn seats(shared: Option<&str>, file: &str) -> (Fixture, String, String) {
 #[test]
 fn second_seat_behind_main_lands_on_the_current_main() {
     let (f, main, tip) = seat_behind_main("second.txt");
+    f.project.update("tasks", TASK, None, &mut |row| {
+        row.fields.extend(fields(json!({
+            "runnerEvidence":{"reportRevision":1,"acceptanceCommit":tip,"outcome":"passed"},
+            "checks":[{"name":"acceptance.1","runId":"acceptance-run","argv":["python3","check.py"],"exitCode":0}]
+        })));
+        Ok(None)
+    }).unwrap();
     let out = f
         .command("promote", &["--task", TASK, "--expect-main", &main], HUMAN)
         .output()
@@ -405,6 +412,55 @@ fn second_seat_behind_main_lands_on_the_current_main() {
     assert_said(&f, &out);
     let landed = f.git(&["rev-parse", "refs/heads/main"]);
     assert_ne!(landed, tip);
+    let again = f
+        .command("promote", &["--task", TASK, "--expect-main", &main], HUMAN)
+        .output()
+        .unwrap();
+    assert!(again.status.success(), "{}", transcript(&again));
+    let shown = Fixture::installed()
+        .args([
+            "task",
+            "show",
+            TASK,
+            "--project",
+            &f.project_id,
+            "--actor",
+            HUMAN,
+            "--json",
+            "--data-dir",
+        ])
+        .arg(&f.data)
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{}", transcript(&shown));
+    let row: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let summary = row["checkSummary"].as_str().unwrap();
+    assert!(
+        summary.contains(&format!("Replayed onto {main} as {landed}")),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(&format!(
+            "ran python3 check.py on {tip}; reviewed by {LEADER}"
+        )),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("no review recorded for the landed commit"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("No separate acceptance rerun recorded"),
+        "{summary}"
+    );
+    assert!(!summary.contains("nothing was run"), "{summary}");
+    for result in [&out, &again] {
+        assert!(
+            transcript(result).contains(summary),
+            "{}",
+            transcript(result)
+        );
+    }
     assert_eq!(f.git(&["rev-parse", "refs/heads/main^"]), main);
     assert_eq!(
         fs::read_to_string(f.repo.join("first.txt")).unwrap(),
@@ -438,6 +494,57 @@ fn a_retired_worker_does_not_stop_a_promotion_or_its_notice() {
         "已推進主分支",
     );
     assert_said(&f, &out);
+}
+
+#[test]
+fn promotion_waits_beyond_a_full_notice_page_and_rejects_a_different_base() {
+    use wefton_state_ports::leader_inbox::{Notice, enqueue, peek_result, plan_seen};
+    let (f, main, tip) = seat_behind_main("second.txt");
+    let project = &f.project_id;
+    for i in 0..64 {
+        let notice = Notice {
+            id: format!("earlier-{i}"),
+            kind: "test".into(),
+            agent: String::new(),
+            text: "earlier".into(),
+            at_ms: i,
+        };
+        let change = enqueue(&f.project, project, notice).unwrap();
+        f.project.commit_batch(&[change]).unwrap();
+    }
+    let promote = |base: &str| {
+        f.command("promote", &["--task", TASK, "--expect-main", base], HUMAN)
+            .output()
+            .unwrap()
+    };
+    let out = promote(&main);
+    assert!(out.status.success(), "{}", transcript(&out));
+    let landed = f.git(&["rev-parse", "refs/heads/main"]);
+    assert_ne!(landed, tip);
+    let wrong = promote(&tip);
+    assert!(
+        !wrong.status.success() && !transcript(&wrong).contains("already_promoted"),
+        "{}",
+        transcript(&wrong)
+    );
+    assert_eq!(f.git(&["rev-parse", "refs/heads/main"]), landed);
+    let (first, more) = peek_result(&f.project, project).unwrap();
+    assert_eq!((first.len(), more), (64, 1));
+    let mut changes = Vec::new();
+    plan_seen(
+        &f.project,
+        project,
+        &first.iter().collect::<Vec<_>>(),
+        more,
+        &[],
+        &mut changes,
+    )
+    .unwrap();
+    f.project.commit_batch(&changes).unwrap();
+    let (second, more) = peek_result(&f.project, project).unwrap();
+    assert_eq!((second.len(), more), (1, 0));
+    assert_eq!(second[0].kind, "promoted_unchecked");
+    assert!(second[0].text.contains(TASK));
 }
 
 #[test]
@@ -606,7 +713,7 @@ fn assert_said(f: &Fixture, out: &Output) {
 
 #[test]
 fn same_file_changed_on_main_needs_a_check_or_the_leaders_word() {
-    let (f, main, _) = seats(Some("shared.txt"), "shared.txt");
+    let (f, main, original) = seats(Some("shared.txt"), "shared.txt");
     let held = f
         .command("promote", &["--task", TASK, "--expect-main", &main], HUMAN)
         .output()
@@ -642,7 +749,16 @@ fn same_file_changed_on_main_needs_a_check_or_the_leaders_word() {
         "已推進主分支",
     );
     assert_said(&f, &out);
-    assert!(transcript(&out).contains("read both changes"));
+    let answer = transcript(&out);
+    assert!(answer.contains("read both changes"));
+    assert!(
+        answer.contains(&format!("reviewed by {LEADER} on {original}")),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("no review recorded for the landed commit"),
+        "{answer}"
+    );
     let task = f.project.get("tasks", TASK).unwrap().unwrap();
     let Some(JsonValue::Object(record)) = task.fields.get("promotedUnchecked") else {
         panic!("{:?}", task.fields)

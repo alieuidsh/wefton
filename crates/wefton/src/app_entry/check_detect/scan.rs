@@ -1,6 +1,6 @@
 use super::{
     MAX_PACKAGE_JSON_BYTES,
-    catalog::{Folder, RULES, Rule},
+    catalog::{Folder, RULES, Rule, Workspace},
     package_refusal,
 };
 use std::collections::{BTreeMap, VecDeque};
@@ -70,10 +70,36 @@ fn python_file(name: &str) -> bool {
     name.ends_with(".py") && (name.starts_with("test") || name.ends_with("_test.py"))
 }
 
+// Keep the two signals independent: unittest discovery skips module-level
+// tests even when the same file also defines a TestCase.
+fn python_tests(body: &str) -> (bool, bool) {
+    let mut plain = false;
+    let mut method = false;
+    for line in body.trim_start_matches('\u{feff}').lines() {
+        let trimmed = line.trim_start();
+        let mut words = trimmed.split_ascii_whitespace();
+        let first = words.next();
+        let keyword = if first == Some("async") {
+            words.next()
+        } else {
+            first
+        };
+        if keyword == Some("def") && words.next().is_some_and(|name| name.starts_with("test")) {
+            if line == trimmed {
+                plain = true;
+            } else {
+                method = true;
+            }
+        }
+    }
+    (plain, method)
+}
+
 fn needs_text(name: &str) -> bool {
     matches!(
         name,
         "package.json"
+            | "pnpm-workspace.yaml"
             | "composer.json"
             | "pyproject.toml"
             | "setup.cfg"
@@ -255,11 +281,8 @@ pub(super) fn find(
                 continue;
             }
             if let Some(body) = scan.read(&repo, &path, name, &mut budget)? {
-                if python_file(name)
-                    && body
-                        .lines()
-                        .any(|line| line.trim_start().starts_with("def test"))
-                {
+                if python_file(name) {
+                    let (plain, method) = python_tests(&body);
                     let under_tests = path.ends_with("tests");
                     let python = if under_tests
                         && let Some(parent) = path.parent().and_then(|p| folders.get_mut(p))
@@ -268,10 +291,11 @@ pub(super) fn find(
                     } else {
                         &mut folder.python
                     };
-                    let case_style = name.starts_with("test")
+                    let case_style = method
+                        && name.starts_with("test")
                         && body.contains("TestCase")
                         && body.contains("unittest");
-                    python.plain |= !case_style;
+                    python.plain |= plain || (method && !case_style);
                     python.unittest |= case_style;
                     python.under_tests |= under_tests && case_style;
                 }
@@ -286,6 +310,40 @@ pub(super) fn find(
         }
         order.push(path.clone());
         folders.insert(path, folder);
+    }
+    // Group potential members by their nearest lock, including standalone
+    // locks that stop inheritance. Compile only one workspace at a time.
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for path in &order {
+        if folders[path].files.contains_key("package.json")
+            && folders[path].lock_manager().is_none()
+            && let Some(parent) = path.ancestors().skip(1).find_map(|root| {
+                folders
+                    .get(root)?
+                    .lock_manager()
+                    .map(|manager| (root, manager))
+            })
+        {
+            groups.entry(parent).or_default().push(path);
+        }
+    }
+    for ((root, manager), members) in groups {
+        let workspace = match Workspace::from_lock(&folders[root], manager) {
+            Ok(Some(workspace)) => workspace,
+            Ok(None) => continue,
+            Err(()) => {
+                scan.incomplete = true;
+                continue;
+            }
+        };
+        for path in members {
+            if let Ok(relative) = path.strip_prefix(root)
+                && workspace.contains(relative)
+                && let Some(folder) = folders.get_mut(path)
+            {
+                folder.workspace_manager = Some(manager);
+            }
+        }
     }
     for path in order {
         scan.add(&path, &folders[&path], &available);

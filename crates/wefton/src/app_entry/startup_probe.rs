@@ -31,6 +31,14 @@ fn unverified(field: &str) -> WeftonError {
     refusal("selected_launch_unverified", field)
 }
 
+/// Identify the rejected binary without exposing its parent directories.
+pub(super) fn name_binary(mut error: WeftonError, path: &Path) -> WeftonError {
+    if let Some(name) = path.file_name() {
+        error.message = format!("File / 檔案 {name:?}: {}", error.message);
+    }
+    error
+}
+
 #[derive(Clone)]
 pub struct ProbeEvidence {
     pub runtime: String,
@@ -423,7 +431,7 @@ pub(crate) fn verify_muse_pinned(
     schema_hash: Option<String>,
 ) -> Result<(ProbeEvidence, InsertRecord), WeftonError> {
     if !wefton_contracts::runtime_list::is_sha256_hex(pinned_hash) {
-        return Err(unverified("binary_hash"));
+        return Err(name_binary(unverified("binary_hash"), binary));
     }
     ProbeEvidence::measured(clock, runtime_id, binary, pinned_hash, version, schema_hash)
 }
@@ -520,7 +528,7 @@ pub(crate) fn verify_candidate_measured(
 ) -> Result<(), WeftonError> {
     check_native_profile(runtime)?;
     if !wefton_contracts::runtime_list::is_sha256_hex(pinned.hash()) {
-        return Err(unverified("binary_hash"));
+        return Err(name_binary(unverified("binary_hash"), pinned.path()));
     }
     if std::time::Instant::now() >= end {
         return Err(refusal(
@@ -530,11 +538,11 @@ pub(crate) fn verify_candidate_measured(
     }
     match pinned.rehash() {
         Ok(hash) if hash == pinned.hash() => Ok(()),
-        Ok(_) => Err(unverified("binary_hash")),
+        Ok(_) => Err(name_binary(unverified("binary_hash"), pinned.path())),
         Err(reason) if reason == wefton_contracts::runtime_list::VERSION_TIMEOUT => {
             Err(refusal(reason, "binary"))
         }
-        Err(_) => Err(unverified("binary_hash")),
+        Err(_) => Err(name_binary(unverified("binary_hash"), pinned.path())),
     }
 }
 
@@ -576,7 +584,7 @@ fn verify_runtime(
         None => fingerprint(&binary_path)?,
     };
     if binary_hash != entry.binary_hash {
-        return Err(unverified("binary_hash"));
+        return Err(name_binary(unverified("binary_hash"), &binary_path));
     }
     let now = clock.now();
     let expires_at = now

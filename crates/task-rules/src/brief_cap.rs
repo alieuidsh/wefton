@@ -28,6 +28,21 @@ pub fn acceptance_argv(item: &str) -> Result<Option<Vec<String>>, WeftonError> {
         )
     };
     let argv = shlex::split(command).ok_or_else(invalid)?;
+    // shlex drops everything after a word-initial, unquoted '#'. Quoting
+    // and escaping preserve every literal '#', including those inside words.
+    if command.matches('#').count()
+        != argv
+            .iter()
+            .map(|arg| arg.matches('#').count())
+            .sum::<usize>()
+    {
+        return Err(brief_error(
+            ErrorCode::InvalidInput,
+            "Quote a word starting with # after run: so the command keeps all its arguments. / run: 後以 # 開頭的詞請加上引號，以保留所有參數。",
+            "brief_acceptance_command_invalid",
+            "acceptance",
+        ));
+    }
     if !(1..=20).contains(&argv.len())
         || argv.iter().any(|arg| arg.is_empty() || arg.contains('\0'))
         || command.contains(['|', '&', '<', '>', '`'])
@@ -319,7 +334,7 @@ fn parse_fields<'a>(
         return Err(brief_error(
             ErrorCode::InvalidInput,
             &format!(
-                "Use at most 5 limits separated by semicolons or newlines. Counted lines {lines}. Put free text before the fields. / 最多填寫 5 項限制，以分號或換行分隔。本次計入第 {lines} 行。請將自由敘述放在欄位前。",
+                "Counted {constraints} limits on line(s) {lines}, separated by semicolons or newlines. Keep at most {MAX_BRIEF_LIMITS} in the field. Put the rest as free text before the first field. / 第 {lines} 行以分號或換行分隔，共計 {constraints} 項限制。欄位內最多保留 {MAX_BRIEF_LIMITS} 項，其餘請寫在第一個欄位前的自由敘述中。",
                 lines = constraint_lines.join(", "),
             ),
             "brief_too_many_limits",

@@ -22,6 +22,6 @@
     ],
     "exit": 0,
     "stderr": "",
-    "stdout": "{\"base_behind\":false,\"branch_commit\":null,\"data\":{\"results\":[]},\"dropped_stale\":0,\"index\":\"absent\",\"index_commit\":null,\"next_cursor\":null,\"notice\":\"INCOMPLETE: language may be unsupported: try `wefton find text <name>` / 可能不支援此語言，請用 `wefton find text <name>` 查詢\",\"ok\":true,\"partial\":true,\"stale_paths\":[],\"structure\":\"unsupported_language\",\"unscanned_paths\":[]}\n"
+    "stdout": "{\"base_behind\":false,\"branch_commit\":null,\"data\":{\"results\":[]},\"dropped_stale\":0,\"index\":\"absent\",\"index_commit\":null,\"next_cursor\":null,\"notice\":\"INCOMPLETE: no index: run `wefton index build` / 沒有索引：請執行 `wefton index build`\",\"ok\":true,\"partial\":true,\"stale_paths\":[],\"structure\":\"unsupported_language\",\"unscanned_paths\":[]}\n"
   }
 }

@@ -179,7 +179,9 @@ pub fn query_usage(
             if wefton_usage_rules::read_parse::read_between_turns(&runtime) {
                 // A fresh read when due, bounded; inside its retry pause the
                 // stored answer stands and nothing waits for the reader.
-                if crate::pacing_compose::read_due(&service._state, &binding, now) {
+                if requested.is_some()
+                    || crate::pacing_compose::read_due(&service._state, &binding, now)
+                {
                     crate::read_now::read_now(
                         &service._query,
                         &binding,
@@ -983,11 +985,23 @@ fn decode_run_turn(row: &wefton_state_ports::store::StoredRecord) -> Option<RunT
     })
 }
 
+fn check_cost_basis(query: &ReportQuery) -> Result<(), WeftonError> {
+    if query
+        .cost_basis
+        .as_deref()
+        .is_some_and(|basis| basis != COST_REPORTED)
+    {
+        return Err(report_refuse("accounting_cost_basis_unavailable"));
+    }
+    Ok(())
+}
+
 /// Per-task weighted usage from the bounded, deduplicated turn records.
 pub fn task_result_costs(
     state: &dyn wefton_state_ports::store::StatePorts,
     query: &wefton_usage_rules::report::ReportQuery,
 ) -> Result<Vec<TaskResultCost>, wefton_foundation::core_error::WeftonError> {
+    check_cost_basis(query)?;
     let mut usage = selection::recorded(state, &query.project_id, query.from, None)?;
     let receipts = usage.select(query);
     costs_for_selection(&receipts, &usage.diagnostics)
@@ -1533,10 +1547,9 @@ fn cache_input_for_receipt(receipt: &wefton_usage_rules::report::AccountingRecei
     }
     let input = counts.input.as_deref()?.parse::<u64>().ok()?;
     let cached = counts.cache_read.as_deref()?.parse::<u64>().ok()?;
-    if receipt.runtime == "pi.pi" {
-        let written = counts.cache_write.as_deref()?.parse::<u64>().ok()?;
-        input.checked_add(cached)?.checked_add(written)
-    } else if receipt.runtime == "openai.codex" && cached <= input {
+    // Direct Pi reports disjoint input, reads and writes. Keep the measured
+    // input column identical across dimensions and partial groups.
+    if receipt.runtime == "openai.codex" && cached <= input {
         Some(input)
     } else {
         None
@@ -1564,13 +1577,7 @@ pub fn selected_report(
     actor: &str,
     now: std::time::SystemTime,
 ) -> Result<SelectedReport, WeftonError> {
-    if query
-        .cost_basis
-        .as_deref()
-        .is_some_and(|basis| basis != COST_REPORTED)
-    {
-        return Err(report_refuse("accounting_cost_basis_unavailable"));
-    }
+    check_cost_basis(query)?;
     if query.limit == 0 || query.limit > 1000 {
         return Err(report_refuse("accounting_page_invalid"));
     }
@@ -1945,8 +1952,10 @@ pub fn usage_alerts(
                 None => format!("attempt={attempt} next_eligible_ms={next_eligible}"),
             },
         };
+        let note = crate::quota_note::for_hold(service._state.as_ref(), project_id, hold, now)
+            .unwrap_or_default();
         diagnostics.push(format!(
-            "runtime hold: pool={pool} group={group} reason={reason} {tail} / 執行環境暫停：集區={pool} 群組={group} 原因={reason} {tail}",
+            "runtime hold: pool={pool} group={group} reason={reason} {tail} / 執行環境暫停：集區={pool} 群組={group} 原因={reason} {tail} {note}",
             pool = hold.key.pool(),
             group = hold.key.quota_group(),
             reason = hold.reason,

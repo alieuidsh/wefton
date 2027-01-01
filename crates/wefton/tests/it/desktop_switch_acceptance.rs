@@ -154,6 +154,7 @@ fn setup_recovers_without_touching_a_lookalike_context_stage() {
 #[test]
 fn interrupted_setup_writer_child() {
     let Ok(operation) = std::env::var("PARKED_SETUP_OPERATION") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let data = std::env::current_dir().unwrap();
@@ -241,17 +242,23 @@ fn real_iso_setup_restarts_after_each_interrupted_write() {
     }
     // Partial file, whole file, flush and rename for each write, then the
     // directory rename for skills. Each file is published to cache and destination.
+    let scratch = crate::disk_scratch::data_dir();
     let files = 4 + wefton_feature_ports::commands::guide::PAGES.len();
-    for (op, points) in [
-        ("context", 4),
-        ("sandbox", 4 * 4),
-        ("skills", 4 * (1 + 2 * files) + 4),
-    ] {
-        for point in 1..=points {
-            let tmp = tempfile::tempdir().unwrap();
+    let cache_points = 4 * (1 + files); // pending record, then each source file
+    let cache = scratch.path().join("completed-cache");
+    let check = |op: &str, points: usize, cuts: std::ops::RangeInclusive<usize>| {
+        for point in cuts {
+            let tmp = tempfile::tempdir_in(scratch.path()).unwrap();
             let dir = tmp.path();
             let before = committed(dir);
+            // Cross the cache/install boundary cold. After that first
+            // destination cut, reuse just the verified source tree. The
+            // target, data store, killed writer and retry are always fresh.
+            let cached = op == "skills" && point > cache_points + 1;
             if op == "skills" {
+                if cached {
+                    std::fs::rename(&cache, dir.join("skill-source")).unwrap();
+                }
                 std::fs::create_dir(dir.join("skills")).unwrap();
                 super::wire_setup_skills_acceptance::wire_setup_skills_support::sandbox_done(dir);
             }
@@ -276,7 +283,7 @@ fn real_iso_setup_restarts_after_each_interrupted_write() {
                 crate::harness::ext::run_command_timeout(&mut child, Duration::from_secs(20))
                     .unwrap()
             };
-            let killed = run(point);
+            let killed = run(if cached { point - cache_points } else { point });
             assert_eq!(
                 killed.status.signal(),
                 Some(libc::SIGKILL),
@@ -344,8 +351,20 @@ fn real_iso_setup_restarts_after_each_interrupted_write() {
             let retry = run(0);
             assert!(retry.status.success(), "{op} {point}: {}", said(&retry));
             verify(true);
+            if op == "skills" && point > cache_points && point < points {
+                std::fs::rename(dir.join("skill-source"), &cache).unwrap();
+            }
         }
-    }
+    };
+    check("context", 4, 1..=4);
+    check("sandbox", 16, 1..=16);
+    let points = cache_points + 4 * files + 4;
+    // Independent cuts, with at most two children running. Only the
+    // destination series ever touches the complete cache above.
+    std::thread::scope(|scope| {
+        scope.spawn(|| check("skills", points, 1..=cache_points));
+        check("skills", points, cache_points + 1..=points);
+    });
 }
 
 /// The worker adopts and ends even detached grandchildren of each command.

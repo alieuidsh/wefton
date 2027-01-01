@@ -27,6 +27,7 @@ settings! {
     "optimize.mode", "auto", "auto|propose|off", "propose", crate::optimizer::MODE_NOTICE;
     "review.mode", "standard", "standard|t3-only|off", "off", "Which tasks require a review";
     "review.diversity", "not set", "prefer|require|auto|off|runtime|model", "auto", "How to choose an independent reviewer";
+    "review.second_look_percent", "0", "0..100", "25", "Percentage of passing tasks sampled for one extra paid review";
     "review.max_rework_rounds", "3", "0..20", "5", "Maximum rework rounds after review";
     "review.blocks_after_first", "serious", "all|serious", "all", "Which findings block later rounds";
     "review.rerun_failed_once", "true", "true|false", "false", "Retry failed review checks once";

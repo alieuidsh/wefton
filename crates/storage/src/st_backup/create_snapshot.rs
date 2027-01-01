@@ -218,18 +218,18 @@ fn walkable_name(name: &str) -> bool {
     true
 }
 
-fn transient_payload(name: &str) -> bool {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    base.ends_with("-wal")
-        || base.ends_with("-shm")
-        || base.ends_with(".lock")
-        || base.ends_with(".tmp")
-        || base.ends_with(".new")
-        || base.ends_with(".cut")
-        || base.contains(".restore-aside")
-}
-
 fn push_payload(payloads: &mut Vec<Payload>, payload: Payload) -> Result<(), WeftonError> {
+    // A state folder replaced by a file (or the reverse) can give the walk
+    // a name that neither verify nor restore accepts. Never publish it.
+    if !super::snapshot_names::is_snapshot_payload_name(&payload.name) {
+        return Err(pre_write(error(
+            ErrorCode::InvalidInput,
+            &format!(
+                "cannot back up '{}': check the file and folder layout / 無法備份「{}」，請檢查檔案與資料夾配置",
+                payload.name, payload.name
+            ),
+        )));
+    }
     if payloads.len() >= MAX_PAYLOADS {
         return Err(pre_write(error(
             ErrorCode::LimitExceeded,
@@ -396,16 +396,19 @@ pub(super) fn create(
     if !target.list(Path::new(""))?.is_empty() {
         return Err(error(ErrorCode::Conflict, "backup target is not empty"));
     }
-    let database_path = data_dir.join("wefton.db");
-    let missing_pin = filesystem.checked_path(&database_path, true)?;
-    if missing_pin.identity().is_none() {
-        source.validate_for_launch()?;
-        // The source lease above proved the folder exists; the pin refuses
-        // to remake it if it vanished since.
-        let pin = crate::st_must_exist::pin_data_dir(data_dir)?;
-        crate::st_store::sqlite_engine::open_pinned(data_dir, Duration::from_secs(10), true, &pin)?;
+    let scratch = tempfile::tempdir()
+        .map_err(|_| error(ErrorCode::IoError, "backup scratch folder failed"))?;
+    let mut database_path = data_dir.join("wefton.db");
+    let original = filesystem.checked_path(&database_path, true)?;
+    if original.identity().is_none() {
+        // A first backup needs an empty store. Build it away from the
+        // source so an interruption cannot strand a half-created database.
+        let dir = scratch.path();
+        let pin = crate::st_must_exist::pin_data_dir(dir)?;
+        crate::st_store::sqlite_engine::open_pinned(dir, Duration::from_secs(10), true, &pin)
+            .map_err(|failure| snapshot_context("wefton.db", failure))?;
+        database_path = dir.join("wefton.db");
     }
-    missing_pin.close()?;
     let database_pin = filesystem.checked_path(&database_path, false)?;
     if !matches!(database_pin.identity(), Some(identity) if identity.kind == EntryKind::File) {
         return Err(error(
@@ -421,14 +424,14 @@ pub(super) fn create(
     // Audit before database is the order `Plan::reserve` already uses, and writers
     // only try this lock, so no deadlock. The snapshot reads below take no lock
     // level, only SQLite read locks through the busy handler.
-    let audit = crate::st_audit_log::open_audit_log(crate::st_audit_log::AuditLogOptions {
-        file: data_dir.join(wefton_foundation::AUDIT_LOG_FILE),
-        lock_timeout: Duration::from_secs(10),
-        max_segment_bytes: crate::AUDIT_SEGMENT_BYTES_DEFAULT,
-    });
-    let audit_guard = crate::st_audit_log::lock(&audit)?;
-    let scratch = tempfile::tempdir()
-        .map_err(|_| error(ErrorCode::IoError, "backup scratch folder failed"))?;
+    let audit_at = |name: &str| {
+        crate::st_audit_log::open_audit_log(crate::st_audit_log::AuditLogOptions {
+            file: data_dir.join(name),
+            lock_timeout: Duration::from_secs(10),
+            max_segment_bytes: crate::AUDIT_SEGMENT_BYTES_DEFAULT,
+        })
+    };
+    let audit_guard = crate::st_audit_log::lock(&audit_at(wefton_foundation::AUDIT_LOG_FILE))?;
     let mut payloads: Vec<Payload> = Vec::new();
     let mut skipped: Vec<BackupSkipped> = Vec::new();
     let mut skipped_overflow = 0usize;
@@ -667,7 +670,9 @@ pub(super) fn create(
         if top == "wefton.db" || top == "projects" || top == "audit-segments" || top == "runtimes" {
             continue;
         }
-        if transient_payload(&top) || classification.is_transient_name(&top) {
+        if super::snapshot_names::is_transient_snapshot_name(&top)
+            || classification.is_transient_name(&top)
+        {
             continue;
         }
         if super::snapshot_names::backup_leaves_local(&top) {
@@ -727,6 +732,16 @@ pub(super) fn create(
             }
         }
     }
+    // Restore promotes the legacy log when it is the only one. Take the
+    // cut from that same file, including its length, under the usual guard.
+    use wefton_foundation::{AUDIT_LOG_FILE, LEGACY_AUDIT_LOG_FILE};
+    let has = |name: &str| payloads.iter().any(|file| file.name == name);
+    let active_name = if !has(AUDIT_LOG_FILE) && has(LEGACY_AUDIT_LOG_FILE) {
+        LEGACY_AUDIT_LOG_FILE
+    } else {
+        AUDIT_LOG_FILE
+    };
+    let audit = audit_at(active_name);
     let (cut_seq, cut_hash, cut_bytes, cut_verified) = crate::st_audit_log::tail_cut(&audit)?;
     // A proven cut pins the active file to its leading bytes; anything appended
     // after the moment stays out of the backup. Without a proven cut the file
@@ -734,10 +749,12 @@ pub(super) fn create(
     if cut_verified
         && let Some(active) = payloads
             .iter_mut()
-            .find(|payload| payload.name == wefton_foundation::AUDIT_LOG_FILE)
+            .find(|payload| payload.name == active_name)
     {
         active.verify = Verify::Prefix(cut_bytes);
     }
+    // A store created while we prepared an empty snapshot must not be lost.
+    original.check()?;
     source_pin.check()?;
     drop(audit_guard);
     let fingerprint = backup_key_fingerprint(key);
@@ -850,7 +867,7 @@ const BUILD_OUTPUT_DIRS: &[&str] = &["target", "node_modules", "__pycache__"];
 /// Whether a walked backup path can be made again: the git folders and the
 /// build output below a worktree. Everything else walked is the person's own
 /// state and irreplaceable.
-fn regenerable_backup_path(name: &str) -> bool {
+pub(super) fn regenerable_backup_path(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("worktrees/") else {
         return false;
     };
@@ -1005,7 +1022,7 @@ fn walk_state_dir(
             match entry.kind {
                 ListedKind::Directory => stack.push(name),
                 ListedKind::File => {
-                    if transient_payload(&name) {
+                    if super::snapshot_names::is_transient_snapshot_name(&name) {
                         continue;
                     }
                     // Library databases are snapshotted whole above, never copied as

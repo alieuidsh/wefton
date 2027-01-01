@@ -334,7 +334,7 @@ fn hop_budget_exhausts_with_one_notice() {
 }
 
 #[test]
-fn progressing_partial_gets_a_followup_and_keeps_its_budget() {
+fn committed_partial_with_named_rest_gets_a_followup_without_leader() {
     let state = Arc::new(MemState {
         store: MemStore::default(),
     });
@@ -350,6 +350,16 @@ fn progressing_partial_gets_a_followup_and_keeps_its_budget() {
                 loopguard_fields(&["finish tests"], 5, 8, 0, None, 0),
             ),
             ("dispatchedBy", text("lead")),
+            (
+                "partialReport",
+                JsonValue::Object(seed_fields(&[
+                    ("status", text("PARTIAL")),
+                    (
+                        "summary",
+                        text("PARTIAL: committed parser; remaining: finish tests"),
+                    ),
+                ])),
+            ),
         ]),
     );
     let runner = mk_runner(state.clone(), None);
@@ -460,4 +470,40 @@ fn quota_hold_skips_the_task_and_later_retries_without_a_hop() {
         Some(&uint(5)),
         "the retry still consumes no hop"
     );
+}
+
+#[test]
+fn blank_dispatcher_uses_the_leader_for_the_followup() {
+    check_dispatcher_fallback("");
+}
+
+#[test]
+fn blank_dispatcher_falls_back_to_leader_for_followup() {
+    check_dispatcher_fallback("  ");
+}
+
+fn check_dispatcher_fallback(blank: &str) {
+    let state = Arc::new(MemState {
+        store: MemStore::default(),
+    });
+    seed_leader(&state.store);
+    seed_agent(&state.store);
+    seed_task(
+        &state.store,
+        "t1",
+        "partial",
+        seed_fields(&[
+            (
+                "loopguard",
+                loopguard_fields(&["finish tests"], 5, 8, 0, None, 0),
+            ),
+            ("dispatchedBy", text(blank)),
+        ]),
+    );
+    run_runner_once(&mk_runner(state.clone(), None), &req("p")).unwrap();
+    let message = state
+        .store
+        .get_rec("messages", &loopguard::followup_message_id("t1", 5))
+        .unwrap();
+    assert_eq!(message.fields.get("from"), Some(&text("lead")));
 }

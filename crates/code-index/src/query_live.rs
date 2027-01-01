@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use wefton_foundation::core_error::{ErrorCode, WeftonError};
 
 use crate::bilingual_error;
-use crate::exclusions::{ExclusionEngine, MAX_INDEXED_FILE_BYTES};
+use crate::exclusions::{ExclusionEngine, MAX_INDEXED_FILE_BYTES, is_generated_or_vendored};
 use crate::git_objects::{
     GitDiffChange, diff_commits_with_deadline, is_git_deadline_err, resolve_commit_with_deadline,
     worktree_dirty_paths_kept,
@@ -47,7 +47,10 @@ pub(crate) fn read_live_structure(
     else {
         return Ok(Some(None));
     };
-    if bytes.iter().take(8192).any(|&b| b == 0) || std::str::from_utf8(&bytes).is_err() {
+    if bytes.iter().take(8192).any(|&b| b == 0)
+        || std::str::from_utf8(&bytes).is_err()
+        || is_generated_or_vendored(rel, &bytes)
+    {
         return Ok(Some(None));
     }
     match extractor
@@ -517,7 +520,7 @@ pub(crate) fn scan_single_live_file(
     }
     let mut results = Vec::new();
     if query_mode == "files" {
-        if needle.is_empty() || rel.contains(needle) || re.is_some_and(|r| r.is_match(rel)) {
+        if re.map_or_else(|| rel.contains(needle), |r| r.is_match(rel)) {
             results.push(FindResultItem {
                 function: None,
                 caller: None,
@@ -538,7 +541,7 @@ pub(crate) fn scan_single_live_file(
     else {
         return Ok(LiveFileScan::Done(results));
     };
-    if bytes.iter().take(8192).any(|&b| b == 0) {
+    if bytes.iter().take(8192).any(|&b| b == 0) || is_generated_or_vendored(rel, &bytes) {
         return Ok(LiveFileScan::Done(results));
     }
     let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -592,7 +595,13 @@ pub(crate) fn scan_single_live_file(
                         }
                         let ok = query_mode == "outline" && (needle.is_empty() || rel == needle)
                             || (matches!(query_mode, "symbol" | "search")
-                                && (sym.name == needle || sym.qualified_name == needle));
+                                && (sym.name == needle
+                                    || sym.qualified_name == needle
+                                    || needle.contains("::")
+                                        && sym
+                                            .qualified_name
+                                            .strip_suffix(needle)
+                                            .is_some_and(|prefix| prefix.ends_with("::"))));
                         if ok {
                             results.push(FindResultItem {
                                 function: None,

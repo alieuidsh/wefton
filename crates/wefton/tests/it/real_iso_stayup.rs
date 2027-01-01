@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "test-runtime")]
 use tempfile::TempDir;
 use wefton_execution_ports::process::{ProcessSpawnRequest, SpawnControls};
 use wefton_process::runner_unit;
@@ -516,6 +517,11 @@ fn seed_leader_and_task(data: &Path, project: &str) {
     );
 }
 
+/// Needs the `test-runtime` hooks in the driven binary (it answers the
+/// planted `WEFTON_TEST_SYSTEMCTL` only then; without them the real
+/// manager is asked and no program difference is reported), so the test
+/// exists only with it.
+#[cfg(feature = "test-runtime")]
 #[test]
 fn runner_program_difference_is_reported_by_status_and_doctor() {
     use std::os::unix::fs::PermissionsExt;
@@ -744,25 +750,32 @@ fn real_iso_running_child_survives_daemon_crash() {
     // turn spawn does: `--scope --unit=<bare name>`), then idles as the
     // daemon. Scopes report no MainPID, so the turn writes its own pid.
     let bare = scope.strip_suffix(".scope").unwrap_or(&scope);
+    // Give both execs a private argv[0]. A generic sleep is never a
+    // sufficient identity, even when its PID appeared in a status file.
+    std::fs::create_dir(data.join("daemon")).unwrap();
+    std::fs::create_dir(data.join("turn")).unwrap();
+    let daemon = data.join("daemon/sleep");
+    let turn = data.join("turn/sleep");
+    std::os::unix::fs::symlink("/bin/sleep", &daemon).unwrap();
+    std::os::unix::fs::symlink("/bin/sleep", &turn).unwrap();
     let turn_script = data.join("turn.sh");
-    std::fs::write(
-        &turn_script,
-        format!(
-            "echo $$ > '{}'\nexec /bin/sleep 3600\n",
-            child_pid_file.display()
-        ),
-    )
-    .unwrap();
+    std::fs::write(&turn_script, "echo $$ > \"$1\"\nexec \"$2\" 3600\n").unwrap();
     let script = format!(
-        "{} --user --scope --unit={} --collect --quiet -- /bin/sh '{}' & echo started > '{}'; exec /bin/sleep 3600",
+        r#"{} --user --scope --unit={} --collect --quiet -- /bin/sh "$1" "$2" "$3" & exec "$4" 3600"#,
         runner_unit::SYSTEMD_RUN,
-        bare,
-        turn_script.display(),
-        data.join("scope-started").display()
+        bare
     );
     let request = ProcessSpawnRequest {
         command: "/bin/sh".into(),
-        argv: vec!["-c".into(), script],
+        argv: vec![
+            "-c".into(),
+            script,
+            "stand-in".into(),
+            turn_script.to_str().unwrap().into(),
+            child_pid_file.to_str().unwrap().into(),
+            turn.to_str().unwrap().into(),
+            daemon.to_str().unwrap().into(),
+        ],
         cwd: data.clone(),
         environment: Default::default(),
         controls: SpawnControls::none(),
@@ -786,10 +799,11 @@ fn real_iso_running_child_survives_daemon_crash() {
     let scope_up = Instant::now() + Duration::from_secs(60);
     let mut scoped = false;
     while Instant::now() < scope_up {
-        let out = user_manager_command(runner_unit::SYSTEMCTL)
-            .args(["--user", "show", &scope, "--property=ActiveState"])
-            .output()
-            .unwrap();
+        let out = systemctl_bounded(
+            &["show", &scope, "--property=ActiveState"],
+            Duration::from_secs(10),
+        )
+        .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         if out.status.success() && prop_value(&text, "ActiveState") == Some("active") {
             scoped = true;
@@ -806,14 +820,14 @@ fn real_iso_running_child_survives_daemon_crash() {
     assert!(child_pid >= 2);
     let cgroup = std::fs::read_to_string(format!("/proc/{child_pid}/cgroup")).unwrap_or_default();
     assert!(
-        cgroup.contains(bare),
+        cgroup.trim_end().ends_with(&format!("/{scope}")),
         "turn {child_pid} must live in its own scope, cgroup: {cgroup:?}"
     );
 
     verified_kill_sigkill(
         started.pid,
         discovered_started(started.pid, "stand-in daemon"),
-        "sleep",
+        daemon.to_str().unwrap(),
     );
 
     std::thread::sleep(Duration::from_secs(2));
@@ -825,7 +839,7 @@ fn real_iso_running_child_survives_daemon_crash() {
     verified_kill_sigkill(
         child_pid,
         discovered_started(child_pid, "stand-in turn"),
-        "sleep",
+        turn.to_str().unwrap(),
     );
     let _ = runner_unit::stop_runner_unit(&data, &project);
 }
@@ -1152,11 +1166,8 @@ fn real_iso_rvstayup_computer_restart_tells_the_leader_once() {
         assert!(Instant::now() < deadline, "initial runner did not start");
         std::thread::sleep(Duration::from_millis(100));
     }
-    // What the user manager does to every unit when the computer goes down.
-    let down = user_manager_command(runner_unit::SYSTEMCTL)
-        .args(["--user", "stop", &service])
-        .output()
-        .unwrap();
+    // Simulate shutdown for this fixture alone.
+    let down = systemctl_bounded(&["stop", &service], Duration::from_secs(30)).unwrap();
     assert!(down.status.success(), "{down:?}");
     // What the login unit runs afterwards.
     let again = run_wefton(&data, &["runner", "resume", "--json"]);
@@ -1397,6 +1408,11 @@ fn real_iso_parallel_three_starts_and_a_stop_end_stopped() {
     );
 }
 
+/// Needs the `test-runtime` hooks in the driven binary (it injects the
+/// planted `WEFTON_TEST_EXTRA_SYSTEMD_PROPS` only then; without them no
+/// property is refused and no fallback is logged), so the test exists
+/// only with it.
+#[cfg(feature = "test-runtime")]
 #[test]
 fn real_iso_start_with_invented_property_starts_without_it() {
     if !has_user_manager() {
@@ -1551,64 +1567,42 @@ fn field_text(
     }
 }
 
-/// Our own units currently loaded, by full name (runner, resume and our
-/// stand-in scopes only; nothing else is ever named).
-fn list_own_units() -> Vec<String> {
-    let out = user_manager_command(runner_unit::SYSTEMCTL)
-        .args([
-            "--user",
-            "list-units",
-            "--all",
-            "--no-legend",
-            "--plain",
-            "wefton-runner-*",
-            "wefton-resume-*",
-            "wefton-bwrap-*",
-        ])
-        .output();
-    let Ok(out) = out else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .filter(|name| is_own_test_unit(name))
-        .map(str::to_string)
-        .collect()
+/// Query only the exact fixture name, even for diagnostics.
+fn list_own_units(names: &[String]) -> Option<Vec<String>> {
+    assert!(!names.is_empty() && names.iter().all(|name| is_own_test_unit(name)));
+    let mut args = vec!["list-units", "--all", "--no-legend", "--plain"];
+    args.extend(names.iter().map(String::as_str));
+    let out = systemctl_bounded(&args, Duration::from_secs(10))?;
+    out.status.success().then(|| {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|name| names.iter().any(|expected| expected == name))
+            .map(str::to_string)
+            .collect()
+    })
 }
 
-/// Prints our units at the start and (from `Drop`) at the end, so a
-/// failure still shows what was left behind. Never asserts from `Drop`.
-struct UnitListLog {
-    tag: String,
-    before: Vec<String>,
-}
+struct UnitListLog(String);
 
 impl UnitListLog {
-    fn new(tag: &str) -> Self {
-        let before = list_own_units();
-        eprintln!("{tag} units before: {before:?}");
-        Self {
-            tag: tag.to_string(),
-            before,
-        }
+    fn new(service: &str) -> Self {
+        let log = Self(service.to_owned());
+        eprintln!(
+            "{service} before: {:?}",
+            list_own_units(std::slice::from_ref(&log.0))
+        );
+        log
     }
 }
 
 impl Drop for UnitListLog {
     fn drop(&mut self) {
-        let after = list_own_units();
-        eprintln!("{} units after: {after:?}", self.tag);
-        let fresh: Vec<_> = after
-            .iter()
-            .filter(|unit| !self.before.contains(unit))
-            .collect();
-        if !fresh.is_empty() {
-            eprintln!(
-                "{} new units (parallel tests may own them): {fresh:?}",
-                self.tag
-            );
-        }
+        eprintln!(
+            "{} after: {:?}",
+            self.0,
+            list_own_units(std::slice::from_ref(&self.0))
+        );
     }
 }
 
@@ -1617,10 +1611,10 @@ impl Drop for UnitListLog {
 /// linger a moment in the list, so disappearance is awaited briefly.
 fn assert_no_units_named(names: &[String]) {
     let deadline = Instant::now() + Duration::from_secs(60);
-    let mut after = list_own_units();
+    let mut after = list_own_units(names).expect("list fixture units");
     while after.iter().any(|unit| names.contains(unit)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
-        after = list_own_units();
+        after = list_own_units(names).expect("list fixture units");
     }
     let leaked: Vec<_> = names.iter().filter(|name| after.contains(name)).collect();
     assert!(
@@ -1678,7 +1672,6 @@ fn real_iso_r3_idle_exit_with_open_work_is_orderly_and_returns() {
     // is announced, and the runner comes back when work is queued.
     // Without the repair the exit crashes (status 1): the unit restarts,
     // a new holder appears, and the leader hears about a gap.
-    let _log = UnitListLog::new("r3-p1-1");
     let tmp = wefton_testkit::ForceTempDir::named("stayup").unwrap();
     let data = tmp.path().canonicalize().unwrap();
     let project = open_project_with_limits(
@@ -1687,6 +1680,7 @@ fn real_iso_r3_idle_exit_with_open_work_is_orderly_and_returns() {
         idle_limits(1),
     );
     let service = runner_unit::runner_service_name(&data, &project);
+    let _log = UnitListLog::new(&service);
     let _guard = UnitGuard {
         units: vec![service.clone()],
         data_dirs: vec![data.clone()],
@@ -1807,7 +1801,6 @@ fn real_iso_r3_stop_during_person_start_stays_stopped() {
     // The stop lands after the wish is written; it must stay stopped, and
     // the start must say so (reason=runner_stopped). Without the repair
     // the starter writes the wish again and a runner is alive afterwards.
-    let _log = UnitListLog::new("r3-p1-2");
     for round in 0..6u64 {
         let tmp = wefton_testkit::ForceTempDir::named("stayup").unwrap();
         let data = tmp.path().canonicalize().unwrap();
@@ -1816,6 +1809,7 @@ fn real_iso_r3_stop_during_person_start_stays_stopped() {
             &format!("stayup-r3-ss-{round}-{}", std::process::id()),
         );
         let service = runner_unit::runner_service_name(&data, &project);
+        let _log = UnitListLog::new(&service);
         let _guard = UnitGuard {
             units: vec![service.clone()],
             data_dirs: vec![data.clone()],
@@ -1917,7 +1911,6 @@ fn real_iso_r3_start_while_runner_ending_leaves_a_runner() {
         eprintln!("SKIP real_iso_stayup: no systemd user manager");
         return;
     }
-    let _log = UnitListLog::new("r3-p1-3");
     let tmp = wefton_testkit::ForceTempDir::named("stayup").unwrap();
     let data = tmp.path().canonicalize().unwrap();
     let project = open_project_with_limits(
@@ -1926,6 +1919,7 @@ fn real_iso_r3_start_while_runner_ending_leaves_a_runner() {
         idle_limits(1),
     );
     let service = runner_unit::runner_service_name(&data, &project);
+    let _log = UnitListLog::new(&service);
     let _guard = UnitGuard {
         units: vec![service.clone()],
         data_dirs: vec![data.clone()],
@@ -2030,11 +2024,11 @@ fn real_iso_r3_keep_auto_start_stop_of_slow_daemon_is_silent() {
     // no gap: the ordered stop is marked on the holder itself, so the kill
     // after the grace still leaves nothing to announce. Without the repair
     // the next start announces one `runner_recovered` notice.
-    let _log = UnitListLog::new("r3-p1-4");
     let tmp = wefton_testkit::ForceTempDir::named("stayup").unwrap();
     let data = tmp.path().canonicalize().unwrap();
     let project = open_project(&data, &format!("stayup-r3-keep-{}", std::process::id()));
     let service = runner_unit::runner_service_name(&data, &project);
+    let _log = UnitListLog::new(&service);
     let _guard = UnitGuard {
         units: vec![service.clone()],
         data_dirs: vec![data.clone()],
@@ -2152,7 +2146,6 @@ fn real_iso_r3_second_starter_waits_out_first_lock() {
     // hold the lock. Another process holds the data folder's start lock for
     // 70 s (past the old 60 s wait); the start must still succeed. Without
     // the repair it fails with reason=runner_start_busy after 60 s.
-    let _log = UnitListLog::new("r3-f1");
     let flock = wefton_testkit::command_from("flock")
         .arg("--version")
         .output();
@@ -2164,6 +2157,7 @@ fn real_iso_r3_second_starter_waits_out_first_lock() {
     let data = tmp.path().canonicalize().unwrap();
     let project = open_project(&data, &format!("stayup-r3-lock-{}", std::process::id()));
     let service = runner_unit::runner_service_name(&data, &project);
+    let _log = UnitListLog::new(&service);
     let _guard = UnitGuard {
         units: vec![service.clone()],
         data_dirs: vec![data.clone()],
@@ -2242,7 +2236,6 @@ fn real_iso_r3_detached_double_resume_starts_once() {
     // test-runtime hook, so both start detached): exactly one says
     // started, the other says already-running, and one runner holds.
     // Without the repair both say started before either child holds.
-    let _log = UnitListLog::new("r3-f2");
     let tmp = wefton_testkit::ForceTempDir::named("stayup").unwrap();
     let data = tmp.path().canonicalize().unwrap();
     let empty_runtime = tmp.path().join("noruntime");
@@ -2250,6 +2243,7 @@ fn real_iso_r3_detached_double_resume_starts_once() {
     let empty_runtime = empty_runtime.to_str().unwrap().to_string();
     let project = open_project(&data, &format!("stayup-r3-det-{}", std::process::id()));
     let service = runner_unit::runner_service_name(&data, &project);
+    let _log = UnitListLog::new(&service);
     let _guard = UnitGuard {
         units: vec![service.clone()],
         data_dirs: vec![data.clone()],
@@ -2329,11 +2323,11 @@ fn real_iso_r3_auto_start_during_pending_restart_keeps_crash_count() {
     // and `resume` arrives during the pending restart: the restarted runner
     // holds (already-running), and NRestarts still counts every crash.
     // Without the repair the start resets the count to 0 and starts fresh.
-    let _log = UnitListLog::new("r3-f3");
     let tmp = wefton_testkit::ForceTempDir::named("stayup").unwrap();
     let data = tmp.path().canonicalize().unwrap();
     let project = open_project(&data, &format!("stayup-r3-pend-{}", std::process::id()));
     let service = runner_unit::runner_service_name(&data, &project);
+    let _log = UnitListLog::new(&service);
     let _guard = UnitGuard {
         units: vec![service.clone()],
         data_dirs: vec![data.clone()],
@@ -2432,4 +2426,147 @@ fn real_iso_r3_auto_start_during_pending_restart_keeps_crash_count() {
     );
     assert!(stop.status.success(), "{stop:?}");
     assert_no_units_named(&[service]);
+}
+
+#[cfg(feature = "test-runtime")]
+#[test]
+fn real_iso_login_resume_uses_the_managers_unit_path_across_shells() {
+    use std::os::unix::fs::PermissionsExt;
+    // Keep the Unix socket name short even with a long test TMPDIR.
+    let tmp = tempfile::Builder::new()
+        .prefix("wf-login-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let data = root.join("data");
+    let shell = root.join("shell config");
+    for dir in [&home, &data, &shell] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(
+        data.join(".wefton-made"),
+        format!("wefton-data 1\n{}\n", data.display()),
+    )
+    .unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("bus")).unwrap();
+    let ctl = root.join("ctl");
+    std::fs::write(
+        &ctl,
+        r#"#!/bin/sh
+dir=${0%/*}
+case "$*" in
+  "--user show --property=UnitPath --value") cat "$dir/paths";;
+  "--user daemon-reload") echo reload >> "$dir/reloads"; test ! -f "$dir/refuse";;
+  *) exit 1;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&ctl, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let command = |config: &Path, args: &[&str]| {
+        wefton_testkit::command_from(wefton_bin())
+            .args(args)
+            .arg("--data-dir")
+            .arg(&data)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", config)
+            .env("WEFTON_TEST_XDG_RUNTIME_DIR", &root)
+            .env("WEFTON_TEST_SYSTEMD_RUN", "/bin/true")
+            .env("WEFTON_TEST_SYSTEMCTL", &ctl)
+            .env("WEFTON_RUNNER_AUTO_START", "0")
+            .output()
+            .unwrap()
+    };
+    let set = |config: &Path, value| {
+        command(
+            config,
+            &[
+                "settings",
+                "set",
+                "runner.start_at_login",
+                value,
+                "--actor",
+                "human:stayup",
+            ],
+        )
+    };
+    let default = home.join(".config");
+    let units = default.join("systemd/user");
+    let name = runner_unit::resume_unit_name(&data);
+    let unit = units.join(&name);
+    let link = units.join("default.target.wants").join(&name);
+    std::fs::write(
+        root.join("paths"),
+        format!("{} /etc/systemd/user\n", units.display()),
+    )
+    .unwrap();
+    let on = set(&shell, "true");
+    assert!(on.status.success(), "{on:?}");
+    assert!(unit.is_file(), "shell-only directory cannot start a runner");
+    assert_eq!(std::fs::read_link(&link).unwrap(), unit);
+    assert!(!shell.join("systemd").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("reloads")).unwrap(),
+        "reload\n"
+    );
+    let plan = command(&shell, &["uninstall", "--json"]);
+    assert!(plan.status.success(), "{plan:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    for kind in ["resume_unit", "resume_unit_link"] {
+        assert!(
+            plan["remove"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["kind"] == kind),
+            "{plan}"
+        );
+    }
+    let off = set(&default, "false");
+    assert!(off.status.success(), "{off:?}");
+    assert!(!unit.exists() && !link.is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(root.join("reloads")).unwrap(),
+        "reload\nreload\n"
+    );
+
+    // A custom configuration used by the manager itself is valid as well.
+    let custom = shell.join("systemd/user");
+    std::fs::write(
+        root.join("paths"),
+        format!("{} /etc/systemd/user\n", custom.display()),
+    )
+    .unwrap();
+    std::fs::write(root.join("refuse"), "").unwrap();
+    let failed = set(&shell, "true");
+    assert!(!failed.status.success(), "reload failed: {failed:?}");
+    std::fs::remove_file(root.join("refuse")).unwrap();
+    assert!(set(&shell, "true").status.success());
+    assert!(custom.join(&name).is_file());
+    std::fs::write(root.join("refuse"), "").unwrap();
+    assert!(!set(&shell, "false").status.success());
+    assert!(!custom.join(&name).exists());
+    std::fs::remove_file(root.join("refuse")).unwrap();
+    assert!(set(&shell, "false").status.success());
+    assert_eq!(
+        std::fs::read_to_string(root.join("reloads"))
+            .unwrap()
+            .lines()
+            .count(),
+        6
+    );
+
+    // Never use a prefix match, guess a third directory, or claim success.
+    std::fs::write(
+        root.join("paths"),
+        format!("{}.control /etc/systemd/user\n", units.display()),
+    )
+    .unwrap();
+    let refused = set(&shell, "true");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(!unit.exists() && !custom.join(&name).exists());
+    assert!(!runner_unit::start_at_login_enabled(&data));
+    assert!(command(&shell, &["uninstall", "--json"]).status.success());
 }

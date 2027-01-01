@@ -32,7 +32,7 @@ pub(crate) const NOTE_BUDGET: usize = 1024 * 1024;
 pub(crate) fn binary_line(path: &[u8], size: u64, id: &str) -> (String, u64) {
     (
         format!(
-            "\nbinary, changed, {size} bytes, {id}: \"{}\"",
+            "\nbinary, changed, {size} bytes, {id}: \"{}\" / 二進位檔已變更",
             escape_name(path)
         ),
         size,
@@ -43,7 +43,7 @@ pub(crate) fn binary_line(path: &[u8], size: u64, id: &str) -> (String, u64) {
 pub(crate) fn submodule_line(path: &[u8], old: &str, new: &str) -> (String, u64) {
     (
         format!(
-            "\nsubmodule, changed, {old}..{new}: \"{}\". Its section is not shown.",
+            "\nsubmodule, changed, {old}..{new}: \"{}\". Its section is not shown. / 子模組已變更，未顯示內容。",
             escape_name(path)
         ),
         0,
@@ -67,7 +67,7 @@ pub(crate) fn capped(lines: &[(String, u64)]) -> Vec<u8> {
     if rest > 0 {
         let rest_bytes: u64 = lines.iter().skip(named).map(|(_, size)| size).sum();
         text.push_str(&format!(
-            "\nand {rest} more noted changes not shown above, {rest_bytes} bytes in total"
+            "\nand {rest} more noted changes not shown above, {rest_bytes} bytes in total / 另有 {rest} 筆變更未列出，共 {rest_bytes} 位元組"
         ));
     }
     if !lines.is_empty() {
@@ -82,7 +82,16 @@ pub(crate) fn count_line(total: usize, shown: usize, noted: usize) -> Vec<u8> {
     if total == 0 {
         return Vec::new();
     }
-    format!("\n{total} changed entries: {shown} shown as text, {noted} noted\n").into_bytes()
+    let mut line = format!("\n{total} changed entries: {shown} shown as text, {noted} noted");
+    // Keep complete text patches byte-for-byte stable. Translate the
+    // omission summary alongside the notes only when we omit content.
+    if noted > 0 {
+        line.push_str(&format!(
+            " / 共 {total} 筆變更，顯示 {shown} 筆文字，另註 {noted} 筆"
+        ));
+    }
+    line.push('\n');
+    line.into_bytes()
 }
 
 #[cfg(test)]
@@ -96,6 +105,7 @@ mod binary_note_tests {
             submodule_line(b"sub", &"c".repeat(40), &"d".repeat(40)),
         ];
         let text = String::from_utf8(capped(&lines)).expect("notes are text");
+        assert!(text.contains("二進位檔已變更") && text.contains("子模組已變更"));
         assert!(text.contains("binary, changed, 700 bytes"), "{text}");
         assert!(text.contains(&"b".repeat(40)), "{text}");
         assert!(text.contains("\"src/main.rs\""), "{text}");
@@ -134,6 +144,7 @@ mod binary_note_tests {
             .collect();
         let text = String::from_utf8(capped(&lines)).expect("notes are text");
         assert!(text.contains("long-name-0"), "{text}");
+        assert!(text.contains("筆變更未列出"));
         assert!(text.contains("not shown above"), "{text}");
         assert!(text.contains("bytes in total"), "{text}");
         assert!(text.len() <= NOTE_BUDGET + 1024, "{}", text.len());
@@ -148,9 +159,14 @@ mod binary_note_tests {
     #[test]
     fn the_count_line_says_the_sum() {
         let line = String::from_utf8(count_line(10, 7, 3)).expect("text");
+        assert!(line.contains("共 10 筆變更"));
         assert!(line.contains("10 changed entries"), "{line}");
         assert!(line.contains("7 shown as text"), "{line}");
         assert!(line.contains("3 noted"), "{line}");
+        assert_eq!(
+            count_line(1, 1, 0),
+            b"\n1 changed entries: 1 shown as text, 0 noted\n"
+        );
         assert!(count_line(0, 0, 0).is_empty());
     }
 }

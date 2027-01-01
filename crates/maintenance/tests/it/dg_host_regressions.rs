@@ -486,12 +486,11 @@ fn w33_force_keeps_dirty_worktree_before_removal() {
     );
 }
 
-/// A failed removal leaves no kept ref behind: the
-/// worktree stays (the work is safe in its folder), the minted ref is
-/// dropped again, and the next run keeps it afresh.
+/// A failed removal can already have deleted files. The recovery
+/// snapshot must survive independently of the state of the folder.
 #[cfg(target_os = "linux")]
 #[test]
-fn personask_r3_failed_removal_drops_kept_ref() {
+fn failed_removal_preserves_and_reports_kept_ref() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let fixture = setup("r3-nokeep");
@@ -539,7 +538,7 @@ fn personask_r3_failed_removal_drops_kept_ref() {
         )
         .expect("agent row is stored");
     // The worktree folder cannot be removed: the keep succeeds, the
-    // removal fails, and nothing is left half-kept.
+    // removal fails after the snapshot has been verified.
     let mut permissions = std::fs::metadata(&path).unwrap().permissions();
     permissions.set_mode(0o500);
     std::fs::set_permissions(&path, permissions).unwrap();
@@ -564,10 +563,32 @@ fn personask_r3_failed_removal_drops_kept_ref() {
         std::fs::read_to_string(path.join("uncommitted-new.txt")).unwrap()
             == "new uncommitted work\n"
     );
-    let refs = git(&fixture.repo, &["for-each-ref", "refs/wefton/kept/"]);
+    assert!(result.removed.is_empty());
+    assert_eq!(result.failed_kept.len(), 1);
+    let kept = &result.failed_kept[0];
+    assert!(kept.starts_with("refs/wefton/kept/"));
+    assert_eq!(
+        git(
+            &fixture.repo,
+            &["show", &format!("{kept}:uncommitted-new.txt")]
+        ),
+        "new uncommitted work\n"
+    );
     assert!(
-        refs.trim().is_empty(),
-        "a failed removal leaves no kept ref behind: {refs}"
+        fixture
+            .rig
+            .0
+            .lock()
+            .unwrap()
+            .audit_events
+            .iter()
+            .any(|event| {
+                let text = format!("{event:?}");
+                text.contains("cleanup.outcome")
+                    && text.contains("failed")
+                    && text.contains(kept)
+                    && text.contains("restore")
+            })
     );
 }
 

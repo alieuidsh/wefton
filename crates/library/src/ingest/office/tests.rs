@@ -117,6 +117,71 @@ fn oversized_entry_is_refused_before_inflate() {
 }
 
 #[test]
+fn word_table_separators_stay_between_their_runs() {
+    let xml = b"<w:document><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Quartz</w:t><w:tab/><w:t>Lantern</w:t><w:br/><w:t>120</w:t><w:cr/><w:t>75</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>";
+    let bytes = zip(&[("word/document.xml", xml, true, 0)]);
+    let sections = extract(&bytes, Format::Docx, deadline()).unwrap();
+    assert_eq!(
+        sections[0].text.lines().next(),
+        Some("| Quartz Lantern 120 75 |")
+    );
+}
+
+#[test]
+fn odf_cell_and_slide_preserve_word_boundaries() {
+    let words = "<text:p>Peacock<text:s/>Mountain</text:p><text:p>Lake</text:p>";
+    let ods = format!(
+        "<office:spreadsheet><table:table><table:table-row><table:table-cell>{words}</table:table-cell></table:table-row></table:table></office:spreadsheet>"
+    );
+    let odp = format!("<office:presentation><draw:page>{words}</draw:page></office:presentation>");
+    for (format, xml, expected) in [
+        (Format::Ods, ods, "| Peacock Mountain Lake |"),
+        (Format::Odp, odp, "Peacock Mountain\nLake"),
+    ] {
+        let bytes = zip(&[("content.xml", xml.as_bytes(), true, 0)]);
+        let sections = extract(&bytes, format, deadline()).unwrap();
+        assert!(sections[0].text.contains(expected), "{}", sections[0].text);
+    }
+}
+
+#[test]
+fn xlsx_inline_and_shared_strings_omit_phonetic_guides() {
+    let rich = r#"<r><t>漢</t></r><r><t>字</t></r><rPh sb="0" eb="2"><t>カンジ</t></rPh>"#;
+    let shared = format!("<sst><si>{rich}</si></sst>");
+    let sheet = format!(
+        r#"<worksheet><sheetData><row><c t="inlineStr"><is>{rich}</is></c><c t="s"><v>0</v></c></row></sheetData></worksheet>"#
+    );
+    let bytes = zip(&[
+        ("xl/sharedStrings.xml", shared.as_bytes(), true, 0),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes(), true, 0),
+    ]);
+    let sections = extract(&bytes, Format::Xlsx, deadline()).unwrap();
+    assert!(
+        sections[0].text.contains("| 漢字 | 漢字 |"),
+        "{}",
+        sections[0].text
+    );
+}
+
+#[test]
+fn xlsx_elapsed_hours_do_not_wrap_like_a_clock() {
+    let styles = br#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="[h]:mm"/><numFmt numFmtId="165" formatCode="[m]:ss"/><numFmt numFmtId="166" formatCode="[s]"/></numFmts><cellXfs><xf numFmtId="46"/><xf numFmtId="164"/><xf numFmtId="21"/><xf numFmtId="165"/><xf numFmtId="166"/></cellXfs></styleSheet>"#;
+    let sheet = br#"<worksheet><sheetData><row><c s="0"><v>1.5</v></c><c s="1"><v>1.5</v></c><c s="2"><v>1.5</v></c><c s="3"><v>1.5</v></c><c s="4"><v>1.5</v></c></row></sheetData></worksheet>"#;
+    let bytes = zip(&[
+        ("xl/styles.xml", styles, true, 0),
+        ("xl/worksheets/sheet1.xml", sheet, true, 0),
+    ]);
+    let sections = extract(&bytes, Format::Xlsx, deadline()).unwrap();
+    assert!(
+        sections[0]
+            .text
+            .contains("| 36:00:00 | 36:00 | 12:00:00 | 2160:00 | 129600 |"),
+        "{}",
+        sections[0].text
+    );
+}
+
+#[test]
 fn xlsx_shared_strings_and_inline() {
     let shared = b"<sst><si><t>sharedword</t></si></sst>";
     let sheet = b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"inlineStr\"><is><t>inlineword</t></is></c><c><v>42</v></c></row></sheetData></worksheet>";

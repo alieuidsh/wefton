@@ -137,7 +137,7 @@ fn message_prompt(
     first_prompt_for: Option<&str>,
     role: Option<&str>,
 ) -> Result<TurnPrompt, WeftonError> {
-    use wefton_feature_ports::review_freshness::{repair_commit, repair_merge_command};
+    use wefton_feature_ports::review_freshness::repair_merge_instructions;
     let nothing_to_commit = role_takes_nothing_to_commit(role);
     let mut tasks: std::collections::BTreeSet<_> = task_ids.iter().cloned().collect();
     let mut parts = Vec::with_capacity(ids.len());
@@ -244,8 +244,7 @@ fn message_prompt(
         if let Some(task) = project_store.get("tasks", &task_id)?
             && task.fields.get("projectId") == Some(&s(project))
             && task.fields.get("assignee") == Some(&s(agent))
-            && repair_commit(&task.fields).is_some()
-            && let Some(command) = repair_merge_command(&task_id)
+            && let Some(command) = repair_merge_instructions(&task_id, &task.fields)
         {
             repair_commands.push(command);
         }
@@ -477,6 +476,7 @@ mod tests {
         );
         assert!(prompt.ends_with("Session instructions\n\nContinue the task."));
         assert_eq!(prompt.matches("git merge --ff-only").count(), 1);
+        assert!(prompt.contains("merge refs/wefton/repair/task_1 or rebase onto it"));
         assert_eq!(
             message_text(&store, "p1", "reviewer", &["m1".into()]).unwrap(),
             "Continue the task."

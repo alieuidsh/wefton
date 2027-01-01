@@ -36,6 +36,7 @@ pub fn serve(
 #[test]
 fn child() {
     let Some(file) = std::env::var_os(REQUEST) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let file = Path::new(&file);

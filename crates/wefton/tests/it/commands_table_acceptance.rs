@@ -581,9 +581,7 @@ fn windows_golden_matches_unregistered_find_and_index_probes() {
                 "task" => Some(task_owner as OutputHandler),
                 // `login`, `sandbox` and `doctor` gate their `windows`
                 // handler with `#[cfg(windows)]`. The stubs stand in on
-                // other targets; these probes never invoke a handler
-                // (unregistered groups refuse up front, `--help` renders
-                // from the specs), so only group membership is exercised.
+                // other targets. None of the probes invoke these three.
                 "login" | "sandbox" | "doctor" => Some(stub_owner as OutputHandler),
                 _ => entry.windows,
             }?;
@@ -608,23 +606,25 @@ fn windows_golden_matches_unregistered_find_and_index_probes() {
         json_output: false,
         platform: "windows".into(),
     };
+    let registry = wefton_cli::compose::installed_command_registry_for_target(
+        win_ctx.clone(),
+        version,
+        &win_handlers,
+        true,
+    )
+    .unwrap();
     let render_probe = |argv: &[String]| -> String {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let exit = match wefton_cli::compose::run_installed_command_with_handlers(
-            argv,
-            win_ctx.clone(),
-            version as OutputHandler,
-            &win_handlers,
-            &mut out,
-            &mut err,
-        ) {
-            Ok(exit) => format!("{exit:?}"),
-            Err(failure) => format!(
-                "composition {:?} {} {:?}",
-                failure.cause.code, failure.cause.message, failure.cause.details
-            ),
-        };
+        let exit =
+            match wefton_cli::cli_dispatch::dispatch(argv, &registry, &win_ctx, &mut out, &mut err)
+            {
+                Ok(exit) => format!("{exit:?}"),
+                Err(cause) => format!(
+                    "composition {:?} {} {:?}",
+                    cause.code, cause.message, cause.details
+                ),
+            };
         let out = scrub(&String::from_utf8_lossy(&out), &root);
         let err = scrub(&String::from_utf8_lossy(&err), &root);
         // The top help explains checks and points to the guide.
@@ -640,9 +640,49 @@ fn windows_golden_matches_unregistered_find_and_index_probes() {
             serde_json::to_string(&err).unwrap()
         )
     };
-    let win_golden_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/data/commands_table_windows.txt");
-    let win_golden = std::fs::read_to_string(&win_golden_path).expect("read windows golden");
+    let win_golden = include_str!("data/commands_table_windows.txt").replace("\r\n", "\n");
+
+    let mut names: Vec<_> = win_handlers.iter().map(|(group, _)| *group).collect();
+    names.sort_unstable();
+    assert_eq!(
+        win_golden.lines().next().unwrap(),
+        format!("handlers: {}", names.join(" "))
+    );
+
+    // Both groups are registered on Windows. Help comes from the registry,
+    // but every execution probe must reach the Windows refusal handler.
+    for group in ["web", "browser"] {
+        let spec = registry
+            .commands()
+            .into_iter()
+            .find(|spec| spec.group == group)
+            .unwrap();
+        let line = format!(
+            "spec {group} | {} | {}",
+            spec.subcommands.join(","),
+            spec.usage.join(" || ")
+        );
+        assert!(win_golden.lines().any(|row| row == line), "{line}");
+        let mut counts = (0, 0);
+        for argv in probes().into_iter().filter(|argv| argv[0] == group) {
+            let block = render_probe(&argv);
+            if argv.iter().any(|arg| arg == "--help") {
+                counts.0 += 1;
+                assert!(block.contains("exit Success"), "{block}");
+            } else {
+                counts.1 += 1;
+                assert!(block.contains("linux_only"), "{block}");
+            }
+            assert!(
+                win_golden.contains(&block),
+                "Windows golden lost probe:\n{block}"
+            );
+        }
+        assert!(
+            counts.0 > 0 && counts.1 > 0,
+            "missing {group} help or refusal probes"
+        );
+    }
 
     // Calibrate using a registered command (`context clear --help` renders
     // identically on both targets).

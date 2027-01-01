@@ -915,18 +915,40 @@ mod tests {
 
     #[test]
     fn r12_project_open_refuses_executables_the_check_image_lacks() {
+        use crate::app_entry::check_detect::check_tool_available;
         use crate::app_entry::n01_project::add_required_checks;
         let dir = tempfile::tempdir().expect("tmp");
         let path = dir.path().join("checks.json");
+        // `cargo` follows the one rule: accepted with a toolchain, refused
+        // with its name and remedy without one.
         std::fs::write(&path, br#"{"lint": {"argv": ["cargo", "test"]}}"#).unwrap();
         let mut policy = object(Vec::new());
-        let error = add_required_checks(&mut policy, &path)
-            .expect_err("cargo is not provided by the installed check image");
-        assert_eq!(
-            error.message,
-            "executable is not provided by the installed check image / 已安裝的檢查映像未提供此執行檔"
+        if check_tool_available("cargo") {
+            add_required_checks(&mut policy, &path).expect("cargo is allowed with a toolchain");
+        } else {
+            let error = add_required_checks(&mut policy, &path)
+                .expect_err("cargo is not provided without a toolchain");
+            assert!(
+                error.message.contains("`cargo`")
+                    && error.message.contains("rustup toolchain install stable"),
+                "cargo refusal names the tool and the remedy: {}",
+                error.message
+            );
+        }
+        // A tool no check may name is refused as unsupported, by name, with
+        // a supported command instead of an install that helps nothing.
+        std::fs::write(&path, br#"{"lint": {"argv": ["wefton-no-such-tool"]}}"#).unwrap();
+        let mut policy = object(Vec::new());
+        let error = add_required_checks(&mut policy, &path).expect_err("unknown tool is refused");
+        assert!(
+            error.message.contains("`wefton-no-such-tool`")
+                && error.message.contains("not supported")
+                && error.message.contains("sh, cargo"),
+            "refusal names the unsupported tool: {}",
+            error.message
         );
         std::fs::write(&path, br#"{"lint": {"argv": ["sh", "scripts/test.sh"]}}"#).unwrap();
+        let mut policy = object(Vec::new());
         add_required_checks(&mut policy, &path).expect("sh is allowed");
         let JsonValue::Object(policy) = &policy else {
             panic!("policy stays an object");

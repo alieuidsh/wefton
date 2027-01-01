@@ -518,7 +518,7 @@ fn real_iso_evcur_refused_report_reaches_wait_any_with_reason_code() {
         .unwrap();
         log.append(&event, &mut |_| {}).unwrap();
     }
-    for for_kind in ["any", "run"] {
+    let repeats = ["any", "run"].map(|for_kind| {
         let cmd = wait_cmd(
             &fx,
             &[
@@ -569,7 +569,7 @@ fn real_iso_evcur_refused_report_reaches_wait_any_with_reason_code() {
             }
         }
         let cursor = value["cursor"].as_str().unwrap().to_owned();
-        let again = wait_cmd(
+        wait_cmd(
             &fx,
             &[
                 "--project",
@@ -584,8 +584,9 @@ fn real_iso_evcur_refused_report_reaches_wait_any_with_reason_code() {
                 "1",
                 "--json",
             ],
-        );
-        let rerun = run(again, "wefton wait refused redelivery");
+        )
+    });
+    for rerun in paired_waits(repeats) {
         assert_eq!(rerun.status.code(), Some(3), "stderr: {}", stderr(&rerun));
         let again: serde_json::Value = serde_json::from_slice(&rerun.stdout).unwrap();
         assert_eq!(again["timeout"], serde_json::Value::Bool(true));

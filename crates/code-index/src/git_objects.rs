@@ -680,12 +680,16 @@ fn parse_status(stdout: &[u8]) -> (Vec<String>, Vec<String>) {
         let x = entry[0];
         let y = entry[1];
         let path = String::from_utf8_lossy(&entry[3..]).into_owned();
-        if x == b'R' || x == b'C' {
-            if let Some(old) = parts.next() {
-                deleted.push(String::from_utf8_lossy(old).into_owned());
-            }
-            changed.push(path);
-        } else if x == b'D' || y == b'D' {
+        // Porcelain -z gives the destination first. A copy keeps its
+        // source, while a rename also hides the old indexed path.
+        if (matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C'))
+            && let Some(old) = parts.next()
+            && (x == b'R' || y == b'R')
+        {
+            deleted.push(String::from_utf8_lossy(old).into_owned());
+        }
+        // DU and UD are modify/delete conflicts with a file left to inspect.
+        if (x == b'D' || y == b'D') && x != b'U' && y != b'U' {
             deleted.push(path);
         } else {
             changed.push(path);
@@ -695,5 +699,26 @@ fn parse_status(stdout: &[u8]) -> (Vec<String>, Vec<String>) {
     changed.dedup();
     deleted.sort();
     deleted.dedup();
+    // A staged deletion or rename can be followed by ?? at the old path.
+    deleted.retain(|path| changed.binary_search(path).is_err());
     (changed, deleted)
+}
+
+#[test]
+fn status_keeps_copy_sources_replacements_and_unmerged_files() {
+    let (changed, deleted) = parse_status(
+        b"C  copy.go\0source.go\0M  source.go\0R  moved.py\0old.py\0?? old.py\0DU ours.rs\0UD theirs.ts\0 D gone.rs\0",
+    );
+    assert_eq!(
+        changed,
+        [
+            "copy.go",
+            "moved.py",
+            "old.py",
+            "ours.rs",
+            "source.go",
+            "theirs.ts"
+        ]
+    );
+    assert_eq!(deleted, ["gone.rs"]);
 }

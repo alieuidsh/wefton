@@ -49,7 +49,7 @@ pub(super) fn read_git(
     }
     if outcome.stalled {
         return Err(failed(
-            ": it made no progress and was stopped / 長時間沒有進展，已停止",
+            ": git exceeded the stall or transfer time limit / git 超過停滯或傳輸時間上限",
             "deadline",
         ));
     }

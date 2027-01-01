@@ -37,7 +37,8 @@ const POLICIES: [(&str, ContextPolicy); 3] = [
 
 const ID_RULE: &str = "/^[A-Za-z0-9._:-]{1,128}$/";
 
-fn is_id(text: &str) -> bool {
+/// Check a complete envelope identifier, including any application prefix.
+pub fn is_id(text: &str) -> bool {
     let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-');
     (1..=128).contains(&text.len()) && text.chars().all(allowed)
 }

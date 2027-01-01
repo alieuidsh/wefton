@@ -336,8 +336,7 @@ fn stored_pair(h: &harness::Prod, agent: &str) -> (Option<String>, Option<String
     (field("modelId"), field("effort"))
 }
 
-/// Takes over 10 s: each model and effort pair of the live list is spawned and
-/// set through the commands.
+/// Spawn and set every model and effort pair through the commands.
 #[test]
 fn every_live_pair_reaches_spawn_and_set_model() {
     let pairs = live_pairs();
@@ -368,7 +367,7 @@ fn every_live_pair_reaches_spawn_and_set_model() {
             // `agent spawn` takes the pair and stores the program id.
             let name = format!("w-{spawned}");
             spawned += 1;
-            run_ok(&words(&[
+            let spawned_seat = run_ok(&words(&[
                 "agent",
                 "spawn",
                 "--project",
@@ -392,16 +391,18 @@ fn every_live_pair_reaches_spawn_and_set_model() {
                 "--data-dir",
                 &data_dir,
             ]));
+            // Read the exact seat returned by spawn instead of decoding
+            // every earlier seat for each additional effort level.
+            let answer: serde_json::Value = serde_json::from_str(&spawned_seat).unwrap();
             let born = h
                 .state_inputs()
                 .state
                 .project_store(PROJECT)
                 .expect("production project store")
-                .list("agents", &|_| true)
-                .expect("list agents")
-                .into_iter()
-                .find(|row| row.fields.get("name") == Some(&JsonValue::String(name.clone())))
+                .get("agents", answer["agentId"].as_str().unwrap())
+                .expect("read agent")
                 .expect("the spawned seat");
+            assert_eq!(born.fields.get("name"), Some(&JsonValue::String(name)));
             assert_eq!(
                 (
                     born.fields.get("modelId").cloned(),

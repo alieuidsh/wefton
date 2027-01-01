@@ -127,7 +127,11 @@ fn load(
     publish_verified(inputs, state, trusted, &mut outcome, now, explicit)?;
     let loaded = merge_outcome(inputs, &outcome);
     if attempted {
-        let sequence = (loaded.source == ListSource::Fetched).then_some(loaded.merged.sequence);
+        // An identical verified response is a successful look, too; otherwise
+        // every unchanged list would make the next setup use the full budget.
+        let sequence = ((loaded.source == ListSource::Fetched || outcome.replayed)
+            && loaded.current(now).is_ok())
+        .then_some(loaded.merged.sequence);
         super::list_look::record_fetch_outcome(state, now, sequence);
     }
     Ok(loaded)
@@ -153,12 +157,16 @@ fn load_readonly(
     Ok(merge_outcome(inputs, &outcome))
 }
 
-fn fetch_source(inputs: &RuntimeListInputs) -> Fetched {
+fn fetch_source(inputs: &RuntimeListInputs, cached: bool) -> Fetched {
     match &inputs.source {
         None => Fetched::NoSource,
         Some(url) => {
             // One address, asked once: no fallback to an older form.
-            let read = inputs.fetch.fetch(url, MAX_LIST_BYTES);
+            let read = if cached {
+                inputs.fetch.fetch_with_cached_list(url, MAX_LIST_BYTES)
+            } else {
+                inputs.fetch.fetch(url, MAX_LIST_BYTES)
+            };
             read.map_or_else(Fetched::Failed, Fetched::Bytes)
         }
     }
@@ -182,7 +190,39 @@ pub(crate) fn refresh_list_at(
     state: &dyn StatePorts,
     now: std::time::SystemTime,
 ) -> LoadedList {
-    load(inputs, state, now, fetch_source(inputs), false).unwrap_or_else(|_| rejected_list(inputs))
+    // Verify signature, expiry and sequence before shortening a setup fetch.
+    let cached = TrustedList::read(state).is_ok_and(|trusted| {
+        let outcome = decide_with_embedded(
+            &inputs.floor,
+            &inputs.list_keys,
+            Fetched::NoSource,
+            now,
+            false,
+            PreviousList {
+                envelope: trusted.envelope.as_deref(),
+                sequence: trusted.sequence,
+                transactional: trusted.version.is_some(),
+            },
+            None,
+        );
+        let previous = merge_outcome(inputs, &outcome);
+        previous.source == ListSource::Cached && previous.current(now).is_ok()
+    });
+    // A failed look makes the next explicit setup use the full budget, so the
+    // `wefton setup` suggested in the offline notice can refresh a slow source.
+    let retry = super::list_look::current_look(state).is_some_and(|look| look.failures > 0);
+    let fetched = fetch_source(inputs, cached && !retry);
+    let failure = match &fetched {
+        Fetched::Failed(detail) if cached => Some(detail.clone()),
+        _ => None,
+    };
+    let mut loaded =
+        load(inputs, state, now, fetched, false).unwrap_or_else(|_| rejected_list(inputs));
+    // Embedded and cached bytes can match; still tell setup that its short fetch failed.
+    if loaded.source == ListSource::Embedded && loaded.notice.is_none() {
+        loaded.notice = failure.map(|detail| (LIST_OFFLINE, detail));
+    }
+    loaded
 }
 
 pub(crate) fn refresh_list_at_readonly(
@@ -190,7 +230,7 @@ pub(crate) fn refresh_list_at_readonly(
     state: &dyn StatePorts,
     now: std::time::SystemTime,
 ) -> LoadedList {
-    load_readonly(inputs, state, now, fetch_source(inputs), false)
+    load_readonly(inputs, state, now, fetch_source(inputs, false), false)
         .unwrap_or_else(|_| rejected_list(inputs))
 }
 
@@ -832,7 +872,7 @@ mod linux_tests {
             });
             let mut inputs = RuntimeListInputs::production(served.clone());
             inputs.source = Some(source.into());
-            let fetched = fetch_source(&inputs);
+            let fetched = fetch_source(&inputs, false);
             assert_eq!(
                 served.asked.lock().unwrap().as_slice(),
                 &[source.to_owned()],
@@ -952,6 +992,296 @@ mod linux_tests {
         file.look.map(|look| look.failures)
     }
 
+    struct SilentHttp(std::net::SocketAddr, Arc<std::sync::atomic::AtomicU64>, u64);
+    impl wefton_execution_ports::http::HttpPort for SilentHttp {
+        fn transfer_from_hosts(
+            &self,
+            r: &wefton_execution_ports::http::HttpTransferRequest,
+            _: &[String],
+            _: Option<&dyn wefton_contracts::turn_contract::CancellationState>,
+        ) -> Result<wefton_execution_ports::http::HttpTransferResult, WeftonError> {
+            self.transfer(r)
+        }
+        fn transfer(
+            &self,
+            r: &wefton_execution_ports::http::HttpTransferRequest,
+        ) -> Result<wefton_execution_ports::http::HttpTransferResult, WeftonError> {
+            self.1.store(
+                r.deadline.remaining_ms,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            let mut socket = std::net::TcpStream::connect(self.0).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_millis(
+                    r.deadline.remaining_ms.min(self.2),
+                )))
+                .unwrap();
+            let mut b = [0u8; 1];
+            let _ = std::io::Read::read(&mut socket, &mut b);
+            Err(WeftonError {
+                code: ErrorCode::IoError,
+                message: "silent".into(),
+                details: Default::default(),
+            })
+        }
+    }
+
+    #[test]
+    fn setup_silent_server_uses_short_budget_with_valid_cache() {
+        use crate::app_entry::runtime_test_support::{TestKeys, list_for_signing, list_inputs};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(4500));
+        });
+        let root = tempfile::tempdir().unwrap();
+        let state = look_state(root.path());
+        let keys = TestKeys::new();
+        let mut document = list_for_signing();
+        document.sequence = 10;
+        let envelope = keys.envelope(&document);
+        std::fs::write(root.path().join("runtimes/runtime-list.json"), &envelope).unwrap();
+        std::fs::write(root.path().join("runtimes/runtime-list.seq"), "10").unwrap();
+        let deadline = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut host = HostFetch::new(
+            Arc::new(SilentHttp(addr, deadline.clone(), 5000)),
+            root.path().join("runtimes"),
+        )
+        .for_setup();
+        host.setup_source = Some("https://example.test/list".into());
+        let mut inputs = list_inputs(
+            document,
+            &keys,
+            Arc::new(ReleaseListFetch {
+                host: Arc::new(host),
+                embedded: Some(Arc::from(envelope)),
+            }),
+        );
+        inputs.source = Some("https://example.test/list".into());
+        let start = Instant::now();
+        let loaded = refresh_list_at(&inputs, state.as_ref(), std::time::SystemTime::now());
+        let elapsed = start.elapsed();
+        eprintln!("silent-list elapsed={elapsed:?}");
+        let again = Instant::now();
+        let second = refresh_list_at(&inputs, state.as_ref(), std::time::SystemTime::now());
+        assert!(
+            again.elapsed() < Duration::from_millis(500),
+            "the list server was asked twice"
+        );
+        assert!(second.current(std::time::SystemTime::now()).is_ok());
+        server.join().unwrap();
+        assert!(deadline.load(std::sync::atomic::Ordering::Relaxed) == 4000);
+        assert!(matches!(
+            loaded.source,
+            ListSource::Cached | ListSource::Embedded
+        ));
+        assert!(loaded.current(std::time::SystemTime::now()).is_ok());
+        let line = loaded.human_line("setup");
+        assert!(
+            line.contains("unavailable") && line.contains("wefton setup"),
+            "{line}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "cache refresh took {elapsed:?}"
+        );
+    }
+
+    // This fixture observes the actual socket wait and respects the transfer deadline.
+    struct AnsweringHttp(std::net::SocketAddr, Arc<std::sync::atomic::AtomicU64>);
+    impl wefton_execution_ports::http::HttpPort for AnsweringHttp {
+        fn transfer_from_hosts(
+            &self,
+            r: &wefton_execution_ports::http::HttpTransferRequest,
+            _: &[String],
+            _: Option<&dyn wefton_contracts::turn_contract::CancellationState>,
+        ) -> Result<wefton_execution_ports::http::HttpTransferResult, WeftonError> {
+            self.transfer(r)
+        }
+        fn transfer(
+            &self,
+            r: &wefton_execution_ports::http::HttpTransferRequest,
+        ) -> Result<wefton_execution_ports::http::HttpTransferResult, WeftonError> {
+            use std::io::{Read, Write};
+            self.1.store(
+                r.deadline.remaining_ms,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            let mut socket = std::net::TcpStream::connect(self.0).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_millis(r.deadline.remaining_ms)))
+                .unwrap();
+            socket.write_all(b"request").unwrap();
+            let mut bytes = Vec::new();
+            socket.read_to_end(&mut bytes).map_err(|_| WeftonError {
+                code: ErrorCode::IoError,
+                message: "timeout".into(),
+                details: Default::default(),
+            })?;
+            let path = r.staging_destination.join("answering-test-list");
+            std::fs::write(&path, &bytes).unwrap();
+            Ok(wefton_execution_ports::http::HttpTransferResult {
+                source_ref: r.source_ref.clone(),
+                staged_path: path,
+                bytes_written: bytes.len() as u64,
+                sha256: String::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn setup_uses_slow_answer_and_retries_with_full_budget_after_failure() {
+        use crate::app_entry::runtime_test_support::{TestKeys, list_for_signing, list_inputs};
+        use std::io::{Read, Write};
+        let root = tempfile::tempdir().unwrap();
+        let state = look_state(root.path());
+        let keys = TestKeys::new();
+        let mut old = list_for_signing();
+        old.sequence = 10;
+        std::fs::write(
+            root.path().join("runtimes/runtime-list.json"),
+            keys.envelope(&old),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("runtimes/runtime-list.seq"), "10").unwrap();
+        for (delay, failed_before, expected_budget, seq) in
+            [(2500, false, 4000, 11), (4500, true, 60000, 12)]
+        {
+            if failed_before {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = std::thread::spawn(move || {
+                    let (_socket, _) = listener.accept().unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                });
+                let observed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let mut host = HostFetch::new(
+                    Arc::new(SilentHttp(addr, observed, 1000)),
+                    root.path().join("runtimes"),
+                )
+                .for_setup();
+                host.setup_source = Some("https://example.test/list".into());
+                let mut inputs = list_inputs(old.clone(), &keys, Arc::new(host));
+                inputs.source = Some("https://example.test/list".into());
+                let offline =
+                    refresh_list_at(&inputs, state.as_ref(), std::time::SystemTime::now());
+                server.join().unwrap();
+                assert!(offline.human_line("setup").contains("wefton setup"));
+                assert_eq!(look_failures(root.path()), Some(1));
+                // Starting the suggested command preserves the failed look.
+                super::super::list_look::note_look_event_at(
+                    root.path(),
+                    std::time::SystemTime::now(),
+                );
+            }
+            let mut document = old.clone();
+            document.sequence = seq;
+            let answer = keys.envelope(&document);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = [0; 7];
+                socket.read_exact(&mut request).unwrap();
+                std::thread::sleep(Duration::from_millis(delay));
+                socket.write_all(&answer).unwrap();
+            });
+            let deadline = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let mut host = HostFetch::new(
+                Arc::new(AnsweringHttp(addr, deadline.clone())),
+                root.path().join("runtimes"),
+            )
+            .for_setup();
+            host.setup_source = Some("https://example.test/list".into());
+            let mut inputs = list_inputs(old.clone(), &keys, Arc::new(host));
+            inputs.source = Some("https://example.test/list".into());
+            let start = Instant::now();
+            let loaded = refresh_list_at(&inputs, state.as_ref(), std::time::SystemTime::now());
+            let elapsed = start.elapsed();
+            server.join().unwrap();
+            assert!(elapsed >= Duration::from_millis(delay));
+            assert_eq!(
+                deadline.load(std::sync::atomic::Ordering::Relaxed),
+                expected_budget
+            );
+            assert_eq!(loaded.source, ListSource::Fetched);
+            assert_eq!(loaded.merged.sequence, seq);
+            assert!(loaded.notice.is_none(), "{:?}", loaded.notice);
+        }
+        let now = std::time::SystemTime::now();
+        super::super::list_look::record_fetch_outcome(state.as_ref(), now, None);
+        let mut latest = old.clone();
+        latest.sequence = 12;
+        let bytes = keys.envelope(&latest);
+        let inputs = list_inputs(
+            old,
+            &keys,
+            Arc::new(HostFetch::new(
+                Arc::new(RefusedFetch),
+                root.path().join("runtimes"),
+            )),
+        );
+        let replay = load(&inputs, state.as_ref(), now, Fetched::Bytes(bytes), false).unwrap();
+        assert!(replay.notice.is_none(), "{:?}", replay.notice);
+        assert_eq!(look_failures(root.path()), Some(0));
+    }
+
+    #[test]
+    fn setup_silent_server_refuses_expired_and_bad_signature_caches() {
+        use crate::app_entry::runtime_test_support::{TestKeys, list_for_signing, list_inputs};
+        for kind in ["expired", "signature", "rollback"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (_stream, _) = listener.accept().unwrap();
+                std::thread::sleep(Duration::from_millis(1700));
+            });
+            let root = tempfile::tempdir().unwrap();
+            let state = look_state(root.path());
+            let keys = TestKeys::new();
+            let mut document = list_for_signing();
+            document.sequence = 10;
+            if kind == "expired" {
+                document.issued_at = "2020-01-01T00:00:00Z".into();
+                document.expires_at = "2020-02-01T00:00:00Z".into();
+            }
+            let envelope = if kind == "signature" {
+                TestKeys::new().envelope(&document)
+            } else {
+                keys.envelope(&document)
+            };
+            std::fs::write(root.path().join("runtimes/runtime-list.json"), envelope).unwrap();
+            std::fs::write(
+                root.path().join("runtimes/runtime-list.seq"),
+                if kind == "rollback" { "11" } else { "10" },
+            )
+            .unwrap();
+            let deadline = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let host = HostFetch::new(
+                Arc::new(SilentHttp(addr, deadline.clone(), 1500)),
+                root.path().join("runtimes"),
+            )
+            .for_setup();
+            let mut inputs = list_inputs(list_for_signing(), &keys, Arc::new(host));
+            inputs.source = Some("https://example.test/list".into());
+            let start = Instant::now();
+            let now = std::time::SystemTime::now();
+            let loaded = refresh_list_at(&inputs, state.as_ref(), now);
+            let elapsed = start.elapsed();
+            server.join().unwrap();
+            assert!(
+                elapsed >= Duration::from_millis(1400),
+                "{kind}: fetch was shortened: {elapsed:?}"
+            );
+            assert!(
+                deadline.load(std::sync::atomic::Ordering::Relaxed) > 59_000,
+                "{kind}: full deadline not supplied"
+            );
+            assert!(loaded.current(now).is_err(), "{kind} cache was accepted");
+        }
+    }
+
     #[test]
     fn failed_fetch_backs_the_look_clock_off() {
         let root = tempfile::tempdir().unwrap();
@@ -992,6 +1322,30 @@ mod linux_tests {
         .unwrap();
         assert_ne!(loaded.source, ListSource::Fetched);
         assert_eq!(look_failures(root.path()), Some(1));
+    }
+
+    #[test]
+    fn runtime_list_file_reads_keep_the_sequence_after_cache_loss() {
+        use wefton_plugins::registry::n01_runtime_list_store::{CACHE_FILE, SEQUENCE_FILE};
+
+        for read in [TrustedList::read, TrustedList::read_snapshot] {
+            let root = tempfile::tempdir().unwrap();
+            let state = look_state(root.path());
+            let dir = root.path().join("runtimes");
+            std::fs::write(dir.join(CACHE_FILE), b"first").unwrap();
+            let first = read(state.as_ref()).unwrap();
+            assert_eq!(first.envelope.unwrap(), b"first");
+            assert_eq!(first.sequence, None);
+
+            std::fs::remove_file(dir.join(CACHE_FILE)).unwrap();
+            std::fs::write(dir.join(SEQUENCE_FILE), b"42\n").unwrap();
+            let next = read(state.as_ref()).unwrap();
+            assert_eq!(next.envelope, None);
+            assert_eq!(next.sequence, Some(42));
+
+            std::fs::write(dir.join(SEQUENCE_FILE), b"invalid").unwrap();
+            assert!(read(state.as_ref()).is_err());
+        }
     }
 
     #[test]

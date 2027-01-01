@@ -39,6 +39,22 @@ fn real_iso_evcur_no_since_starts_at_heads() {
     );
 }
 
+// The standard harness waits on the child's exit fd on Linux. These
+// commands need no mid-wait observer, and assert on stdout and exit.
+fn wait_output(mut command: std::process::Command, label: &str) -> std::process::Output {
+    crate::harness::ext::run_command_timeout(&mut command, TIMEOUT).expect(label)
+}
+
+// Independent cursor probes read the same fixed heads. Wait for both
+// real CLI timeouts together, without advancing the clock or the data.
+fn paired_waits([first, second]: [std::process::Command; 2]) -> [std::process::Output; 2] {
+    std::thread::scope(|scope| {
+        let left = scope.spawn(|| wait_output(first, "first wait"));
+        let right = wait_output(second, "second wait");
+        [left.join().unwrap(), right]
+    })
+}
+
 #[test]
 fn real_iso_evcur_valid_and_bare_since_accepted() {
     if skip_unmapped_root() {
@@ -60,9 +76,6 @@ fn real_iso_evcur_valid_and_bare_since_accepted() {
             "1",
         ],
     );
-    let out = run(bare, "wefton wait bare since");
-    assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
-    assert_eq!(stdout(&out).lines().next(), Some("no events"));
     let head = format!("m1.a{}.r0", audit_head(&fx.data));
     let printed = wait_cmd(
         &fx,
@@ -77,9 +90,10 @@ fn real_iso_evcur_valid_and_bare_since_accepted() {
             "1",
         ],
     );
-    let out = run(printed, "wefton wait printed since");
-    assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
-    assert_eq!(stdout(&out).lines().next(), Some("no events"));
+    for out in paired_waits([bare, printed]) {
+        assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
+        assert_eq!(stdout(&out).lines().next(), Some("no events"));
+    }
 }
 
 #[test]
@@ -588,12 +602,16 @@ fn real_iso_evcur_poll_step_never_passes_deadline() {
 
     let cmd = wait_cmd(
         &fx,
-        &["--project", &project, "--actor", ACTOR, "--timeout", "2"],
+        &["--project", &project, "--actor", ACTOR, "--timeout", "1"],
     );
     let start = Instant::now();
     let out = run(cmd, "wefton wait empty deadline");
     let idle = start.elapsed();
     assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
+    assert!(
+        idle >= Duration::from_secs(1),
+        "idle wait cut short: {idle:?}"
+    );
     assert!(
         idle < Duration::from_secs(60),
         "idle wait exceeded its generous bound: {idle:?}"
@@ -2161,7 +2179,7 @@ fn real_iso_r4_open_replays_blocker_after_discarded_output() {
     );
     // The first wait reads the event; its output is discarded: the
     // consumer crashed after the read, before processing anything.
-    let first = run(
+    let first = wait_output(
         wait_cmd(
             &fx,
             &[
@@ -2182,7 +2200,7 @@ fn real_iso_r4_open_replays_blocker_after_discarded_output() {
     // The next wait shows the BLOCKER from state, at once: no event
     // can hide it, however the earlier read was lost.
     let start = Instant::now();
-    let retry = run(
+    let retry = wait_output(
         wait_cmd(
             &fx,
             &["--project", &project, "--actor", ACTOR, "--timeout", "5"],
@@ -2212,7 +2230,7 @@ fn real_iso_r4_open_replays_blocker_after_discarded_output() {
     // Once per change: the same list waits out its timeout, carrying
     // the same open list with it.
     let start = Instant::now();
-    let again = run(
+    let again = wait_output(
         wait_cmd(
             &fx,
             &[
@@ -2575,7 +2593,7 @@ fn real_iso_r4_open_old_cursor_shows_at_once_then_waits() {
     // at once with everything open.
     let since = format!("m0.a{}.r0", audit_head(&fx.data));
     let start = Instant::now();
-    let first = run(
+    let first = wait_output(
         wait_cmd(
             &fx,
             &[
@@ -2605,7 +2623,7 @@ fn real_iso_r4_open_old_cursor_shows_at_once_then_waits() {
     // The printed cursor was shown this list: the same list waits.
     let cursor = next_cursor(&first);
     let start = Instant::now();
-    let second = run(
+    let second = wait_output(
         wait_cmd(
             &fx,
             &[
@@ -3113,28 +3131,25 @@ fn real_iso_r5_open_change_ends_wait() {
     }
     let fx = fixture();
     let project = open_project(&fx);
-    // Nothing waits yet; the child waits up to 9 s. A blocked task
-    // lands a second later: the wait must end at the next open read,
-    // not at the timeout.
-    let child = wait_cmd(
+    // Observe the first idle poll. A startup delay must never let the
+    // new task slip into the initial snapshot and pass without a wake.
+    let cmd = wait_cmd(
         &fx,
         &["--project", &project, "--actor", ACTOR, "--timeout", "9"],
-    )
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-    seed_blocked_task(
-        &fx,
-        &project,
-        "task-r5-early",
-        "worker-1",
-        "BLOCKER: wake up?",
     );
+    let watch = AuditWatch::new(&fx.data);
     let began = Instant::now();
-    let out = child.wait_with_output().unwrap();
-    let waited = began.elapsed() + Duration::from_secs(1);
+    let out = run_observed(cmd, "open change", TIMEOUT, |child| {
+        watch.wait(child, false, began + Duration::from_secs(7));
+        seed_blocked_task(
+            &fx,
+            &project,
+            "task-r5-early",
+            "worker-1",
+            "BLOCKER: wake up?",
+        );
+    });
+    let waited = began.elapsed();
     let body = String::from_utf8_lossy(&out.stdout).into_owned();
     assert_eq!(
         out.status.code(),
@@ -3283,23 +3298,23 @@ fn real_iso_r5_open_foreign_cursor_on_empty_project_proceeds() {
     // Nothing waits here. A too-new cursor is reset to
     // the head and the answer says so; an unreadable one is refused; a
     // well-formed cursor carrying an open hash is never refused for it.
-    for since in ["m9.a9.r9", "m1.a0.r0.odeadbeefcafe"] {
-        let out = run(
-            wait_cmd(
-                &fx,
-                &[
-                    "--project",
-                    &project,
-                    "--actor",
-                    ACTOR,
-                    "--since",
-                    since,
-                    "--timeout",
-                    "1",
-                ],
-            ),
-            "foreign cursor on empty",
-        );
+    let cursors = ["m9.a9.r9", "m1.a0.r0.odeadbeefcafe"];
+    let probes = cursors.map(|since| {
+        wait_cmd(
+            &fx,
+            &[
+                "--project",
+                &project,
+                "--actor",
+                ACTOR,
+                "--since",
+                since,
+                "--timeout",
+                "1",
+            ],
+        )
+    });
+    for (since, out) in cursors.into_iter().zip(paired_waits(probes)) {
         assert_eq!(
             out.status.code(),
             Some(3),
@@ -3318,28 +3333,14 @@ fn real_iso_r5_open_foreign_cursor_on_empty_project_proceeds() {
             "since {since:?}: {}",
             stdout(&out)
         );
+        if since == "m9.a9.r9" {
+            assert!(
+                stderr(&out).contains("restarted from the head"),
+                "the answer says the cursor was reset: {}",
+                stderr(&out)
+            );
+        }
     }
-    let out = run(
-        wait_cmd(
-            &fx,
-            &[
-                "--project",
-                &project,
-                "--actor",
-                ACTOR,
-                "--since",
-                "m9.a9.r9",
-                "--timeout",
-                "1",
-            ],
-        ),
-        "too-new cursor says it was reset",
-    );
-    assert!(
-        stderr(&out).contains("restarted from the head"),
-        "the answer says the cursor was reset: {}",
-        stderr(&out)
-    );
     let out = run(
         wait_cmd(
             &fx,
@@ -3747,11 +3748,12 @@ fn real_iso_review_r5_reordering_timestamps_does_not_reannounce() {
                 "--since",
                 &cursor,
                 "--timeout",
-                "4",
+                "3",
             ],
         ),
         "same open reordered",
     );
+    assert_eq!(second.status.code(), Some(3), "{}", stderr(&second));
     assert!(
         start.elapsed() >= Duration::from_secs(3),
         "unchanged open reannounced: {}",
@@ -3843,6 +3845,38 @@ fn real_iso_agentease_wait_includes_the_short_report() {
     let body = stdout(&out);
     assert!(
         body.contains("task-words") && body.contains("LANTERN-47") && body.contains("240"),
+        "{body}"
+    );
+    store
+        .update("tasks", "task-words", None, &mut |row| {
+            row.fields.insert(
+                "summary".into(),
+                JsonValue::String("COMPLETE Short.".into()),
+            );
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    let out = run(
+        wait_cmd(
+            &fx,
+            &[
+                "--project",
+                &project,
+                "--actor",
+                ACTOR,
+                "--since",
+                &since,
+                "--timeout",
+                "1",
+            ],
+        ),
+        "wefton wait report",
+    );
+    let body = stdout(&out);
+    assert!(
+        body.lines()
+            .any(|line| line.contains("COMPLETE Short.")
+                && line.contains("wefton task show task-words")),
         "{body}"
     );
 }

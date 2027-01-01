@@ -446,19 +446,38 @@ pub(super) fn deliver_reply_failure(
 ) {
     let send = || {
         let store = coordinator._store.project_store(&key.project_id)?;
-        if settled_for_request(store, &turn.message_id)? {
+        if settled_for_turn(store, turn)? || settled_for_request(store, &turn.message_id)? {
             return Ok(());
         }
+        let request = super::verdict_intake::original_request(
+            store,
+            &turn.project_id,
+            &turn.agent_id,
+            &turn.message_id,
+        )?;
+        if super::verdict_intake::already_recorded(store, &request)? {
+            // The reviewer may have recorded the verdict while the turn ran.
+            return Ok(());
+        }
+        let sender = request_sender(coordinator, &key.project_id, &turn.message_id)?;
+        let resume = failure_resume(coordinator, key, turn, &sender)
+            .ok_or_else(|| notice_error("terminal_notice_sender_missing"))?;
+        let sender = sender.ok_or_else(|| notice_error("terminal_notice_sender_missing"))?;
+        let what = sender
+            .1
+            .as_deref()
+            .map_or(String::new(), |task| format!(" (task {task})"));
         let body = inbox_body(
             &key.agent_id,
             u64::from(key.attempt),
             &turn.message_id,
             "reply_delivery_failed",
-            "Reply delivery failed after the runtime completed the turn. / 執行環境完成回合後，回覆傳送失敗。",
+            &format!(
+                "No final reply from {} was saved for request {}{what}. / 回覆傳送失敗，未保存最終回覆。\n{resume}",
+                key.agent_id, turn.message_id
+            ),
             &JsonValue::Null,
         );
-        let sender = request_sender(coordinator, &key.project_id, &turn.message_id)?
-            .ok_or_else(|| notice_error("terminal_notice_sender_missing"))?;
         send_to_sender_inbox(
             coordinator,
             key,
@@ -566,8 +585,8 @@ fn deliver(
                     "early-display-failed",
                     &turn.turn_id,
                     &format!(
-                        "Could not display draft reply {id} of request {} ({reason}).",
-                        turn.message_id
+                        "Could not display draft reply {id} of request {message} ({reason}). / 無法顯示請求 {message} 的回覆草稿 {id}（{reason}）。",
+                        message = turn.message_id
                     ),
                 ) {
                     wefton_foundation::eprintln_clean!(
@@ -800,19 +819,18 @@ fn deliver(
     // A second host pass for an already settled request is not a retry.
     // An active route identifies a new turn even if a failed start changed
     // the retry outcome while putting the request back in the queue.
-    let already_settled_without_retry = if tell_sender
-        && answer.is_none()
-        && !crashed
-        && matches!(outcome, Ok(result) if matches!(result.status, TurnStatus::Failed | TurnStatus::TimedOut))
-    {
-        let store = coordinator._store.project_store(&turn.project_id)?;
-        let retried = store
-            .get("messages", &turn.message_id)?
-            .is_some_and(|row| current_retry_attempt(&row, &turn.turn_id));
-        !retried && settled_for_request(store, &turn.message_id)?
-    } else {
-        false
-    };
+    let per_turn_failure = matches!(outcome, Ok(result) if matches!(result.status, TurnStatus::Failed | TurnStatus::TimedOut))
+        || turn_failed(outcome, &failure);
+    let already_settled_without_retry =
+        if tell_sender && answer.is_none() && !crashed && per_turn_failure {
+            let store = coordinator._store.project_store(&turn.project_id)?;
+            let retried = store
+                .get("messages", &turn.message_id)?
+                .is_some_and(|row| current_retry_attempt(&row, &turn.turn_id));
+            !retried && settled_for_request(store, &turn.message_id)?
+        } else {
+            false
+        };
     if tell_sender && !already_settled_without_retry {
         let Some(sender) = sender else {
             return if answer.is_some() {
@@ -826,10 +844,7 @@ fn deliver(
         } else if answer.is_some() {
             // The answer and its retry share this turn-scoped evidence key.
             format!("early-answer:{}", turn.turn_id)
-        } else if crashed
-            || matches!(outcome, Ok(result) if matches!(result.status, TurnStatus::Failed | TurnStatus::TimedOut))
-            || turn_failed(outcome, &failure)
-        {
+        } else if crashed || per_turn_failure {
             // `message retry` keeps the message ID but starts a new turn:
             // every failed turn tells its own failure, crashed or not, or
             // the second failure would land on the first turn's key and be
@@ -884,15 +899,24 @@ pub(super) fn settled_for_turn(
     store: &dyn wefton_state_ports::store::StorePort,
     turn: &TurnRequest,
 ) -> Result<bool, WeftonError> {
-    let id = format!(
-        "reply:{}:{}{}",
-        turn.runtime_session_id.len(),
-        turn.runtime_session_id,
-        turn.turn_id
-    );
-    Ok(store.get(SETTLED_REPLIES, &id)?.is_some_and(|row| {
-        row.fields.get("message_id") == Some(&JsonValue::String(turn.message_id.clone()))
-    }))
+    settled_for_ids(
+        store,
+        &turn.runtime_session_id,
+        &turn.turn_id,
+        &turn.message_id,
+    )
+}
+
+pub(super) fn settled_for_ids(
+    store: &dyn wefton_state_ports::store::StorePort,
+    session: &str,
+    turn: &str,
+    message: &str,
+) -> Result<bool, WeftonError> {
+    let id = wefton_feature_ports::messages::settled_reply_id(session, turn);
+    Ok(store.get(SETTLED_REPLIES, &id)?.is_some_and(
+        |row| matches!(row.fields.get("message_id"), Some(JsonValue::String(id)) if id == message),
+    ))
 }
 
 pub(super) fn failure_class_name(class: FailureClass) -> &'static str {

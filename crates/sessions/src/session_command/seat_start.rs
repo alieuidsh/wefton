@@ -175,28 +175,6 @@ pub(super) fn format_utc_hhmm_ms(ms: u64) -> String {
     format!("{:02}:{:02}Z", secs / 3600, (secs % 3600) / 60)
 }
 
-fn hold_matches(
-    hold: &wefton_usage::runtime_holds::RuntimeHold,
-    pool: &str,
-    model: Option<&str>,
-) -> bool {
-    let runtime = wefton_contracts::model_ids::runtime_of_pool(pool);
-    hold.pool() == pool
-        && wefton_contracts::model_ids::SeatPool::new(runtime, None, model, None)
-            .covers_group(&[], hold.quota_group())
-}
-
-fn hold_deadline_ms(hold: &wefton_usage::runtime_holds::RuntimeHold) -> Option<u64> {
-    match hold.kind {
-        HoldKind::Quota { reset_at } => reset_at,
-        HoldKind::Rate {
-            next_eligible,
-            retry_after,
-            ..
-        } => Some(next_eligible.max(retry_after.unwrap_or(0))),
-    }
-}
-
 pub(super) fn single_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ").trim().to_owned()
 }
@@ -351,46 +329,90 @@ fn evaluate_seat_start(
             return deny(&code, reason, ends_at, err);
         }
 
-        let accounts = wefton_usage::vendor_accounts::ordered(coordinator._store.store(), runtime)
-            .unwrap_or_default();
+        let root = coordinator._store.store();
+        let accounts = wefton_usage::vendor_accounts::ordered(root, runtime)?;
+        let peek = |pool: &wefton_contracts::model_ids::SeatPool| {
+            if input.ignore_quota {
+                return Ok(None);
+            }
+            match coordinator._services.quota_peek(
+                input.project_id,
+                Some(input.agent_id),
+                pool,
+                now_system,
+            ) {
+                Err(error) if error.code == ErrorCode::Unsupported => Ok(None),
+                result => result,
+            }
+        };
 
         if !accounts.is_empty() {
-            let holds = wefton_usage::runtime_holds::peek_all(coordinator._store.store(), now_ms)?;
+            let store = coordinator._store.project_store(input.project_id)?;
+            let holds = wefton_usage::runtime_holds::peek_all(root, now_ms)?;
+            let catalog = wefton_feature_ports::launch_judge::pool_catalog(
+                wefton_state_ports::store::RecordReader::Store(root),
+            );
             let mut all_held = true;
             let mut all_quota = true;
-            let mut earliest: Option<u64> = None;
+            let mut ledger_held = false;
+            let mut earliest: Option<SystemTime> = None;
             for acc in &accounts {
-                let pool = wefton_usage::vendor_accounts::account_pool(runtime, &acc.label)
-                    .unwrap_or_default();
-                let legacy = format!("{runtime}#{}", acc.label);
-                let found = holds.iter().find(|hold| {
-                    (hold_matches(hold, &pool, turn_model)
-                        || hold_matches(hold, &legacy, turn_model))
-                        && !(input.ignore_quota && matches!(hold.kind, HoldKind::Quota { .. }))
-                });
-                match found {
-                    Some(hold) => {
-                        if !matches!(hold.kind, HoldKind::Quota { .. }) {
-                            all_quota = false;
-                        }
-                        if let Some(at) = hold_deadline_ms(hold) {
-                            earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
-                        }
+                let pool = wefton_feature_ports::launch_judge::peek_account_pool(
+                    store,
+                    input.agent_id,
+                    runtime,
+                    &acc.label,
+                    turn_model.or(input.pin()),
+                )?;
+                // A daily marker only steers failover during admission. A new
+                // admission clears it and asks the ledger at today's limit.
+                let mut active = holds
+                    .iter()
+                    .filter(|hold| {
+                        pool.covers_hold(&catalog, hold.pool(), hold.quota_group())
+                            && !(matches!(hold.kind, HoldKind::Quota { .. })
+                                && (input.ignore_quota
+                                    || hold.reason == super::host_runtime_holds::DAILY_COUNT))
+                    })
+                    .peekable();
+                let until = if active.peek().is_some() {
+                    // All holds on one account have to expire before it can
+                    // start. Any free account suffices for the whole seat.
+                    let mut latest = Some(0u64);
+                    for hold in active {
+                        all_quota &= matches!(hold.kind, HoldKind::Quota { .. });
+                        latest = latest
+                            .zip(wefton_usage::runtime_holds::deadline(hold))
+                            .map(|(prev, next)| prev.max(next));
                     }
-                    None => {
-                        all_held = false;
-                        break;
-                    }
+                    latest
+                        .and_then(|ms| UNIX_EPOCH.checked_add(std::time::Duration::from_millis(ms)))
+                } else if let Some(hold) = peek(&pool)? {
+                    ledger_held = true;
+                    hold.resets_at
+                } else {
+                    all_held = false;
+                    break;
+                };
+                if let Some(at) = until {
+                    earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
                 }
             }
             if all_held {
-                let ends_at = earliest.map(format_utc_iso_ms);
+                let ends_at = earliest.and_then(format_utc_iso_system);
                 let (code, reason) = if all_quota {
                     let msg = match &ends_at {
                         Some(t) => format!("quota used up until {t}"),
                         None => "quota used up".to_owned(),
                     };
-                    ("runtime_quota_held", msg)
+                    (
+                        if ledger_held {
+                            "turn_quota_held"
+                        } else {
+                            "runtime_quota_held"
+                        },
+                        msg,
+                    )
                 } else {
                     let msg = match &ends_at {
                         Some(t) => format!("runtime held until {t}"),
@@ -408,14 +430,10 @@ fn evaluate_seat_start(
         }
 
         if !input.ignore_quota && accounts.is_empty() {
-            match coordinator._services.quota_peek(
-                input.project_id,
-                Some(input.agent_id),
-                runtime,
-                turn_model,
-                now_system,
-            ) {
-                Ok(Some(hold))
+            match peek(&wefton_contracts::model_ids::SeatPool::new(
+                runtime, None, turn_model, None,
+            ))? {
+                Some(hold)
                     if hold.exhausted
                         && input.mode == SeatStartMode::TurnStart
                         && coordinator._services.extra_plan_headroom(
@@ -427,9 +445,10 @@ fn evaluate_seat_start(
                             true,
                             now_system,
                         )? => {}
-                Ok(Some(hold)) => {
+                Some(hold) => {
                     let ends_at = hold.resets_at.and_then(format_utc_iso_system);
                     let reason = match &ends_at {
+                        _ if !hold.exhausted => hold.hint.clone(),
                         Some(t) => format!("quota used up until {t}"),
                         None => format!("quota used up ({})", hold.pool),
                     };
@@ -439,11 +458,14 @@ fn evaluate_seat_start(
                         details: [("reason".into(), JsonValue::String("turn_quota_held".into()))]
                             .into(),
                     };
-                    return deny("turn_quota_held", reason, ends_at, err);
+                    return deny(
+                        "turn_quota_held",
+                        reason,
+                        ends_at,
+                        super::with_ledger_details(err, &hold),
+                    );
                 }
-                Ok(None) => {}
-                Err(error) if error.code == ErrorCode::Unsupported => {}
-                Err(error) => return Err(error),
+                None => {}
             }
         }
     }

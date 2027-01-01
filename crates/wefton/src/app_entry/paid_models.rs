@@ -27,6 +27,17 @@ fn disabled() -> WeftonError {
 pub(crate) const RENAME_DATA_DIR: &str =
     "Rename the data folder: its name cannot be typed in a command.";
 
+pub(crate) const RENAME_DATA_DIR_ZH: &str = "請重新命名資料夾，因為無法在指令中輸入目前的名稱。";
+
+fn rename_refusal() -> WeftonError {
+    WeftonError {
+        message: format!(
+            "Per-token models are disabled. {RENAME_DATA_DIR} / 按量付費模型已停用。{RENAME_DATA_DIR_ZH}"
+        ),
+        ..disabled()
+    }
+}
+
 pub(crate) fn untypeable(data: &Path) -> bool {
     data.to_str().is_none_or(|dir| dir.contains('\n'))
 }
@@ -56,6 +67,9 @@ pub(crate) fn setup_pi_line(data: &Path) -> String {
 
 // No stored Yes: the setup line is the one missing line.
 fn setup_line_refusal(data: &Path) -> WeftonError {
+    if untypeable(data) {
+        return rename_refusal();
+    }
     let line = setup_pi_line(data);
     WeftonError {
         code: ErrorCode::Forbidden,
@@ -73,18 +87,22 @@ fn setup_line_refusal(data: &Path) -> WeftonError {
 // The project says off: the project line is the one missing line. Only a
 // person may run it (person-only limits path); an agent is refused at the write.
 fn project_line_refusal(project: &str, data: &Path) -> WeftonError {
+    if untypeable(data) {
+        return WeftonError {
+            message: format!(
+                "Per-token models are off for this project. {RENAME_DATA_DIR} / 此專案已關閉按量付費模型。{RENAME_DATA_DIR_ZH}"
+            ),
+            ..disabled()
+        };
+    }
     let mut line = wefton_contracts::printed_commands::PrintedCommand::limits_set_for(
         "routing.allow_api_key_models=true",
         project,
         "human:<name>",
     )
     .render("wefton");
-    if untypeable(data) {
-        line = RENAME_DATA_DIR.to_owned();
-    } else {
-        line.push_str(" --data-dir ");
-        line.push_str(&dir_flag(data));
-    }
+    line.push_str(" --data-dir ");
+    line.push_str(&dir_flag(data));
     WeftonError {
         code: ErrorCode::Forbidden,
         message: format!(
@@ -113,6 +131,12 @@ pub(crate) fn pi_refusal() -> WeftonError {
 
 // The pi consent refusal for this folder: names the one line the person types.
 pub(crate) fn pi_consent_error(data: &Path) -> WeftonError {
+    if untypeable(data) {
+        return WeftonError {
+            code: ErrorCode::InvalidInput,
+            ..rename_refusal()
+        };
+    }
     let mut error = pi_refusal();
     error.message = format!(
         "To use Pi, have a person run `{line}` in a terminal and answer y: that is the Yes to paid-by-use API keys. / 若要使用 Pi，請本人在終端機執行 `{line}` 並回答 y：這就是對按用量計費 API 說「是」。",
@@ -305,6 +329,19 @@ pub(crate) fn denied_error(
     data_dir: &Path,
     data_source: &str,
 ) -> WeftonError {
+    if untypeable(data_dir) {
+        return WeftonError {
+            code: ErrorCode::InvalidInput,
+            message: format!(
+                "Only a person can enable paid use. {RENAME_DATA_DIR} / 只有本人能啟用按量付費。{RENAME_DATA_DIR_ZH}"
+            ),
+            details: [(
+                "reason".into(),
+                JsonValue::String("api_key_models_human_required".into()),
+            )]
+            .into(),
+        };
+    }
     let mut rerun = wefton_foundation::next_command::PrintedCommand::wefton(&["setup"]);
     if let Some(path) = answers_path {
         rerun = rerun.flag("answers-file", path.to_string_lossy());
@@ -772,5 +809,20 @@ mod tests {
             setup_pi_line(Path::new("/tmp/wefton-\nsetup")),
             RENAME_DATA_DIR
         );
+    }
+
+    #[test]
+    fn consent_advice_never_asks_the_person_to_execute_prose() {
+        let data = Path::new("folder\n");
+        for error in [
+            setup_line_refusal(data),
+            project_line_refusal("p", data),
+            pi_consent_error(data),
+            denied_error(None, data, "flag"),
+        ] {
+            assert!(error.message.contains(RENAME_DATA_DIR));
+            assert!(error.message.contains(RENAME_DATA_DIR_ZH));
+            assert!(!error.message.contains('`'), "{}", error.message);
+        }
     }
 }

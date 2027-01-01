@@ -284,8 +284,8 @@ impl LaunchProbe {
         let pinned =
             host_pin::pin(path).map_err(|reason| refusal(runtime_id, reason, "binary", path))?;
         if pinned.hash() != reviewed.binary_hash {
-            // Same message as before; the refused file goes in the details.
-            let mut error = unverified("binary_hash");
+            let mut error =
+                super::startup_probe::name_binary(unverified("binary_hash"), pinned.path());
             let file = pinned.path().to_string_lossy().into_owned();
             error
                 .details

@@ -4,6 +4,39 @@ use crate::app_entry::readiness::Need;
 #[path = "setup_real_repair_tests.rs"]
 mod repair;
 
+#[test]
+fn trial_summary_keeps_skipped_siblings_beside_pending_checks() {
+    let hint = "Found pnpm-lock.yaml. The host does not provide pnpm.";
+    let answer = serde_json::json!({
+        "checksHint": hint,
+        "checksTrial": [{"name":"test", "outcome":"not_tried"}]
+    });
+    let summary = trial_summary(answer.to_string().as_bytes());
+    assert!(
+        summary.contains("test not tried yet, required on delivery"),
+        "{summary}"
+    );
+    assert!(summary.contains(hint), "{summary}");
+}
+
+#[test]
+fn trial_summary_keeps_each_printed_require_command() {
+    let first = "wefton project checks require --project p --check 'test one' --actor human:a --data-dir 'my data'";
+    let second = "wefton project checks require --project p --check lint --actor human:a --data-dir 'my data'";
+    let answer = serde_json::json!({"id":"p", "checksTrial":[
+        {"name":"test one", "outcome":"failed", "require":first},
+        {"name":"build", "outcome":"passed", "require":null},
+        {"name":"lint", "outcome":"unavailable", "require":second}
+    ]});
+    let summary = trial_summary(answer.to_string().as_bytes());
+    assert_eq!(
+        summary,
+        format!(
+            "; check trial: test one failed, build passed, lint unavailable; not required until: {first}; not required until: {second}"
+        )
+    );
+}
+
 fn signin_failure_detail(status: i32, captured: &[u8], expected: SetupFault) -> String {
     match signin_failure(status, captured) {
         StepState::Failed(fault, detail) => {
@@ -235,7 +268,7 @@ fn opened_without_tests(data: &Path) -> String {
     assert!(roots.next().is_none());
     format!(
         "opened repo. {} Describe your checks in checks.json (see docs/checks.md), then run wefton project checks set --project {} --file checks.json --actor human:test --data-dir {}",
-        crate::app_entry::check_detect::no_tests(),
+        crate::app_entry::check_detect::no_checks_configured(),
         id.to_str().unwrap(),
         wefton_foundation::next_command::quote(&data.to_string_lossy())
     )
@@ -246,6 +279,7 @@ fn opened_without_tests(data: &Path) -> String {
 fn setup_real_fresh_support_run() {
     let Some(data) = std::env::var_os("WEFTON_TEST_SETUP_FRESH_DATA") else {
         assert!(std::env::var_os("WEFTON_TEST_SETUP_FRESH_DATA").is_none());
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let answers = std::env::var_os("WEFTON_TEST_SETUP_FRESH_ANSWERS")
@@ -803,6 +837,7 @@ fn setup_models_already_done_keeps_the_note() {
 fn setup_default_actor_support_run() {
     let Some(data) = std::env::var_os("WEFTON_TEST_SETUP_ACTOR_DATA") else {
         assert!(std::env::var_os("WEFTON_TEST_SETUP_ACTOR_DATA").is_none());
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let answers = std::env::var_os("WEFTON_TEST_SETUP_ACTOR_ANSWERS")
@@ -1136,6 +1171,7 @@ mod d42_selected_steps {
     fn failed_setup_summary_has_refusal_fields() {
         let rig = rig();
         let report = FlowReport {
+            elapsed_ms: vec![0],
             steps: vec![("probe", StepState::failed("fixture"))],
         };
         let signed = |_: &str| false;
@@ -1246,7 +1282,10 @@ mod d42_selected_steps {
         .unwrap();
         let signed = |runtime: &str| runtime == "openai.codex";
         let doctor = platform_check::for_doctor_on(&rig.data, &host(&signed));
-        let flow = FlowReport { steps: Vec::new() };
+        let flow = FlowReport {
+            steps: Vec::new(),
+            elapsed_ms: Vec::new(),
+        };
         let fields = |report: &platform_check::PlatformReport| {
             report
                 .json_fields()

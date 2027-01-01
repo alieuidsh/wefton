@@ -1,40 +1,52 @@
 use std::path::{Component, Path};
 
-pub(crate) fn resolve_link_target(root: &Path, base_dir: &str, target: &Path) -> Option<String> {
-    if target.is_absolute() {
+/// The caller checks the directories crossed by `..` against the same
+/// commit. Cancelling a link or a missing component would change the target.
+pub(crate) fn resolve_link_target(
+    root: &Path,
+    base_dir: &str,
+    target: &Path,
+) -> Option<(String, Vec<String>)> {
+    let (base_dir, target) = if target.is_absolute() {
         #[cfg(windows)]
-        return resolve_windows_absolute(root, target);
+        return resolve_windows_absolute(root, target).map(|path| (path, Vec::new()));
         #[cfg(not(windows))]
         {
-            let root_text = root.to_string_lossy().replace('\\', "/");
-            let target_text = target.to_string_lossy().replace('\\', "/");
-            let root_trimmed = root_text.trim_end_matches('/');
-            let rest = target_text.strip_prefix(root_trimmed)?.strip_prefix('/')?;
-            if rest.is_empty() {
-                return None;
-            }
-            return Some(rest.to_string());
+            // A backslash is part of a Unix name. Walk the suffix from
+            // the root, with the same parent checks as a relative link.
+            ("", target.strip_prefix(root).ok()?)
         }
-    }
+    } else {
+        (base_dir, target)
+    };
     let mut parts: Vec<String> = if base_dir.is_empty() {
         Vec::new()
     } else {
         base_dir.split('/').map(str::to_string).collect()
     };
+    let mut crossed = Vec::new();
+    let mut known = parts.len();
     for part in target.components() {
         match part {
             Component::Prefix(_) | Component::RootDir => return None,
             Component::CurDir => {}
             Component::ParentDir => {
+                if parts.len() > known {
+                    if crossed.len() >= super::MAX_SYMLINK_HOPS {
+                        return None;
+                    }
+                    crossed.push(parts.join("/"));
+                }
                 parts.pop()?;
+                known = known.min(parts.len());
             }
-            Component::Normal(piece) => parts.push(piece.to_string_lossy().into_owned()),
+            Component::Normal(piece) => parts.push(piece.to_str()?.to_owned()),
         }
     }
     if parts.is_empty() {
         return None;
     }
-    Some(parts.join("/"))
+    Some((parts.join("/"), crossed))
 }
 
 #[cfg(windows)]

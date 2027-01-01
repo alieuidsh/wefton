@@ -296,8 +296,8 @@ pub(crate) fn about(conn: &Connection, request: &FindRequest) -> Option<u64> {
     let mut sql = format!("SELECT count(*) FROM {table} WHERE ({column}=?1");
     let mut args: Vec<String> = vec![wanted.to_owned(), prefix.to_owned()];
     if qualified {
-        sql.push_str(&format!(" OR {column} LIKE ?3)"));
-        args.push(format!("%::{wanted}"));
+        sql.push_str(&format!(" OR substr({column},-length(?3))=?3)"));
+        args.push(format!("::{wanted}"));
     } else {
         sql.push(')');
     }
@@ -453,6 +453,19 @@ mod tests {
             "base",
         );
         assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn about_matches_literal_qualified_suffixes() {
+        let conn = seeded();
+        conn.execute(
+            "INSERT INTO refs VALUES (4,1,'v.rs',4,'A::Store::default','call',NULL)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(about(&conn, &refs_request("store::default")), Some(0));
+        assert_eq!(about(&conn, &refs_request("St_re::default")), Some(0));
+        assert_eq!(about(&conn, &refs_request("Store::default")), Some(3));
     }
 
     #[test]

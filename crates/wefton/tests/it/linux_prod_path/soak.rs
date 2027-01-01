@@ -37,8 +37,15 @@ fn dispatch_tasks() -> usize {
 }
 
 fn idle_secs() -> u64 {
-    // Measure across many runner intervals after the one-minute warmup.
-    if full() { 360 } else { 180 }
+    // Smoke samples every 5s. Allow a minute to warm up and a full
+    // minute of default-cadence rounds, plus two sample boundaries.
+    if full() { 360 } else { 130 }
+}
+
+fn turn_interval() -> &'static str {
+    // Only the active phase of smoke needs a quicker pickup. Restart
+    // with the default interval before measuring either idle runner.
+    if full() { "10" } else { "1" }
 }
 
 struct Soak {
@@ -673,7 +680,14 @@ fn turn_task(
     let mut task = id_in(&out, "task_");
     let actor = format!("agent:{}", agents.lead);
     // The daemon idle-exits after ten minutes; re-ensure it per task.
-    runner_start_with(&soak.root, &soak.home, project, &agents.lead, "10", "");
+    runner_start_with(
+        &soak.root,
+        &soak.home,
+        project,
+        &agents.lead,
+        turn_interval(),
+        "",
+    );
     let ask = |task: &str| {
         must(
             &soak.root,
@@ -1401,7 +1415,7 @@ fn real_iso_soak_hang_holds_until_question() {
         &soak.home,
         PROJECT_A,
         &soak.agents_a.lead,
-        "10",
+        turn_interval(),
         "",
     );
     let sampler = sampler::Sampler::start(
@@ -1455,7 +1469,7 @@ fn real_iso_soak_rehearsal() {
             &soak.home,
             if project == "a" { PROJECT_A } else { PROJECT_B },
             &agents.lead,
-            "10",
+            turn_interval(),
             "",
         );
     }

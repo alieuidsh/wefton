@@ -66,6 +66,28 @@ fn f17_default_limits_empty() {
 }
 
 #[test]
+fn second_look_percent_accepts_only_whole_values_in_range() {
+    use wefton_policy_rules::policy_limits::second_look_percent_of;
+    assert_eq!(second_look_percent_of(&map(vec![])), 0);
+    for value in [0, 1, 50, 100] {
+        let limits = map(vec![(
+            "review",
+            map(vec![("second_look_percent", int(value))]),
+        )]);
+        assert_eq!(accepted(validate_limits(&limits)), limits);
+        assert_eq!(second_look_percent_of(&limits), value as u8);
+    }
+    for value in [int(-1), int(101), float(1.5), text("25")] {
+        let limits = map(vec![("review", map(vec![("second_look_percent", value)]))]);
+        assert!(refusal_is(
+            &refused(validate_limits(&limits)),
+            "review_limits_invalid"
+        ));
+        assert_eq!(second_look_percent_of(&limits), 0);
+    }
+}
+
+#[test]
 fn prompt_profiles_validate_keys_and_values() {
     for profile in ["engineer", "researcher", "dispatcher"] {
         let valid = map(vec![("prompt_profiles", map(vec![("a", text(profile))]))]);

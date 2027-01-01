@@ -717,3 +717,268 @@ fn pmg26_memory_pages_mcp() {
     let page: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(page["count"], 1);
 }
+
+#[test]
+fn memory_json_exact_tail_fits_without_a_continuation() {
+    let tmp = memory_page_fixture();
+    let root = tmp.path();
+    let args = [
+        "context",
+        "show",
+        "--memory",
+        "--project",
+        PROJECT_A,
+        "--json",
+    ];
+    let full = run_json(root, root, &args);
+    let text = full["text"].as_str().unwrap();
+    let offset = (text.len() - 110).to_string();
+    let tail = [args.as_slice(), &["--offset", &offset]].concat();
+    let expected = run_cli(root, root, &tail);
+    assert!(expected.status.success());
+    let cap = expected.stdout.len().to_string();
+    let page = run_cli(
+        root,
+        root,
+        &[tail.as_slice(), &["--max-bytes", &cap]].concat(),
+    );
+    assert!(page.status.success(), "{page:?}");
+    assert_eq!(page.stdout, expected.stdout);
+}
+
+#[test]
+fn memory_next_command_reads_the_chosen_data_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let data = root.join("chosen data");
+    seed_projects(&data, None);
+    let note = format!("{}end of note", "地\"\\".repeat(192));
+    run_json(
+        root,
+        &data,
+        &[
+            "project",
+            "memory",
+            "add",
+            "--project",
+            PROJECT_A,
+            "--text",
+            &note,
+            "--json",
+        ],
+    );
+    for command in [
+        ["project", "memory", "list"],
+        ["context", "show", "--memory"],
+    ] {
+        let args = [command.as_slice(), &["--project", PROJECT_A]].concat();
+        let full = run_cli(root, &data, &args);
+        assert!(full.status.success());
+        let first = run_cli(
+            root,
+            &data,
+            &[args.as_slice(), &["--max-bytes", "800"]].concat(),
+        );
+        assert!(first.status.success() && first.stdout.len() <= 800);
+        let text = String::from_utf8(first.stdout).unwrap();
+        let (body, hint) = text.split_once("\n[cut;").unwrap();
+        let replay = hint
+            .split_once("wefton context show ")
+            .unwrap()
+            .1
+            .trim_end()
+            .strip_suffix(']')
+            .unwrap();
+        let next = crate::harness::ext::wefton_command()
+            .args(["context", "show"])
+            .args(shlex::split(replay).unwrap())
+            .env("HOME", root)
+            .env("WEFTON_DATA_DIR", root)
+            .output()
+            .unwrap();
+        assert!(next.status.success(), "{hint} -> {next:?}");
+        assert_eq!(next.stdout, full.stdout[body.len()..]);
+    }
+    let args = [
+        "context",
+        "show",
+        "--memory",
+        "--project",
+        PROJECT_A,
+        "--json",
+        "--max-bytes",
+        "800",
+    ];
+    let out = run_cli(root, &data, &args);
+    assert!(out.status.success() && out.stdout.len() <= 800);
+    let page: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        page["nextPageHint"]
+            .as_str()
+            .unwrap()
+            .contains("--data-dir")
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let (ok, reply) = run_worker_channel_host(&data, PROJECT_A, AGENT_A1, &args);
+        assert!(ok && reply.len() <= 800);
+        let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+        assert!(
+            !reply["nextPageHint"]
+                .as_str()
+                .unwrap()
+                .contains("--data-dir")
+        );
+    }
+}
+
+#[test]
+fn memory_fair_pruning_cannot_insert_a_note_it_rejected() {
+    use wefton_projects::project_memory::{MemoryCaller, add_memory};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    seed_with_caps(root, Some(10), Some(1024));
+    let agent = MemoryCaller::ChannelAgent {
+        project_id: PROJECT_A.into(),
+        agent_id: AGENT_A1.into(),
+    };
+    add_memory(
+        &real_state(root),
+        &wefton_process::clock::NativeClock,
+        PROJECT_A,
+        &agent,
+        &"a".repeat(600),
+    )
+    .unwrap();
+    let add = [
+        "project",
+        "memory",
+        "add",
+        "--project",
+        PROJECT_A,
+        "--json",
+        "--text",
+    ];
+    let list = [
+        "project",
+        "memory",
+        "list",
+        "--project",
+        PROJECT_A,
+        "--json",
+    ];
+    let first = run_json(root, root, &[add.as_slice(), &["small"]].concat());
+    let before = run_json(root, root, &list);
+    let audit_count = || {
+        real_state(root)
+            .audit()
+            .read_tail(20, &mut |_| {})
+            .unwrap()
+            .len()
+    };
+    let events = audit_count();
+    let over = "b".repeat(425);
+    let too_big = [add.as_slice(), &[over.as_str()]].concat();
+    let refusal = run_cli(root, root, &too_big);
+    let after = run_json(root, root, &list);
+    let bytes: usize = after["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap().len())
+        .sum();
+    assert!(
+        bytes <= 1024,
+        "stored {bytes} bytes despite the 1024-byte limit"
+    );
+    assert!(!refusal.status.success());
+    assert_eq!(before, after);
+    assert_eq!(audit_count(), events);
+    let fits = run_json(root, root, &[add.as_slice(), &[&"b".repeat(424)]].concat());
+    assert_eq!(fits["prunedIds"], serde_json::json!([first["entry"]["id"]]));
+    let kept = run_json(root, root, &list);
+    assert_eq!(kept["entries"][0], before["entries"][0]);
+    assert_eq!(kept["entries"][1], fits["entry"]);
+}
+
+#[test]
+fn memory_ambiguous_add_and_remove_never_change_notes() {
+    let tmp = memory_page_fixture();
+    let root = tmp.path();
+    let list = [
+        "project",
+        "memory",
+        "list",
+        "--project",
+        PROJECT_A,
+        "--json",
+    ];
+    let before = run_json(root, root, &list);
+    let id = before["entries"][0]["id"].as_str().unwrap();
+    let other = before["entries"][1]["id"].as_str().unwrap();
+    for tail in [
+        &["add", "--text", "--json"][..],
+        &["add", "positional note", "--text", "named note"],
+        &["add", "--text", "first", "--text=second"],
+        &["remove", id, "--id", other],
+        &["remove", id, other],
+        &["remove", "--id", id, "--id", other],
+    ] {
+        let args = [
+            &["project", "memory", tail[0], "--project", PROJECT_A],
+            &tail[1..],
+        ]
+        .concat();
+        let out = run_cli(root, root, &args);
+        assert!(!out.status.success(), "{tail:?} succeeded");
+        assert_eq!(run_json(root, root, &list), before);
+    }
+    let literal = run_json(
+        root,
+        root,
+        &[
+            "project",
+            "memory",
+            "add",
+            "--project",
+            PROJECT_A,
+            "--text=--json",
+            "--json",
+        ],
+    );
+    assert_eq!(literal["entry"]["text"], "--json");
+}
+
+#[test]
+fn memory_note_line_separators_do_not_start_unattributed_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    seed_projects(root, None);
+    let note = "one\u{2028}two\u{0085}three\u{2029}four";
+    let added = run_json(
+        root,
+        root,
+        &[
+            "project",
+            "memory",
+            "add",
+            "--project",
+            PROJECT_A,
+            "--text",
+            note,
+            "--json",
+        ],
+    );
+    assert_eq!(added["entry"]["text"], note);
+    let out = run_cli(
+        root,
+        root,
+        &["context", "show", "--memory", "--project", PROJECT_A],
+    );
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("] one two three four\n")
+    );
+}

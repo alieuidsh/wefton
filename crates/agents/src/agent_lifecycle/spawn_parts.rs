@@ -459,6 +459,9 @@ pub(super) fn persist(
     branch: Option<&str>,
 ) -> Result<()> {
     let mut fields = record_fields(request, agent)?;
+    if agent.worktree_of.is_some() {
+        fields.remove("worktree");
+    }
     if let Some(base) = base {
         fields.insert("base".into(), sval(base));
     }
@@ -713,6 +716,12 @@ fn community_live_manifest(
     wefton_contracts::acp_live_facts::LiveManifest::from_manifest_json(&doc)
 }
 
+pub(super) struct CheckedModel {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub not_checked: Option<String>,
+}
+
 pub(super) fn model(
     lifecycle: &AgentLifecycle,
     runtime: &str,
@@ -720,7 +729,7 @@ pub(super) fn model(
     requested_model: Option<&str>,
     requested_effort: Option<&str>,
     repair_agent: Option<&str>,
-) -> Result<(Option<String>, Option<String>)> {
+) -> Result<CheckedModel> {
     model_for_origin(
         lifecycle,
         runtime,
@@ -728,7 +737,7 @@ pub(super) fn model(
         requested_model,
         requested_effort,
         repair_agent,
-        wefton_contracts::launch_answer::ModelOrigin::Typed,
+        None,
     )
 }
 
@@ -739,8 +748,9 @@ pub(super) fn model_for_origin(
     requested_model: Option<&str>,
     requested_effort: Option<&str>,
     repair_agent: Option<&str>,
-    origin: wefton_contracts::launch_answer::ModelOrigin,
-) -> Result<(Option<String>, Option<String>)> {
+    // Set-model supplies the origin. Spawn and its preflight have no existing selection.
+    origin: Option<wefton_contracts::launch_answer::ModelOrigin>,
+) -> Result<CheckedModel> {
     // One type for the choice: a blank half is refused, never stored.
     if let Err(choice) = wefton_contracts::choice::Choice::parse(requested_model, requested_effort)
     {
@@ -844,7 +854,30 @@ pub(super) fn model_for_origin(
     };
     use wefton_feature_ports::launch_plan::in_order;
     let cell_model = assignment.map(|cell| cell.model.as_str());
-    let candidate_model = in_order(requested_model, None, cell_model, None).map(|(model, _)| model);
+    let picked = in_order(requested_model, None, cell_model, None);
+    let pi_spawn = full == "pi.pi" && origin.is_none();
+    let candidate_model = if pi_spawn {
+        let (route, _) = wefton_feature_ports::launch_plan::pi_spawn_choice(&supplied, picked)
+            .map_err(|routes| {
+                if routes.is_empty() {
+                    error(
+                        ErrorCode::InvalidInput,
+                        "dispatch_no_model",
+                        "Pi needs an API route. Run wefton api-route set --provider <id> --actor human:<name> / Pi 需要 API 路由，請先設定路由",
+                    )
+                } else {
+                    let names = routes.join(", ");
+                    error(
+                        ErrorCode::InvalidInput,
+                        "dispatch_model_ambiguous",
+                        format!("Choose one Pi route with --model / 請用 --model 選擇一個 Pi 路由：{names}"),
+                    )
+                }
+            })?;
+        Some(route)
+    } else {
+        picked.map(|(model, _)| model)
+    };
     let cell_effort = assignment.and_then(|cell| cell.effort.as_deref());
     let effort = in_order(requested_effort, None, cell_effort, None).map(|(effort, _)| effort);
     let verdict = ask(candidate_model, effort);
@@ -863,10 +896,13 @@ pub(super) fn model_for_origin(
         // every later turn resolves the same id again. The id is
         // missing only for the `runtime-default` pseudo-model, which
         // the seat keeps as written (it means "no choice").
-        StartAnswer::Launch(launch) => Ok((
-            requested_model.and(launch.wire_id.or(launch.model)),
-            launch.effort,
-        )),
+        StartAnswer::Launch(launch) => Ok(CheckedModel {
+            model: (requested_model.is_some() || pi_spawn)
+                .then_some(launch.wire_id.or(launch.model))
+                .flatten(),
+            effort: launch.effort,
+            not_checked: launch.not_checked,
+        }),
         StartAnswer::Refused(refusal) => {
             // A new effort for a seat whose model is gone answers with
             // the sentence about the gone model, and one command that
@@ -875,7 +911,7 @@ pub(super) fn model_for_origin(
             // stored pin print this; a freshly typed `--model` keeps
             // spawn's catalog wording instead of claiming the typo is
             // gone from the list.
-            if origin == launch_answer::ModelOrigin::Stored
+            if origin == Some(launch_answer::ModelOrigin::Stored)
                 && let (Some(seat), Some(asked)) = (repair_agent, requested_effort)
                 && matches!(refusal.reason, "model_unknown" | "model_ambiguous")
             {

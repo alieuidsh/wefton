@@ -260,14 +260,16 @@ def check_contents(box):
              'install.sh': box.release_dir / 'install.sh'}
     for line in manifest.decode('ascii').splitlines():
         digest, name = line.split(maxsplit=1)
-        path = files.get(name.removeprefix('*'))
+        path = files.pop(name.removeprefix('*'), None)
         if path is None:
-            raise Fail(f'unexpected SHA256SUMS entry: {name}')
+            raise Fail(f'unexpected or duplicate SHA256SUMS entry: {name}')
         with path.open('rb') as artifact:
             release_package.check_archive_file(artifact)
             actual = hashlib.file_digest(artifact, 'sha256').hexdigest()
         if actual != digest:
             raise Fail(f'checksum mismatch: {name}')
+    if files:
+        raise Fail(f'missing SHA256SUMS entries: {", ".join(files)}')
     return f'{len(release_package.MEMBERS)} archive members'
 
 
@@ -399,7 +401,7 @@ def run_checks(args, archive, program_sha, archive_error):
 def main():
     parser = argparse.ArgumentParser(description='Check a release archive / 檢查發行壓縮檔')
     parser.add_argument('archive', type=pathlib.Path,
-                        help='wefton-*.tar.gz, with install.sh and SHA256SUMS beside it')
+                        help='wefton-*.tar.gz, with install.sh, runtime-list.json and SHA256SUMS beside it')
     parser.add_argument('--only', action='append', choices=list(CHECKS))
     parser.add_argument('--hand-record', action='append', default=[],
                         help='a record of a rehearsal leg a person ran (fresh)')

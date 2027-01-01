@@ -93,19 +93,18 @@ fn probe_stderr_tail(stderr: &[u8]) -> String {
 
 fn version_probe_failure(exit_code: Option<i32>, stderr: &[u8]) -> WeftonError {
     let tail = probe_stderr_tail(stderr);
-    let code = match exit_code {
-        Some(code) => code.to_string(),
-        None => "unknown".to_string(),
-    };
+    let code = exit_code.map(|code| code.to_string());
+    let code_zh = code.as_deref().unwrap_or("不明");
+    let code = code.as_deref().unwrap_or("unknown");
     let (en, zh) = if tail.is_empty() {
         (
             format!("version command failed (exit {code})"),
-            format!("版本命令失敗（結束碼 {code}）"),
+            format!("版本命令失敗（結束碼 {code_zh}）"),
         )
     } else {
         (
             format!("version command failed (exit {code}): {tail}"),
-            format!("版本命令失敗（結束碼 {code}）：{tail}"),
+            format!("版本命令失敗（結束碼 {code_zh}）：{tail}"),
         )
     };
     let mut err = failure("runtime_version_unsupported", &en, &zh);

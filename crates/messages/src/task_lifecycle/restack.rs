@@ -646,6 +646,7 @@ pub(super) fn build_restack_scope(
     ))
 }
 #[cfg(windows)]
+// gitrepo-reviewed: build_join_report
 pub(super) fn build_join_report(
     _: &TaskLifecycle,
     _: &StoredRecord,
@@ -663,6 +664,7 @@ pub(super) fn build_join_report(
 // Windows cannot count parents without git, so the octopus refusal is
 // Linux-only, like the rest of join verification.
 #[cfg(windows)]
+// gitrepo-reviewed: check_report_parents
 pub(super) fn check_report_parents(
     _: &TaskLifecycle,
     _: &StoredRecord,
@@ -1171,6 +1173,7 @@ pub(super) fn build_restack_scope(
 }
 
 #[cfg(not(windows))]
+// gitrepo-reviewed: build_linear_scope
 fn build_linear_scope(
     tasks: &TaskLifecycle,
     stored: &StoredRecord,
@@ -1476,6 +1479,7 @@ pub(super) fn project_repair(
     Ok(super::with_project_repair(whose, machine, &row, repo))
 }
 
+// gitrepo-reviewed: work_still_on_current_main
 fn work_still_on_current_main(
     tasks: &TaskLifecycle,
     stored: &StoredRecord,
@@ -1511,6 +1515,7 @@ fn work_still_on_current_main(
 /// The project's own repository and resolved main branch: the only place that
 /// knows what the main branch really has. Read from the machine-wide projects
 /// row, never from the worker's seat.
+// gitrepo-reviewed: project_main_repo
 fn project_main_repo(
     tasks: &TaskLifecycle,
     git: &dyn wefton_execution_ports::process::GitRunPort,

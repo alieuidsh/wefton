@@ -72,6 +72,7 @@ fn broker_folders_in(parent: &Path) -> Vec<PathBuf> {
 #[test]
 fn child_holds_channel() {
     let Some(data) = std::env::var_os("WEFTON_TMPLEAK_HOLD") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let mount = open_channel(Path::new(&data)).expect("child channel opens");
@@ -168,6 +169,7 @@ fn child_refused_open() {
         std::env::var_os("WEFTON_TMPLEAK_REFUSED_DATA"),
         std::env::var_os("WEFTON_TMPLEAK_REFUSED_PARENT"),
     ) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let parent = PathBuf::from(parent);

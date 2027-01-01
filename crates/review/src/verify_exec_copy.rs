@@ -713,6 +713,7 @@ pub(super) fn run_sandboxed(
         let mut row = CheckRunEvidence {
             name: command.name.clone(),
             argv: command.argv.clone(),
+            hidden: request.hidden.clone(),
             exit_code,
             timed_out: result.timed_out,
             duration_ms: executor

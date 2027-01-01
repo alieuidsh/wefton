@@ -209,12 +209,21 @@ fn every_registered_command_accepts_json_flag() {
             std::fs::write(sandbox.join("git-metadata.json"), r#"{"git":false}"#).unwrap();
             crate::harness::cli::seed_settled_sandbox_authorization(&data);
         }
-        let output = crate::harness::ext::run_command_timeout(
-            &mut command,
-            std::time::Duration::from_secs(35),
-        )
-        .unwrap_or_else(|error| panic!("execute wefton {path:?} --json: {error}"));
-        let stderr = stderr(&output);
+        // Only stderr can carry these parser errors. Avoid two pipe
+        // readers per route while retaining a fresh CLI and a deadline.
+        wefton_testkit::test_lang::pin_child_lang(&mut command);
+        let errors = tempfile::tempfile_in(dir.path()).unwrap();
+        let child = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(errors.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let (_, timed_out) =
+            crate::harness::ext::wait_for_command(child, std::time::Duration::from_secs(35));
+        assert!(!timed_out, "execute wefton {path:?} --json timed out");
+        let bytes = crate::harness::ext::command_output(errors, 1024 * 1024);
+        let stderr = String::from_utf8_lossy(&bytes);
         if stderr.contains("unknown flag: --json")
             || stderr.contains("unknown option for") && stderr.contains("--json")
             || stderr.contains("unknown option --json")
@@ -356,23 +365,38 @@ fn setup_reaches_the_machine_front_on_an_empty_data_dir() {
         "stdout: {report} stderr: {}",
         stderr(&output)
     );
-    let summary = report.lines().last().unwrap_or_default();
-    assert!(
-        summary.contains("\"step\":\"sandbox\""),
-        "{report} stderr: {}",
-        stderr(&output)
+    let summary_line = report
+        .lines()
+        .last()
+        .unwrap_or_else(|| panic!("missing setup summary; stderr: {}", stderr(&output)));
+    let summary: serde_json::Value = serde_json::from_str(summary_line).unwrap();
+    let steps = summary["steps"].as_array().expect("setup steps");
+    let names: Vec<_> = steps
+        .iter()
+        .map(|step| step["step"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "data_dir", "sandbox", "signin", "probe", "models", "project"
+        ]
     );
-    if summary.contains("\"ok\":true,\"step\":\"sandbox\"") {
+    for step in steps {
+        assert!(step["elapsed_ms"].is_number(), "{step}");
+    }
+    if steps[1]["ok"] == true {
         assert!(
-            report.contains("\"front\":\"machine\""),
+            report
+                .lines()
+                .any(|line| serde_json::from_str::<serde_json::Value>(line)
+                    .is_ok_and(|value| value["front"] == "machine")),
             "stdout: {report} stderr: {}",
             stderr(&output)
         );
     } else {
-        assert!(
-            summary.contains("{\"detail\":\"not_run\",\"ok\":false,\"step\":\"signin\"}"),
-            "{report}"
-        );
+        assert_eq!(steps[1]["ok"], false, "{report}");
+        assert_eq!(steps[2]["ok"], false, "{report}");
+        assert_eq!(steps[2]["detail"], "not_run", "{report}");
     }
 }
 

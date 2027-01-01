@@ -103,9 +103,13 @@ pub(crate) fn process(
     if expected_revision.is_some_and(|expected| expected != report_revision) {
         return Ok(None);
     }
+    // An old recovery error can bring even a finished optional check back
+    // here. Recheck the revision's evidence after taking the processing lock.
     if !required_checks::waived(&task.fields)
         && string(&task.fields, "state") == Some("REPORTED")
-        && (!required || current_evidence(&task.fields).is_none())
+        // Recovery may still owe clearing checkRecoveryError after the result
+        // was saved. Recheck the revision under the same guard for optional work.
+        && current_evidence(&task.fields).is_none()
     {
         let scoped = crate::close_sequence::project_state(base.clone(), project.to_owned());
         if let Err(error) =
@@ -286,6 +290,14 @@ fn findings(task: &StoredRecord, names: &[String]) -> String {
                     );
                 }
             }
+            // The hidden-file note is made when shown; an old row without the fact gives none.
+            if let Some(note) = row
+                .get(wefton_contracts::review_wait::HIDDEN_FACT_KEY)
+                .and_then(wefton_contracts::review_wait::HiddenFact::from_json)
+                .map(|fact| wefton_contracts::review_wait::hidden_notice(&fact, true))
+            {
+                lines.push(note);
+            }
         }
     }
     lines.join("\n")
@@ -364,21 +376,23 @@ fn send_return(
     let expected = revision(&task.fields);
     let limited = pending.get("limited") == Some(&JsonValue::Bool(true));
     let leader = current_leader(base, project)?;
-    let available_peer = |id: &&str| -> bool {
-        *id != worker
-            && store.get("agents", id).is_ok_and(|row| {
-                row.is_some_and(|row| {
-                    string(&row.fields, "projectId") == Some(project)
-                        && matches!(string(&row.fields, "status"), Some("IDLE" | "BUSY"))
-                })
+    // A blocker is a notice, even when the worker holds the leadership
+    // lease. Only a rework request needs a different sender.
+    let available = |id: &&str| -> bool {
+        store.get("agents", id).is_ok_and(|row| {
+            row.is_some_and(|row| {
+                string(&row.fields, "projectId") == Some(project)
+                    && matches!(string(&row.fields, "status"), Some("IDLE" | "BUSY"))
             })
+        })
     };
     let (from, to) = if limited {
-        let Some(leader) = leader.as_deref().filter(available_peer) else {
+        let Some(leader) = leader.as_deref().filter(available) else {
             return Ok(());
         };
         (worker, leader)
     } else {
+        let available_peer = |id: &&str| *id != worker && available(id);
         let Some(sender) = string(pending, "previousSender")
             .or_else(|| string(&task.fields, "dispatchedBy"))
             .filter(available_peer)
@@ -545,7 +559,7 @@ fn tell_leader_unavailable(
         return Ok(());
     };
     let worker = string(&task.fields, "assignee").unwrap_or_default();
-    let Some(leader) = current_leader(base, project)?.filter(|leader| leader != worker) else {
+    let Some(leader) = current_leader(base, project)? else {
         return Ok(());
     };
     if store.get("messages", &key)?.is_some() {
@@ -1386,6 +1400,10 @@ mod stop_tests {
     }
 
     fn fixture() -> Fixture {
+        fixture_with_leader("lead")
+    }
+
+    fn fixture_with_leader(leader: &str) -> Fixture {
         let state = Arc::new(FakeState {
             store: MemStore::default(),
             audit: FakeAudit::default(),
@@ -1421,7 +1439,7 @@ mod stop_tests {
         wefton_agents::lease_store::acquire_lease(
             &leases,
             PROJECT,
-            "lead",
+            leader,
             "human:test",
             std::time::Duration::from_secs(600),
             std::time::SystemTime::now(),
@@ -1438,6 +1456,62 @@ mod stop_tests {
             .get("tasks", TASK)
             .expect("get task")
             .expect("task row")
+    }
+
+    #[test]
+    fn worker_holding_leadership_gets_each_check_blocker_once() {
+        for (limited, kind) in [
+            (true, "rework_limit"),
+            (false, "required_check_unavailable"),
+        ] {
+            let fx = fixture_with_leader("worker");
+            let store = &fx.state.store;
+            let mut fields = task(&fx.state).fields;
+            if limited {
+                fields.insert("reworkRound".into(), num(3));
+            } else {
+                fields.remove("checks");
+            }
+            store.seed("tasks", TASK, fields);
+            for _ in 0..2 {
+                process(&fx.root, fx.state.clone(), PROJECT, TASK, Some(1), false).unwrap();
+                let notices = store.list("messages", &|_| true).unwrap();
+                assert_eq!(notices.len(), 1, "{kind}");
+                let notice = &notices[0].fields;
+                assert_eq!(string(notice, "to"), Some("worker"));
+                let Some(JsonValue::Object(body)) = notice.get("body") else {
+                    panic!("missing blocker body");
+                };
+                assert_eq!(string(body, "kind"), Some(kind));
+                assert!(!required_checks::return_pending(&task(&fx.state).fields));
+            }
+        }
+    }
+
+    #[test]
+    fn leader_reporting_own_task_gets_each_check_blocker_once() {
+        for unavailable in [false, true] {
+            let fx = fixture();
+            let mut fields = task(&fx.state).fields;
+            fields.insert("assignee".into(), s("lead"));
+            fields.insert("reworkRound".into(), num(3));
+            let key = if unavailable {
+                fields.insert("checks".into(), JsonValue::Array(vec![]));
+                format!("required-check-unavailable:{TASK}:1")
+            } else {
+                format!("required-check-return:{TASK}:1")
+            };
+            fx.state.store.seed("tasks", TASK, fields);
+            for _ in 0..2 {
+                process(&fx.root, fx.state.clone(), PROJECT, TASK, None, false).unwrap();
+                let task = task(&fx.state);
+                assert_eq!(string(&task.fields, "state"), Some("REPORTED"));
+                assert!(!required_checks::return_pending(&task.fields));
+                let message = fx.state.store.get("messages", &key).unwrap().unwrap();
+                assert_eq!(string(&message.fields, "to"), Some("lead"));
+                assert_eq!(message.version, 1);
+            }
+        }
     }
 
     #[test]
@@ -1767,4 +1841,34 @@ fn a_limit_hold_tells_the_leader_the_limit_and_the_command() {
         text.contains("could not finish. build: memory limit; raise it"),
         "{text}"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn findings_renders_the_stored_hidden_fact_for_a_failed_check() {
+    use wefton_contracts::review_wait::{HIDDEN_FACT_KEY, HiddenFact};
+    let fact = HiddenFact::from_withheld(&[(".env.local".to_string(), false)]);
+    let row = JsonValue::Object(BTreeMap::from([
+        ("name".to_string(), JsonValue::String("lint".into())),
+        (HIDDEN_FACT_KEY.to_string(), fact.to_json()),
+    ]));
+    let task = StoredRecord {
+        id: "t".into(),
+        version: 1,
+        fields: BTreeMap::from([
+            ("checks".to_string(), JsonValue::Array(vec![row])),
+            (
+                "runnerEvidence".to_string(),
+                JsonValue::Object(BTreeMap::from([(
+                    "reportRevision".to_string(),
+                    JsonValue::Number(JsonNumber::from_u64(0)),
+                )])),
+            ),
+        ]),
+    };
+    let text = findings(&task, &["lint".to_string()]);
+    assert!(text.contains("Required check lint failed."), "{text}");
+    assert!(text.contains(".env.local"), "{text}");
+    assert!(text.contains("may come from them"), "{text}");
+    assert!(text.contains("another name or path"), "{text}");
 }

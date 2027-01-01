@@ -112,6 +112,75 @@ fn volume(path: &Path) -> Result<File, WeftonError> {
     crate::fs_identity::open_no_follow(path).map_err(|e| io_error(&e))
 }
 
+/// A disk measurement holds its entry from inspection through enumeration.
+/// Unlike a write lease it can count hard links and the reparse point itself.
+pub struct DiskEntry(File);
+
+impl DiskEntry {
+    pub fn root(path: &Path, deadline: std::time::Instant) -> Result<Self, WeftonError> {
+        let mut parts = path.components();
+        let Some(Component::Prefix(prefix)) = parts.next() else {
+            return Err(unsafe_path());
+        };
+        if !matches!(
+            prefix.kind(),
+            Prefix::Disk(_)
+                | Prefix::UNC(_, _)
+                | Prefix::VerbatimDisk(_)
+                | Prefix::VerbatimUNC(_, _)
+        ) || parts.next() != Some(Component::RootDir)
+        {
+            return Err(unsafe_path());
+        }
+        let mut root = PathBuf::from(prefix.as_os_str());
+        root.push(r"\");
+        let mut file = volume(&root)?;
+        for (depth, component) in parts.enumerate() {
+            let Component::Normal(name) = component else {
+                return Err(unsafe_path());
+            };
+            if depth >= 256
+                || std::time::Instant::now() >= deadline
+                || identity_of(&file)?.0.kind != EntryKind::Directory
+            {
+                return Err(unsafe_path());
+            }
+            file =
+                native::open(&file, name, FILE_READ_ATTRIBUTES, None).map_err(|e| io_error(&e))?;
+        }
+        Ok(Self(file))
+    }
+
+    pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.0.metadata()
+    }
+
+    pub fn identity(&self) -> Result<EntryIdentity, WeftonError> {
+        Ok(identity_of(&self.0)?.0)
+    }
+
+    pub fn child(&self, name: &OsStr) -> Result<Self, WeftonError> {
+        native::open(&self.0, name, FILE_READ_ATTRIBUTES, None)
+            .map(Self)
+            .map_err(|e| io_error(&e))
+    }
+
+    /// Stop the native cursor on the first refusal. The visitor can check
+    /// its remaining budget before opening each child on the same handle.
+    pub fn visit_children(&self, visit: &mut dyn FnMut(&OsStr) -> bool) -> Result<(), WeftonError> {
+        if self.identity()?.kind != EntryKind::Directory {
+            return Err(unsafe_path());
+        }
+        native::visit(&self.0, |name, _| {
+            if visit(&name) {
+                Ok(())
+            } else {
+                Err(unsafe_path())
+            }
+        })
+    }
+}
+
 impl BoundaryLease {
     fn root(path: &Path) -> Result<Self, WeftonError> {
         Self::walk_root(path, None)

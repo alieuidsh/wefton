@@ -4,6 +4,28 @@
 use crate::harness::Prod;
 
 #[test]
+fn flag_first_help_keeps_the_route_and_its_warnings() {
+    let h = Prod::new();
+    for route in [
+        &["session", "run"][..],
+        &["browser", "open"],
+        &["review", "ledger", "query"],
+        &["project", "checks", "show"],
+        &["host-service"],
+        &["host-service", "status"],
+    ] {
+        let expected = h.run_cli(&[route, &["--help"]].concat());
+        assert!(expected.status.success(), "{}", expected.stderr_str());
+        for prefix in ["help", "-h", "--help"] {
+            let args = [&[prefix][..], route].concat();
+            let out = h.run_cli(&args);
+            assert!(out.status.success(), "{args:?}: {}", out.stderr_str());
+            assert_eq!(out.stdout_str(), expected.stdout_str(), "{args:?}");
+        }
+    }
+}
+
+#[test]
 fn unknown_command_with_or_without_help_is_usage_error() {
     let h = Prod::new();
     for name in ["api-keys", "keys"] {

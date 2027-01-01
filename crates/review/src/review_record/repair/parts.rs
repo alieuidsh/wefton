@@ -46,6 +46,7 @@ pub(in crate::review_record) fn aggregate(
     let root = fs.bound_data_root().map_err(|e| e.message)?;
     let guard = policy_for(&root).map_err(|e| e.message)?;
     let mut patches = Vec::new();
+    let mut skipped = Export::NoCopy;
     for assigned in &state.parts {
         let part = &assigned.part;
         let value = entries.get(part).ok_or("missing part verdict")?;
@@ -54,13 +55,14 @@ pub(in crate::review_record) fn aggregate(
             .get("repairEvidence")
             .and_then(as_object)
             .ok_or("missing repair evidence")?;
-        if let Some(reason) = evidence.get("repairRefused") {
-            if reason == &JsonValue::String("infrastructure".into()) {
+        if let Some(JsonValue::String(reason)) = evidence.get("repairRefused") {
+            if reason == "infrastructure" {
                 return Err(format!(
                     "part {part} repair export infrastructure unavailable"
                 ));
             }
-            return Err(format!("part {part} repair refused: {reason:?}"));
+            skipped = Export::Refused(refusal_from(reason).ok_or("invalid / 無效")?);
+            continue;
         }
         if let Some(repair) = evidence.get("repair").and_then(as_object) {
             if str_of(repair, POLICY) != guard.policy_fingerprint() {
@@ -82,7 +84,7 @@ pub(in crate::review_record) fn aggregate(
         }
     }
     if patches.is_empty() {
-        return Ok(Export::NoCopy);
+        return Ok(skipped);
     }
     let mut touched: BTreeMap<(String, usize), String> = BTreeMap::new();
     let mut paths = BTreeSet::new();

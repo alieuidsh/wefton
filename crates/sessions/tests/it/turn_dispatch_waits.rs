@@ -749,3 +749,53 @@ fn first_event_timeout_closes_the_unclaimed_send_boundary() {
         ))
     );
 }
+
+#[test]
+fn recovery_hold_after_claim_closes_boundary_without_sending() {
+    use std::sync::atomic::AtomicU8;
+    use wefton_foundation::core_error::JsonValue;
+
+    struct Held;
+    impl turn_dispatch::SendClaimGuard for Held {
+        fn claim(&self, boundary: &AtomicU8) -> Result<bool, WeftonError> {
+            boundary.compare_exchange(0, 1, SeqCst, SeqCst).unwrap();
+            Err(WeftonError {
+                code: ErrorCode::Conflict,
+                message: "recovery_run_held".into(),
+                details: Default::default(),
+            })
+        }
+    }
+
+    let boundary = Arc::new(AtomicU8::new(0));
+    let (operation_clock, mut supervisor) = inputs(60_000);
+    let error = turn_dispatch::dispatch_supervised_observed(
+        &request(),
+        Arc::new(ScriptTransport::new(|_, _| panic!("held turn sent"))),
+        &ScriptClock::default(),
+        &turn_dispatch::TurnDispatchSettings {
+            operation_clock,
+            cancellation_revision: 42,
+            agent_id: "agent".into(),
+            turn_limits: SessionTurnLimits {
+                max_turn_ms: None,
+                stall_ms: None,
+            },
+            heartbeat_s: 0,
+        },
+        &mut supervisor,
+        &mut |_| panic!("unexpected event"),
+        Box::new(io::sink()),
+        Some(Box::new(Held)),
+        None,
+        boundary.clone(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(error.message, "recovery_run_held");
+    assert_eq!(boundary.load(SeqCst), 2);
+    assert_eq!(
+        error.details["send_state"],
+        JsonValue::String("not_sent".into())
+    );
+}

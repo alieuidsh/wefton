@@ -224,6 +224,7 @@ struct RawDef {
 struct RawRef {
     name: String,
     kind: EdgeKind,
+    bare_call: bool,
     scope: String,
     line: u32,
     col: u32,
@@ -294,17 +295,37 @@ fn extract_from_tree(
 
     // Deduplicate refs by `(line, col, kind, name)` and attach innermost enclosing caller symbol.
     let mut ref_map: BTreeMap<(u32, u32, EdgeKind, String), ExtractedRef> = BTreeMap::new();
-    for r in raw_refs {
+    let functions: HashSet<_> = defs
+        .iter()
+        .filter(|d| matches!(d.sym.kind, SymbolKind::Function | SymbolKind::Test))
+        .map(|d| (d.sym.scope.as_str(), d.sym.name.as_str()))
+        .collect();
+    for mut r in raw_refs {
         if def_name_spans.contains(&(r.start_byte, r.end_byte)) {
             continue;
         }
         if r.kind == EdgeKind::TypeUse && impl_spans.contains(&(r.start_byte, r.end_byte)) {
             continue;
         }
-        if is_ignored_ref_name(&r.name) {
+        let ignored = is_ignored_ref_name(&r.name);
+        if ignored && !r.bare_call {
             continue;
         }
         let caller = enclosing_caller(&defs, r.start_byte);
+        // A directly called local function (even `get` or `flush`) is known
+        // here. Do not apply that binding to a selector on another object.
+        if r.bare_call {
+            let scope = caller.as_deref().unwrap_or(&r.scope);
+            let local = std::iter::successors(Some(scope), |s| s.rsplit_once("::").map(|(p, _)| p))
+                // Rust child modules do not inherit the parent's bindings.
+                .take_while(|s| compiled.lang != LangId::Rust || s.len() >= r.scope.len())
+                .find(|s| functions.contains(&(*s, r.name.as_str())));
+            if let Some(scope) = local {
+                r.scope = scope.to_owned();
+            } else if ignored {
+                continue;
+            }
+        }
         let key = (r.line, r.col, r.kind, r.name.clone());
         ref_map.entry(key).or_insert_with(|| ExtractedRef {
             name: r.name,
@@ -349,7 +370,7 @@ fn process_match(
         match cap_name {
             "name" => name_node = Some(cap.node),
             "import_decl" => {
-                let scope = lexical_scope(lang, cap.node, source, file_scope);
+                let scope = lexical_scope(lang, cap.node, source, file_scope, false);
                 extract_imports_from_node(lang, cap.node, source, &scope, imports);
                 return;
             }
@@ -426,7 +447,7 @@ fn process_match(
         let Some(kind) = refine_symbol_kind(lang, init_kind, dnode, &raw_name, source) else {
             return;
         };
-        let scope = lexical_scope(lang, dnode, source, file_scope);
+        let scope = lexical_scope(lang, dnode, source, file_scope, true);
         let qualified_name = if scope.is_empty() {
             raw_name.clone()
         } else {
@@ -474,7 +495,7 @@ fn process_match(
             && matches!(node_text(nnode, source), "test" | "it")
             && let Some(test_name) = js_test_call_name(rnode, source)
         {
-            let scope = lexical_scope(lang, rnode, source, file_scope);
+            let scope = lexical_scope(lang, rnode, source, file_scope, true);
             let qualified_name = if scope.is_empty() {
                 test_name.clone()
             } else {
@@ -503,11 +524,25 @@ fn process_match(
         if raw_name.is_empty() {
             return;
         }
-        let scope = lexical_scope(lang, rnode, source, file_scope);
+        let scope = lexical_scope(lang, rnode, source, file_scope, false);
         let pos = nnode.start_position();
         raw_refs.push(RawRef {
             name: raw_name,
             kind: edge_kind,
+            bare_call: edge_kind == EdgeKind::Call
+                && nnode.kind() == "identifier"
+                && matches!(
+                    lang,
+                    LangId::Rust
+                        | LangId::Go
+                        | LangId::Python
+                        | LangId::TypeScript
+                        | LangId::Tsx
+                        | LangId::JavaScript
+                )
+                && nnode.parent().is_some_and(|p| {
+                    matches!(p.kind(), "call" | "call_expression" | "generic_function")
+                }),
             scope,
             line: pos.row as u32 + 1,
             col: pos.column as u32 + 1,
@@ -574,6 +609,15 @@ fn clean_symbol_name(raw: &str) -> String {
 }
 
 fn clean_ref_name(lang: LangId, nnode: Node<'_>, source: &[u8]) -> String {
+    if matches!(lang, LangId::TypeScript | LangId::Tsx | LangId::JavaScript)
+        && let Some(parent) = nnode.parent()
+        && parent.kind() == "member_expression"
+        && parent
+            .child_by_field_name("object")
+            .is_some_and(|obj| obj.kind() == "this")
+    {
+        return format!("this::{}", node_text(nnode, source));
+    }
     // For Rust `self.method()` or Python `self.method()`, preserve `self::method` so
     // the resolver can hit Rung 1 against the enclosing type.
     if matches!(lang, LangId::Rust)

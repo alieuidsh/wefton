@@ -225,6 +225,7 @@ fn allocate(path: &Path, bytes: u64) {
 #[test]
 fn real_iso_sandbox_limits_disk_reports_kept_builds_outside_seat_total() {
     if skip_unmapped_root() {
+        eprintln!("SKIP: unmapped root in the sandbox");
         return;
     }
     let fixture = fixture("counts");
@@ -372,6 +373,7 @@ fn write_stale_usage(fixture: &Fixture, space: &str, tree: &str) {
 #[test]
 fn real_iso_sandbox_limits_disk_stop_ends_turn_with_reason_and_command() {
     if skip_unmapped_root() {
+        eprintln!("SKIP: unmapped root in the sandbox");
         return;
     }
     let fixture = fixture("stop");
@@ -426,6 +428,7 @@ fn real_iso_sandbox_limits_disk_stop_ends_turn_with_reason_and_command() {
 #[test]
 fn real_iso_sandbox_limits_disk_warns_at_80_percent() {
     if skip_unmapped_root() {
+        eprintln!("SKIP: unmapped root in the sandbox");
         return;
     }
     let fixture = fixture("warn");

@@ -240,12 +240,26 @@ pub enum Said {
     Late,
 }
 
+/// An availability check uses the live channel without reserving its decision.
+pub fn is_open(key: &str) -> bool {
+    open_slots().contains_key(key)
+}
+
 pub fn say(key: &str, decision: Decision) -> Said {
     let mut slots = open_slots();
     match slots.get_mut(key) {
         None => Said::NoTurn,
         Some(Some(first)) if *first == decision => Said::Again,
-        Some(Some(first)) => Said::Other(first.clone()),
+        // Only complete verdict commands can replace one another. Keep the
+        // direction fixed and replace reason and findings together, under
+        // the same deadline and lock as the initial decision.
+        Some(Some(first))
+            if !["VERDICT PASS: ", "VERDICT FAIL: "].iter().any(|prefix| {
+                first.line().starts_with(prefix) && decision.line().starts_with(prefix)
+            }) =>
+        {
+            Said::Other(first.clone())
+        }
         Some(slot) => {
             if !wefton_foundation::request_gate::may_write() {
                 return Said::Late;
@@ -386,6 +400,23 @@ mod tests {
         assert_eq!(say(key, fail()), Said::Recorded);
         assert_eq!(again.close(), Some(fail()));
         assert_eq!(say(key, pass()), Said::NoTurn);
+    }
+
+    #[test]
+    fn last_complete_verdict_keeps_its_own_findings_and_direction() {
+        let key = "decision-test/amend";
+        let turn = open(key.into());
+        let first = Decision::verdict("fail", "initial", Some(ROW)).unwrap();
+        assert_eq!(say(key, first), Said::Recorded);
+        let last = Decision::verdict("fail", "final", Some(&ROW.replace("a.rs", "b.rs"))).unwrap();
+        assert_eq!(say(key, last.clone()), Said::Recorded);
+        assert!(Decision::verdict("fail", "incomplete", None).is_err());
+        assert_eq!(
+            say(key, Decision::verdict("pass", "flip", None).unwrap()),
+            Said::Other(last.clone())
+        );
+        assert_eq!(turn.close(), Some(last));
+        assert!(!is_open(key));
     }
 
     #[test]

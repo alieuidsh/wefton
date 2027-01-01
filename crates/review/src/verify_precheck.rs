@@ -127,6 +127,7 @@ fn field_str(record: &StoredRecord, key: &str) -> Option<String> {
 
 /// Whose repository a precheck git call in a seat worktree runs for: the seat
 /// plus the project record it verifies against.
+// gitrepo-reviewed: seat_repo_for
 fn seat_repo_for(
     worktree: &Path,
     project: &StoredRecord,

@@ -44,6 +44,9 @@
 **「下一次也照這份答案設定。」** · `setup --machine --answers-file <path> --confirm`
 確認前先看過答案檔，別把機密寫進去。需要登入時還是你自己來。
 
+在 `setup --machine` 的 JSON 報告中，`steps` 的每個項目都有 `elapsed_ms`，表示該步驟的實際耗時（毫秒）。未執行的步驟耗時為 0 毫秒。
+
+
 **「還缺哪一步才能派工？」** · `status --json`
 若 `ready` 是 false，就照 `next` 做。就緒也不保證廠商收得到下一個要求。
 
@@ -65,7 +68,7 @@
 ## 交給主控
 
 **「第一次要怎麼開始？」** · `guide`
-看英文指南的「First run」，再查 `task create --help`。只有回合中才能用的指令，指南不一定有列。
+看指南的「第一次派工」（英文版為「First run」），再查 `task create --help`。只有回合中才能用的指令，指南不一定有列。
 
 **「請你當這個專案的主控。」** · `agent spawn --name lead --role leader --seat --project <id> --actor human:<name>`
 主控用回傳的 `agentId` 執行 `leader acquire --agent <agent-id> --project <id> --actor agent:<agent-id>`。權限預設有效 15 分鐘。主控下指令或等待時，只會替這個專案續期。過期後要重新取得權限。
@@ -77,7 +80,7 @@
 第一次就指定要求編號。重送時沿用同一編號、範圍和內容，才能拿回原任務。換編號可能又建一件。
 
 **「表單交給上次做的 AI。」** · `agent ask --agent <worker> --task <task-id> --project <id> --actor <actor>`
-席位是留給一個 AI 的工作位置。已有工作說明，先用 `--seat` 開空席位再派工。開完工作席位就開審查席位，選已登入、還有額度、沒參與修改的廠商。只有一家時，先問本人能否接受同廠審查。
+席位是留給一個 AI 的工作位置。已有工作說明，先用 `--seat` 開空席位再派工。開完工作席位後，只有沒有合適的閒置或正在建立中的審查席位時才開一個，選已登入、還有額度、沒參與修改的廠商。只有一家時，先問本人能否接受同廠審查。
 
 **「現在誰在等答覆？」** · `inbox --project <id> --actor <actor>`
 你和現任主控都能一起看提問和受阻的工作。額度暫停或啟動失敗另查 `wait`。
@@ -105,7 +108,7 @@ v1 依角色列工具。選角色不會取得權限。主機預設介面列出�
 
 ## 分工與交接
 
-任務太大時，工作者會停下來提問一次，並建議怎麼拆分。主控可以回答，讓原工作者繼續；也可以把各部分分別建成新任務，取消原任務。
+有先後順序的工作分步進行，每完成一步就提交；部分回報列出剩餘工作後，下一回合自動開始。只有各部分需要不同的人、互相矛盾或無法遵守簡報限制時，工作者才要求拆分；得到答案後不再重問。主控可以回答讓原工作者繼續，或分別建立任務並取消原任務。
 
 **「先讓我看打算怎麼分。」** · `dispatch plan --task <task-id>`
 用已建立的任務看建議人選和預估時間。看到規模過大的提醒，可以再拆小一點，也可以照派。
@@ -164,18 +167,18 @@ Linux 上接手的 Git 目錄要乾淨。先看略過的檔案和帶過來的修
 Linux 只有現任主控能為這次交件豁免專案檢查。任務自己的驗收指令還是要過。
 
 **「把這個測試寫進驗收條件。」** · `task create --example`
-說明裡寫 `acceptance: run: grep -q hello README.md`，先在主分支試跑，每次交件再跑。Linux 驗收不能連網，也沒有 shell 展開。一般文字是給 AI 看的，做事和審查的 AI 都看得到。
+說明裡寫 `acceptance: run: grep -q hello README.md`，每次提交成果時都會執行。在 Linux 上，`task create` 還會先在主分支試跑，派工或 `agent ask` 建立的任務則略過試跑。Linux 驗收不能連網，也沒有 shell 展開。一般文字是給 AI 看的，做事和審查的 AI 都看得到。
 
 **「修程式的時候，連測試都改了嗎？」** · `task show <task-id>`
 核對受測的 commit、通過幾項和指令結果。檔案變動提示只涵蓋參數裡認得出來的檔案。
 
-**「還改了哪些沒列的檔案？」** · `task report <task-id>`
-交件時會跟工作說明列的入口檔比對。提醒最多列十個檔名，照提示再看完整差異。這項提醒不會擋下修改。
+**「還改了哪些沒列的檔案？」** · `task show <task-id> --project <id> --actor <actor>`
+交件時會跟工作說明列的入口檔比對。提醒最多列十個檔名，照提示可查看所有變更的檔名。這項提醒不會擋下修改。
 
 **「這件事要審到什麼程度？」** · `task create --brief-file <file> --tier T2`
 標準審查下，**T0 只跑檢查，T1 每五件抽一件，T2 和 T3 每件都審**。預設 T2。T1 退回修改後會再審。T0 可能沒設任何必要檢查。主控能改 `review.mode`。
 
-**「改到 AI 指示檔就仔細審。」** · `task report <task-id>`
+**「改到 AI 指示檔就仔細審。」** · `task show <task-id> --project <id> --actor <actor>`
 交件時若認出指示檔或會自動執行的檔案，即使 `t3-only` 也可能完整審查。不是每個路徑都認得，`off` 不會加審。
 
 **「一定要換別家的模型來審。」** · `settings set review.diversity require --project <id> --actor <actor>`
@@ -294,8 +297,8 @@ Linux 有 systemd 使用者服務時可以自動重啟。反覆失敗可能停�
 
 ## 共用經驗和工具
 
-**「日期格式記下來，讓別家的 AI 也知道。」** · `project memory add --text "<text>"`
-做事的 AI 可以加專案筆記。未經審查，各角色就能讀到。寫滿時不分作者，從最舊的開始刪。
+**「日期格式記下來，讓別家的 AI 也知道。」** · `project memory add --project <id> --text "<text>"`
+這個指令會自動判定作者，請省略 `--actor`。做事的 AI 可以加專案筆記。未經審查，各角色就能讀到。寫滿時不分作者，從最舊的開始刪。
 
 **「以前有修過類似的問題嗎？」** · `agent ask --agent <worker> --task <task-id>`
 派工時，做事的 AI 最多看到三件類似的結案紀錄，派工的 AI 最多五件。只找同一專案還留著的紀錄，預設保留 14 天。
@@ -312,7 +315,7 @@ Linux 有 systemd 使用者服務時可以自動重啟。反覆失敗可能停�
 **「每回合開頭的指示一樣嗎？」** · `settings show --project <id>`
 查 `tokensave.prefix_guard`。重複的指示會照固定順序放，意外變動可能出現警告。哪些內容進快取由廠商決定。
 
-**「只讓做事的 AI 用這個技能。」** · `skill add <folder> --project <id> --for worker`
+**「只讓做事的 AI 用這個技能。」** · `skill add <folder> --project <id> --actor <actor> --for worker`
 核准的是整個資料夾。內容一改就先停用，重新核准才再挑。不能有連結，最多 512 個檔案、8 MiB。
 
 **「哪幾個技能適合這件事？」** · `skill route --project <id> --task "<text>"`

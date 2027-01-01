@@ -137,11 +137,11 @@ pub(crate) fn query_symbols(
         None => (0i64, "", 0i64, 0i64),
     };
     if query.contains("::") {
-        let suf = format!("%::{query}");
+        let suf = format!("::{query}");
         let mut stmt = conn
             .prepare(
                 "SELECT path, line, kind, qualified_name, symbol_id FROM symbols \
-                 WHERE (qualified_name = ?1 OR qualified_name LIKE ?2) \
+                 WHERE (qualified_name = ?1 OR substr(qualified_name, -length(?2)) = ?2) \
                  AND (?3 = 0 OR path > ?4 OR (path = ?4 AND (line > ?5 OR (line = ?5 AND symbol_id > ?6)))) \
                  ORDER BY path ASC, line ASC, symbol_id ASC",
             )

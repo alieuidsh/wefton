@@ -3,6 +3,8 @@
 //! go on with the task. The host says what happened in the same conversation
 //! and lets the agent finish, a bounded number of times.
 
+#[cfg(test)]
+use super::tests::{assert_first_notice, with_notice_host};
 use super::*;
 use wefton_contracts::turn_contract::{CleanupStatus, TurnStatus};
 use wefton_contracts::{proto_envelope::EnvelopeInput, proto_vocab::MessageType};
@@ -603,12 +605,17 @@ pub(super) fn verdict_unrecorded(
     if store.get("messages", &message_id)?.is_none() {
         let agent = &turn.agent_id;
         let message = if settled_early {
+            let inspect =
+                wefton_foundation::next_command::PrintedCommand::wefton(&["task", "show"])
+                    .arg(&task_id)
+                    .flag("project", &turn.project_id)
+                    .flag("actor", format!("agent:{leader}"));
             format!(
-                "BLOCKER: the verdict of {agent} for task {task_id} could not be recorded ({reason}). The draft is settled and kept; nothing is retried. / {agent} 對任務 {task_id} 的審查結果無法寫入（{reason}）。草稿已結算保存，不再重試。"
+                "BLOCKER: the verdict of {agent} for task {task_id} could not be recorded ({reason}). The draft is settled and kept; nothing is retried. / {agent} 對任務 {task_id} 的審查結果無法寫入（{reason}）。草稿已結算保存，不再重試。\n{inspect}"
             )
         } else {
             format!(
-                "BLOCKER: the verdict of {agent} for task {task_id} could not be recorded ({reason}). Its reply is kept and the runner records it by itself: tried again every hour and at every runner start, so nobody has to type it. / {agent} 對任務 {task_id} 的審查結果無法寫入（{reason}）。回覆已保存，執行器每小時及每次啟動時會自動再寫入，不需要任何人重打。"
+                "The verdict of {agent} for task {task_id} is pending ({reason}). Its reply is kept and the runner records it by itself: tried again every hour and at every runner start, so nobody has to type it. / {agent} 對任務 {task_id} 的審查結果無法寫入（{reason}）。回覆已保存，執行器每小時及每次啟動時會自動再寫入，不需要任何人重打。"
             )
         };
         send(
@@ -617,7 +624,11 @@ pub(super) fn verdict_unrecorded(
             Send {
                 from: agent.clone(),
                 to: leader,
-                message_type: MessageType::Blocker,
+                message_type: if settled_early {
+                    MessageType::Blocker
+                } else {
+                    MessageType::Info
+                },
                 body: vec![
                     ("kind", JsonValue::String("review_no_verdict".into())),
                     ("text", JsonValue::String(message)),
@@ -640,4 +651,20 @@ pub(super) fn verdict_unrecorded(
         ]),
     )?;
     Ok(true)
+}
+
+#[test]
+fn continuation_blocker_notice_replay_keeps_one_copy() {
+    with_notice_host(|host| {
+        for reason in ["original", "changed"] {
+            let told = Told {
+                agent: "a1",
+                task_id: "task-1",
+                reason,
+                correlation: "m1",
+            };
+            blocker(host, "p1", &told, "blocker:t1", "leader").unwrap();
+        }
+        assert_first_notice(host, "blocker:t1");
+    });
 }

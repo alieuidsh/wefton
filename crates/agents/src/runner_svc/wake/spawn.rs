@@ -203,7 +203,8 @@ pub(super) fn spawn_child(
             let holds = super::super::idle_exit::current_holds(runner)?;
             if agent_retired(&seat)
                 || bool_field(&seat, "paused")
-                || super::super::seat_hold(runner, project_id, &seat, &holds)?.is_some()
+                || super::super::seat_hold(runner, project_id, &seat, &holds, &Default::default())?
+                    .is_some()
                 || watch::occupied(store, project_id, &row)?
                 || missing_folder(runner, project_id)?.is_some()
                 || !wefton_messages::request::wanted(store, &message, &row)?

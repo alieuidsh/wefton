@@ -139,7 +139,7 @@ fn activity(store: &dyn StorePort, seat: &mut Seat, record: &JsonValue) -> Resul
     Ok(())
 }
 
-fn occupied(seat: &Seat, record: &JsonValue) -> Option<StartRefusal> {
+fn occupied(seat: &Seat, record: &JsonValue, has_turn: bool) -> Option<StartRefusal> {
     if seat.status.as_str() == "RETIRED" {
         return Some(refusal(
             "agent_retired",
@@ -147,8 +147,15 @@ fn occupied(seat: &Seat, record: &JsonValue) -> Option<StartRefusal> {
             "席位已退役",
         ));
     }
-    // A turn is assigned to the seat, whatever its status word says: it
-    // cannot start another one.
+    // An idle worker can still own a task, for example while it waits
+    // for an answer after its turn ended.
+    if !has_turn && seat.task.is_some() {
+        return Some(refusal(
+            "agent_busy",
+            "The seat owns an open task and has no current turn",
+            "席位仍負責未結束的任務，目前沒有進行中的回合",
+        ));
+    }
     if seat.busy {
         return Some(refusal(
             "agent_busy",
@@ -227,10 +234,11 @@ pub fn read(
         if text(&record, "projectId") != Some(project) {
             continue;
         }
-        let selection = field(&record, "modelSelection");
         let runtime = text(&record, "runtimePluginId");
-        let model = text(&record, "modelId").or_else(|| selection.and_then(|s| text(s, "model")));
-        let level = text(&record, "effort").or_else(|| selection.and_then(|s| text(s, "effort")));
+        // modelSelection records the source ("cell" or "explicit"). Only
+        // the selected values belong in the launch query. Leave defaults unset.
+        let model = text(&record, "modelId");
+        let level = text(&record, "effort");
         let role = text(&record, "role").unwrap_or("unknown");
         let status = text(&record, "status").unwrap_or("unknown");
         // Busy is what the seat does, not what its status word says: a
@@ -261,7 +269,7 @@ pub fn read(
                 seat.task = Some(task.clone());
             }
         }
-        seat.refusal = occupied(&seat, &record);
+        seat.refusal = occupied(&seat, &record, has_turn);
         if seat.refusal.is_none() {
             match runtime {
                 Some(runtime) => {
@@ -300,7 +308,8 @@ pub fn read(
                             ));
                         }
                         StartAnswer::Launch(launch) => {
-                            seat.model = launch.model.or(launch.default_model);
+                            // A catalog fallback is not a model selected for this seat.
+                            seat.model = launch.model;
                             seat.level = launch.effort;
                             seat.not_checked = launch.not_checked;
                         }

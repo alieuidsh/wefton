@@ -313,6 +313,16 @@ pub fn add_memory(
 
         let (max_entries, max_total_bytes) = memory_caps(&project_record);
         let pruned = prune_to_caps(&mut entries, max_entries, max_total_bytes);
+        // Fair pruning can exhaust this author's older notes and still
+        // select the incoming one. It has no stored version to delete.
+        if pruned.iter().any(|entry| entry.id == id) {
+            return Err(error(
+                ErrorCode::LimitExceeded,
+                "project_memory_capacity_exceeded",
+                "The new note cannot fit alongside other authors' notes. Shorten it and try again.",
+                "新記憶與其他作者的記憶合計超過容量。請縮短內容後重試。",
+            ));
+        }
 
         let fields = BTreeMap::from([
             ("text".to_string(), JsonValue::String(scrubbed.clone())),

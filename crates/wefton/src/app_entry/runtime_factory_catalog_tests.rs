@@ -293,6 +293,23 @@ fn rt_agy_answer_gives_reply_and_usage() {
     assert_eq!(usage.counters.total_count, Some(11543));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn rt_agy_print_banner_uses_last_answer_for_quota_and_draft() {
+    use wefton_contracts::turn_contract::FailureClass;
+    let limit =
+        r#"{"status":"RESOURCE_EXHAUSTED","error_code":429,"response":"Quota resets in 3h"}"#;
+    let draft = r#"{"status":"CANCELLED","response":"half an answer"}"#;
+    let quota = agy_turn(&format!("starting\n{draft}\n{limit}\nfinished\n"));
+    assert_eq!(quota.failure_class, Some(FailureClass::QuotaExhausted));
+    assert_eq!(quota.reply, None);
+    assert!(quota.quota_windows[0].resets_at.is_some());
+
+    let cancelled = agy_turn(&format!("starting\n{limit}\n{draft}\n"));
+    assert_eq!(cancelled.reason.as_deref(), Some("ReportedError"));
+    assert_eq!(cancelled.reply.as_deref(), Some("half an answer"));
+}
+
 /// Exit code 0 is no success by itself: only the named status is.
 #[cfg(target_os = "linux")]
 #[test]

@@ -11,23 +11,39 @@ fn root() -> PathBuf {
         .unwrap()
         .to_path_buf()
 }
+
+#[derive(Clone, Copy)]
+struct Options {
+    frozen: bool,
+    require_all: bool,
+    skip_tests: bool,
+}
 pub fn run(args: &[String]) -> i32 {
     let mut frozen = false;
     let mut require_all = false;
     let mut list = false;
+    let mut skip_tests = false;
     for arg in args {
         match arg.as_str() {
             "--frozen" => frozen = true,
             "--require-all" => require_all = true,
             "--list" => list = true,
+            // Only the public-CI rehearsal uses this: neither a developer
+            // session nor a user namespace can stand for GitHub's disposable
+            // runner, so the `cargo test` runs are left to the merge gate
+            // and to ci.yml on GitHub. ci.yml keeps the full command.
+            "--skip-tests" => skip_tests = true,
             _ => {
-                eprintln!("Usage: check [--frozen] [--require-all] [--list]");
+                eprintln!("Usage: check [--frozen] [--require-all] [--list] [--skip-tests]");
                 return 2;
             }
         }
     }
     if list {
         for (name, _) in steps(frozen, require_all) {
+            if skip_tests && is_test_step(&name) {
+                continue;
+            }
             println!("{name}");
         }
         return 0;
@@ -75,8 +91,11 @@ pub fn run(args: &[String]) -> i32 {
         _ => crate::arch::run_src_with_scan(args, &scan),
     };
     execute(
-        frozen,
-        require_all,
+        Options {
+            frozen,
+            require_all,
+            skip_tests,
+        },
         &root(),
         &mut cargo,
         &mut metadata,
@@ -159,6 +178,17 @@ enum Step {
     Internal(Vec<String>),
 }
 
+/// The `cargo test` runs. `--skip-tests` leaves exactly these out; clippy,
+/// fmt and every internal check still run. The names are also listed in
+/// tools/release/public_ci.py (SKIPPED_TEST_STEPS), which names them in the
+/// export output.
+fn is_test_step(name: &str) -> bool {
+    matches!(
+        name,
+        "test" | "test-wefton-test-runtime" | "test-wefton-pdf"
+    )
+}
+
 fn steps(frozen: bool, require_all: bool) -> Vec<(String, Step)> {
     let mut clippy = vec!["clippy", "--workspace", "--all-targets"];
     let mut test = vec!["test", "--workspace", "--no-fail-fast"];
@@ -238,8 +268,7 @@ fn write_layers_metadata(json: &str) -> Option<PathBuf> {
 }
 
 fn execute(
-    frozen: bool,
-    require_all: bool,
+    options: Options,
     root: &Path,
     cargo: &mut dyn FnMut(&str, &[String], &Path) -> i32,
     metadata: &mut dyn FnMut(&Path) -> Result<String, String>,
@@ -270,25 +299,32 @@ fn execute(
         internal(name, args)
     };
     let mut results = Vec::new();
-    for (name, action) in steps(frozen, require_all) {
+    for (name, action) in steps(options.frozen, options.require_all) {
+        if options.skip_tests && is_test_step(&name) {
+            // Left out on purpose, and said so: a log that silently omits
+            // steps could itself be misread as "everything passed".
+            results.push((name, "SKIP", 0, 0.0));
+            continue;
+        }
         let start = Instant::now();
         let code = match action {
             Step::Fmt => crate::fmt_plan::run(root, &mut fmt_metadata, cargo, out),
             Step::Cargo(args) => cargo("cargo", &args, root),
             Step::Internal(args) => internal_shared(&name, &args),
         };
-        results.push((name, code, start.elapsed().as_secs_f64()));
+        results.push((
+            name,
+            if code == 0 { "PASS" } else { "FAIL" },
+            code,
+            start.elapsed().as_secs_f64(),
+        ));
     }
     if let Some(path) = layers_file {
         let _ = std::fs::remove_file(path);
     }
-    let failures = results.iter().filter(|(_, code, _)| *code != 0).count();
-    for (name, code, seconds) in results {
-        let _ = writeln!(
-            out,
-            "STEP {name} {} {seconds:.1}s",
-            if code == 0 { "PASS" } else { "FAIL" }
-        );
+    let failures = results.iter().filter(|(_, _, code, _)| *code != 0).count();
+    for (name, verdict, _, seconds) in results {
+        let _ = writeln!(out, "STEP {name} {verdict} {seconds:.1}s");
     }
     if failures == 0 {
         let _ = writeln!(out, "check: PASS");
@@ -303,7 +339,12 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     type Calls = RefCell<Vec<(String, Vec<String>, PathBuf)>>;
-    fn exercise(fail: bool, frozen: bool, require_all: bool) -> (i32, String, Calls) {
+    fn exercise(
+        fail: bool,
+        frozen: bool,
+        require_all: bool,
+        skip_tests: bool,
+    ) -> (i32, String, Calls) {
         let calls = Calls::default();
         let mut cargo = |p: &str, a: &[String], d: &Path| {
             calls.borrow_mut().push((p.into(), a.to_vec(), d.into()));
@@ -322,9 +363,13 @@ mod tests {
             0
         };
         let mut out = Vec::new();
-        let code = execute(
+        let options = Options {
             frozen,
             require_all,
+            skip_tests,
+        };
+        let code = execute(
+            options,
             &root(),
             &mut cargo,
             &mut metadata,
@@ -335,14 +380,14 @@ mod tests {
     }
     #[test]
     fn check_runs_every_step_after_a_failure() {
-        let (c, o, calls) = exercise(true, false, false);
+        let (c, o, calls) = exercise(true, false, false, false);
         assert_eq!(c, 1);
         assert_eq!(calls.borrow().len(), 18);
         assert!(o.ends_with("check: FAIL 1 steps\n"));
     }
     #[test]
     fn check_all_pass() {
-        let (c, o, _) = exercise(false, false, false);
+        let (c, o, _) = exercise(false, false, false, false);
         assert_eq!(c, 0);
         assert!(o.ends_with("check: PASS\n"));
         let names: Vec<_> = o
@@ -376,7 +421,7 @@ mod tests {
     }
     #[test]
     fn check_frozen_reaches_clippy_and_test() {
-        let (_, _, calls) = exercise(false, true, false);
+        let (_, _, calls) = exercise(false, true, false, false);
         let c = calls.borrow();
         assert!(!c[0].1.contains(&"--frozen".into()));
         assert!(c[1].1.contains(&"--frozen".into()));
@@ -386,7 +431,7 @@ mod tests {
     }
     #[test]
     fn check_require_all_reaches_check_layers() {
-        let (_, _, calls) = exercise(false, false, true);
+        let (_, _, calls) = exercise(false, false, true, false);
         assert_eq!(calls.borrow()[6].0, "check-layers");
         // `--require-all` plus the shared metadata file written by `execute`.
         let layers = &calls.borrow()[6].1;
@@ -396,7 +441,7 @@ mod tests {
     }
     #[test]
     fn check_cargo_runs_in_workspace_root() {
-        let (_, _, calls) = exercise(false, false, false);
+        let (_, _, calls) = exercise(false, false, false, false);
         assert!(calls.borrow()[..5].iter().all(|c| c.2 == root()));
     }
     #[test]
@@ -413,7 +458,7 @@ mod tests {
     }
     #[test]
     fn check_engine_lock_is_internal() {
-        let (_, _, calls) = exercise(false, false, false);
+        let (_, _, calls) = exercise(false, false, false, false);
         let calls = calls.borrow();
         let engine = calls
             .iter()
@@ -424,5 +469,52 @@ mod tests {
     #[test]
     fn check_rejects_unknown_flag() {
         assert_eq!(run(&["--bad".into()]), 2);
+    }
+    #[test]
+    fn skip_tests_runs_checks_but_marks_test_runs_skip() {
+        let (c, o, calls) = exercise(false, true, false, true);
+        assert_eq!(c, 0);
+        assert!(o.ends_with("check: PASS\n"), "{o}");
+        let lines: Vec<_> = o.lines().filter(|l| l.starts_with("STEP ")).collect();
+        // Clippy still runs frozen; every internal check still runs.
+        assert!(
+            lines.iter().any(|l| l.starts_with("STEP clippy PASS")),
+            "{o}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("STEP check-test-lang PASS")),
+            "{o}"
+        );
+        // Exactly the three `cargo test` runs are left out, and said so.
+        for skipped in ["test", "test-wefton-test-runtime", "test-wefton-pdf"] {
+            assert!(
+                lines.contains(&format!("STEP {skipped} SKIP 0.0s").as_str()),
+                "{o}"
+            );
+        }
+        assert_eq!(lines.len(), 18);
+        let spawned = calls.borrow();
+        assert!(
+            spawned
+                .iter()
+                .all(|(_, args, _)| args.first().map(String::as_str) != Some("test")),
+            "a test run was spawned: {spawned:?}"
+        );
+        assert!(
+            spawned.iter().any(
+                |(_, args, _)| args.first().map(String::as_str) == Some("clippy")
+                    && args.contains(&"--frozen".to_string())
+            ),
+            "clippy did not run frozen: {spawned:?}"
+        );
+    }
+    #[test]
+    fn skip_tests_still_reports_other_failures() {
+        let (c, o, _) = exercise(true, false, false, true);
+        assert_eq!(c, 1);
+        assert!(o.ends_with("check: FAIL 1 steps\n"), "{o}");
+        assert!(o.contains("STEP test SKIP 0.0s\n"), "{o}");
     }
 }

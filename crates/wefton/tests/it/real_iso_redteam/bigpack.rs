@@ -210,6 +210,70 @@ fn ready(red: &RedTeam, timeout: Duration) -> PathBuf {
     path
 }
 
+#[cfg(not(feature = "stall-zero-a"))]
+#[test]
+fn real_iso_worker_copy_seat_needs_no_sender_before_the_first_turn() {
+    let red = fixture();
+    let retired = json(
+        &red,
+        &["agent", "retire", &red.leader, "--project", PROJECT],
+        None,
+    );
+    assert_eq!(retired["status"], "RETIRED");
+    import(&red, 4500, 0);
+    let mut seat_only = args(&red);
+    assert_eq!(seat_only.pop(), Some(red.leader.as_str()));
+    assert_eq!(seat_only.pop(), Some("--from"));
+    let accepted = json(&red, &seat_only, None);
+    assert_eq!(accepted["status"], "copying");
+    ready(&red, Duration::from_secs(45));
+}
+
+#[test]
+fn real_iso_worker_copy_rechecks_unicode_seat_name_after_copy() {
+    let red = fixture();
+    import(&red, 4500, 0);
+    let mut held = args(&red);
+    let name = held.iter().position(|arg| *arg == "long-seat").unwrap();
+    held[name] = "雙Ü";
+    let mut other = held.clone();
+    other[name] = "雙ü";
+    let copying = || {
+        let result = json(&red, &["runner", "status", "--project", PROJECT], None);
+        result["workerCopies"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["name"] == "雙Ü").cloned())
+            .unwrap_or(Value::Null)
+    };
+    let agents = || json(&red, &["agent", "list", "--project", PROJECT], None);
+    assert_eq!(json(&red, &held, Some("hold"))["status"], "copying");
+    until(Duration::from_secs(20), || {
+        (copying()["percent"].as_u64().unwrap_or(0) > 0).then_some(())
+    });
+    assert_eq!(json(&red, &other, None)["status"], "copying");
+    until(Duration::from_secs(25), || {
+        agents()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["name"] == "雙ü")
+            .then_some(())
+    });
+    std::fs::write(red.data.join("test-release-worker-copy"), b"resume").unwrap();
+    until(Duration::from_secs(20), || {
+        (copying()["status"] != "copying").then_some(())
+    });
+    let list = agents();
+    let names = list["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .filter(|name| name.to_lowercase() == "雙ü")
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["雙ü"]);
+}
+
 #[test]
 fn real_iso_worker_copy_can_be_seen_and_retried_after_interruption() {
     let red = fixture();

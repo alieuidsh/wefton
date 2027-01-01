@@ -136,9 +136,9 @@ fn invalid_name() -> wefton_foundation::core_error::WeftonError {
     refusal(
         wefton_foundation::core_error::ErrorCode::InvalidInput,
         "skill_format_invalid_name",
-        "Skill name may only use lowercase letters, digits and hyphens; no skill was written."
+        "Skill names must start with a lowercase letter or digit and use only lowercase letters, digits and hyphens. No skill was written."
             .to_string(),
-        "技能名稱僅可使用小寫字母、數字與連字號；未寫入任何內容。",
+        "技能名稱必須以小寫字母或數字開頭，僅可使用小寫字母、數字與連字號。未寫入任何內容。",
     )
 }
 
@@ -267,6 +267,7 @@ fn resource_too_large() -> wefton_foundation::core_error::WeftonError {
 
 fn is_valid_name(name: &str) -> bool {
     !name.is_empty()
+        && !name.starts_with('-')
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')

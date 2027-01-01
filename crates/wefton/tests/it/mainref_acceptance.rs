@@ -3674,10 +3674,42 @@ fn real_iso_mainref_active_run_or_runner_lease_blocks_branch_change() {
     assert!(out.status.success(), "{}", err_str(&out));
 }
 
+// Snapshot only the closed fixture, before starting any assignment.
+// Restore the same paths (the rows contain absolute paths) with independent
+// files on each pass. The registered repository stays at its original inode.
+#[cfg(debug_assertions)]
+fn fresh_assignment(data: &Path) -> impl Fn() + '_ {
+    let saved = data.with_file_name("before-assignment");
+    fs::rename(data, &saved).unwrap();
+    move || {
+        if data.exists() {
+            fs::remove_dir_all(data).unwrap();
+        }
+        let mut copy = wefton_testkit::command_from("cp");
+        copy.args(["-a", "--"]).arg(&saved).arg(data);
+        let out = harness::ext::run_command_timeout(&mut copy, Duration::from_secs(10)).unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn real_iso_seat_refresh_recovers_each_interruption() {
     for missing in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (repo, data, project, _base) = rvq_fixture(&root);
+        let seat = data.join("worktrees").join(&project).join("worker");
+        fs::write(seat.join("own-work"), "keep").unwrap();
+        if missing {
+            fs::rename(&seat, root.join("original-seat")).unwrap();
+        }
+        let neighbour = seat.with_file_name(".new-worker");
+        fs::create_dir(&neighbour).unwrap();
+        fs::write(neighbour.join("strange"), "untouched").unwrap();
+        let main = commit_file(&repo, "advanced", "advanced\n", "advance");
+        let task = rvq_ready_task(&repo, &data, &project);
+        let restore = fresh_assignment(&data);
         for point in [
             "recorded",
             "making",
@@ -3689,19 +3721,7 @@ fn real_iso_seat_refresh_recovers_each_interruption() {
             if missing && point == "retained" {
                 continue;
             }
-            let temp = tempfile::tempdir().unwrap();
-            let root = temp.path().canonicalize().unwrap();
-            let (repo, data, project, _base) = rvq_fixture(&root);
-            let seat = data.join("worktrees").join(&project).join("worker");
-            fs::write(seat.join("own-work"), "keep").unwrap();
-            if missing {
-                fs::rename(&seat, root.join("original-seat")).unwrap();
-            }
-            let neighbour = seat.with_file_name(".new-worker");
-            fs::create_dir(&neighbour).unwrap();
-            fs::write(neighbour.join("strange"), "untouched").unwrap();
-            let main = commit_file(&repo, "advanced", "advanced\n", "advance");
-            let task = rvq_ready_task(&repo, &data, &project);
+            restore();
             let out = seat_assign_with_mask(&repo, &data, &project, &task, Some(point));
             assert_eq!(
                 out.status.code(),
@@ -3737,7 +3757,7 @@ fn real_iso_seat_refresh_recovers_each_interruption() {
             } else if missing {
                 seatback_extra_task(&repo, &data, &project, "branch")
             } else {
-                task
+                task.clone()
             };
             let out = seat_assign_with_mask(&repo, &data, &project, &retry, None);
             assert!(
@@ -3816,6 +3836,9 @@ fn real_iso_seat_refresh_recovers_each_interruption() {
             assert!(
                 matches!(remaining, wefton_state_ports::store::Bounded::Complete(rows) if rows.is_empty())
             );
+            if missing && point != "receipt" {
+                git(&repo, &["branch", "-d", "release"]);
+            }
         }
     }
 }
@@ -4287,6 +4310,13 @@ fn real_iso_rvq_seats_parent_removed() {
 #[test]
 fn real_iso_seat_refresh_cut_then_removed() {
     let mut bad = Vec::new();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (repo, data, project, _base) = rvq_fixture(&root);
+    let seat = data.join("worktrees").join(&project).join("worker");
+    let main = commit_file(&repo, "advanced", "advanced\n", "advance");
+    let task = rvq_ready_task(&repo, &data, &project);
+    let restore = fresh_assignment(&data);
     for point in [
         "recorded",
         "making",
@@ -4296,15 +4326,10 @@ fn real_iso_seat_refresh_cut_then_removed() {
         "receipt",
     ] {
         for gone in ["seat", "neighbour"] {
-            let temp = tempfile::tempdir().unwrap();
-            let root = temp.path().canonicalize().unwrap();
-            let (repo, data, project, _base) = rvq_fixture(&root);
-            let seat = data.join("worktrees").join(&project).join("worker");
+            restore();
             if matches!(point, "retained" | "receipt") {
                 fs::write(seat.join("own-work"), "keep").unwrap();
             }
-            let main = commit_file(&repo, "advanced", "advanced\n", "advance");
-            let task = rvq_ready_task(&repo, &data, &project);
             let out = seat_assign_with_mask(&repo, &data, &project, &task, Some(point));
             assert_eq!(
                 out.status.code(),
@@ -4324,7 +4349,7 @@ fn real_iso_seat_refresh_cut_then_removed() {
             let retry = if point == "receipt" {
                 seatback_extra_task(&repo, &data, &project, "retry")
             } else {
-                task
+                task.clone()
             };
             let out = seat_assign_with_mask(&repo, &data, &project, &retry, None);
             if !out.status.success() {

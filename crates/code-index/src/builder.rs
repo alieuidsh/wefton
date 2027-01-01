@@ -213,7 +213,11 @@ pub fn build_base_index_with<H: PublishHook>(
             any_extracted = stats.any_extracted;
 
             set_meta(conn, "schema_parts", text_backend.schema_part())?;
-            set_meta(conn, "exclusion_policy_fp", exclusions.policy_fingerprint())?;
+            set_meta(
+                conn,
+                "exclusion_policy_fp",
+                &exclusions.generation_fingerprint(&request.repo_root, None),
+            )?;
             set_meta(conn, "indexed_files", &indexed_files.to_string())?;
             set_meta(conn, "indexed_text_bytes", &indexed_text_bytes.to_string())?;
             set_meta(conn, "skip_counts_json", &skip_counts.to_json().to_string())?;

@@ -91,6 +91,15 @@ fn firstsetup_guide_usage_refusal_is_bilingual() {
         stderr.contains("Unknown guide topic") && stderr.contains("未知的指南主題"),
         "{stderr}"
     );
+    for page in wefton_feature_ports::commands::guide::PAGES {
+        assert!(
+            stderr
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|name| name == page.topic),
+            "missing topic {} in {stderr}",
+            page.topic
+        );
+    }
 }
 
 #[test]

@@ -176,7 +176,12 @@ fn windows_config_boundary(
 
 /// Read the saved answer, reporting an unusable config folder or settings file.
 pub fn meaning_checked(data_dir: &Path) -> Result<Option<bool>, WeftonError> {
-    Ok(embed_settings(data_dir)?.and_then(|settings| settings.get("meaning")?.as_bool()))
+    let answer = embed_settings(data_dir)?.and_then(|settings| settings.get("meaning")?.as_bool());
+    if answer == Some(false) {
+        // Another process may have changed the setting.
+        crate::embed::store::evict_default_ort(data_dir);
+    }
+    Ok(answer)
 }
 
 pub(crate) fn embed_settings(
@@ -258,11 +263,17 @@ pub fn meaning(data_dir: &Path) -> Option<bool> {
 
 /// Store the answer, keeping the other keys of the file.
 pub fn set_meaning(data_dir: &Path, on: bool) -> Result<(), WeftonError> {
-    write_meaning(data_dir, on, None)
+    write_meaning(data_dir, on, None)?;
+    if !on {
+        crate::embed::store::evict_default_ort(data_dir);
+    }
+    Ok(())
 }
 
 pub(crate) fn save_slow_trial(data_dir: &Path, notice: &str) -> Result<(), WeftonError> {
-    write_meaning(data_dir, false, Some(notice))
+    write_meaning(data_dir, false, Some(notice))?;
+    crate::embed::store::evict_default_ort(data_dir);
+    Ok(())
 }
 
 pub(crate) fn slow_trial_notice(data_dir: &Path) -> Option<String> {
@@ -521,7 +532,8 @@ pub fn megabytes(bytes: u64) -> u64 {
 /// The sentence for a file that was set aside, with the command that fetches
 /// it again. It is also kept for the command's own answer.
 fn damaged(path: &Path) -> String {
-    let path = path.display();
+    let path = path.to_string_lossy();
+    let path = crate::embed::integrity_name(&path);
     let line = format!(
         "{path} is not what was downloaded and was set aside as {path}.damaged; run `wefton library index <id>` to fetch it again. / {path} 與下載的內容不同，已移到 {path}.damaged；請執行 `wefton library index <id>` 重新下載。"
     );
@@ -660,9 +672,9 @@ pub fn load_unchanged<T>(
         }
         drop(loaded);
     }
+    let name = crate::embed::integrity_name(&part.name);
     Err(crate::embed::model_integrity_error(format!(
-        "the files of {} changed while they were loaded; run `wefton library index <id>` / {} 的檔案在載入時被改動；請執行 `wefton library index <id>`",
-        part.name, part.name
+        "the files of {name} changed while they were loaded; run `wefton library index <id>` / {name} 的檔案在載入時被改動；請執行 `wefton library index <id>`"
     )))
 }
 

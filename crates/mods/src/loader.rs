@@ -76,6 +76,7 @@ impl LoadedMod {
             version: self.manifest.version.clone(),
             digest: self.digest.clone(),
             mode: self.manifest.review.mode.clone(),
+            second_look_percent: self.manifest.review.second_look_percent,
             max_rework_rounds: self.manifest.review.max_rework_rounds,
             blocks_after_first: self.manifest.review.blocks_after_first.clone(),
             rerun_failed_once: self.manifest.checks.rerun_failed_once,
@@ -440,7 +441,7 @@ fn parse_manifest(text: &str) -> Result<ModManifest, WeftonError> {
             "此版本沒有可比較的版號",
         )
     })?;
-    if current < min {
+    if current.cmp_precedence(&min).is_lt() {
         return Err(refuse(
             "mod_wefton_too_old",
             MANIFEST_FILE,
@@ -466,6 +467,7 @@ fn parse_manifest(text: &str) -> Result<ModManifest, WeftonError> {
         if !matches!(
             key.as_str(),
             "mode"
+                | "second_look_percent"
                 | "max_rework_rounds"
                 | "blocks_after_first"
                 | "confirm_repair"
@@ -503,6 +505,21 @@ fn parse_manifest(text: &str) -> Result<ModManifest, WeftonError> {
             "`mode` 必須是 standard、t3-only 或 off",
         ));
     }
+    let second_look_percent = match review_table.get("second_look_percent") {
+        None => 0,
+        Some(toml::Value::Integer(n)) if (0..=100).contains(n) => {
+            u8::try_from(*n).unwrap_or_default()
+        }
+        _ => {
+            return Err(refuse(
+                "mod_key_type",
+                MANIFEST_FILE,
+                key_line(text, Some("review"), "second_look_percent"),
+                "`second_look_percent` must be a whole number from 0 to 100",
+                "`second_look_percent` 必須是 0 到 100 的整數",
+            ));
+        }
+    };
     let max_rework_rounds = match review_table.get("max_rework_rounds") {
         None => 3,
         Some(toml::Value::Integer(n)) => *n,
@@ -631,6 +648,7 @@ fn parse_manifest(text: &str) -> Result<ModManifest, WeftonError> {
         min_wefton,
         review: ReviewSettings {
             mode,
+            second_look_percent,
             max_rework_rounds: u32::try_from(max_rework_rounds).unwrap_or(3),
             blocks_after_first,
             confirm_repair,

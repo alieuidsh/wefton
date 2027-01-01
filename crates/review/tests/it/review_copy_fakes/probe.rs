@@ -122,6 +122,7 @@ pub(crate) fn probe_copy(dir: PathBuf, tmp: PathBuf) -> ReviewCopy {
         created_at: SystemTime::UNIX_EPOCH,
         skipped_symlinks: Vec::new(),
         left_out: Vec::new(),
+        omitted: None,
         copied_bytes: 0,
         reviewer_agent_id: String::new(),
         report_revision: 0,

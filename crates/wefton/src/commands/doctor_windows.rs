@@ -48,8 +48,8 @@ fn from_serde(value: serde_json::Value) -> JsonValue {
 /// Whether this binary can be its own browser: the published program with
 /// the engine linked in is ready; a build without it (every Windows build)
 /// says so with the reason, without failing the host checks.
-fn browser_report() -> JsonValue {
-    if crate::browser_embedded::embedded() {
+fn browser_report(embedded: bool) -> JsonValue {
+    if embedded {
         object(vec![
             ("ready", JsonValue::Bool(true)),
             ("engine", text(crate::browser_embedded::ENGINE_NAME)),
@@ -245,7 +245,10 @@ pub(crate) fn run(
         ),
         ("human_steps", JsonValue::Array(human_steps)),
         ("platform_faults", JsonValue::Array(faults)),
-        ("browser", browser_report()),
+        (
+            "browser",
+            browser_report(crate::browser_embedded::embedded()),
+        ),
         ("aclLedger", from_serde(sandbox.acl_ledger)),
         ("redList", from_serde(sandbox.red_list)),
         ("sandbox", from_serde(status)),
@@ -301,13 +304,15 @@ mod tests {
 
     #[test]
     fn browser_report_marks_the_embedded_engine_ready() {
-        // Declaring the engine flips process-global state; no other unit
-        // test in this process may depend on the undeclared state.
-        crate::browser_embedded::declare();
-        let JsonValue::Object(report) = browser_report() else {
+        let JsonValue::Object(report) = browser_report(true) else {
             panic!("browser report is not an object");
         };
         assert_eq!(report.get("ready"), Some(&JsonValue::Bool(true)));
+        let JsonValue::Object(actual) = browser_report(crate::browser_embedded::embedded()) else {
+            panic!("browser report is not an object");
+        };
+        assert_eq!(actual.get("ready"), Some(&JsonValue::Bool(false)));
+        assert_eq!(actual.get("reason"), Some(&text("browser_not_built_in")));
         assert_eq!(
             report.get("engine"),
             Some(&JsonValue::String(

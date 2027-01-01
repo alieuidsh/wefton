@@ -6,7 +6,7 @@
 curl -fsSL https://github.com/alieuidsh/wefton/releases/latest/download/install.sh | sh
 ```
 
-This runs the installer delivered by GitHub and checks the Linux archive against the published checksum. To pin the archive, replace `| sh` with `| sh -s -- --version v0.1.0`. Follow the printed PATH step if needed, then run `wefton setup`.
+This runs the installer delivered by GitHub and checks the Linux archive against the published checksum. To pin the archive, replace `| sh` with `| sh -s -- --version v0.1.1`. Follow the printed PATH step if needed, then run `wefton setup`.
 
 ## Verify the installer and archive before installing
 

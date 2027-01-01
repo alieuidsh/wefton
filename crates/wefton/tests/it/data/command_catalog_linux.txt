@@ -102,7 +102,7 @@ route mod copy | positional <source> <folder> | flags --id <id>, --json, --data-
 route mod list | positional - | flags --project <id>, --json, --data-dir <path>
 route mod use | positional <folder-or-id> | flags --project <id>, --actor <actor>, --json, --data-dir <path>
 route models list | positional - | flags --runtime <id>, --json, --data-dir <path>
-route optimize | positional <configure|status|stop|resume|release> | flags --project <id>, --actor <actor>, --unit <code|spec>, --file <path>, --json, --data-dir <path>
+route optimize | positional <configure|status|stats|stop|resume|release> | flags --project <id>, --actor <actor>, --unit <code|spec>, --file <path>, --json, --data-dir <path>
 route optimize report | positional - | flags --project <id>, --by <model|effort|vendor|role|pack>, --since <date>, --json, --data-dir <path>
 route outline | positional <path> [...] | flags --kind <kind>, --byte-budget <bytes>, --response-format <concise|detailed>, --repo <id>, --index-dir <path>, --space <id>, --worktree <path>, --data-dir <path>, --json
 route project checks refresh | positional - | flags --project <id>, --check <name>, --actor <actor>, --data-dir <path>
@@ -345,7 +345,7 @@ usage sandbox revoke --all [--registry-key <key>] [--data-dir <path>] / remove e
 usage sandbox setup [--registry-key <key>] [--data-dir <path>] / set up the Windows sandbox identities and access entries / 設定 Windows 沙盒身分與存取項目
 usage sandbox space <create|retire> --agent <agentId> [--data-dir <path>] / create or delete an agent space with its recorded access entries / 建立或刪除代理空間及其記錄的存取項目
 group optimize | subcommands report
-usage optimize <configure|status|stop|resume|release> [--project <id>] [--actor <actor>] [--unit <code|spec>] [--file <path>] [--json] [--data-dir <path>] / configure, status, stop, resume or release (experimental) / 設定、狀態、停止、繼續或解除暫停（實驗中）
+usage optimize <configure|status|stats|stop|resume|release> [--project <id>] [--actor <actor>] [--unit <code|spec>] [--file <path>] [--json] [--data-dir <path>] / configure, status, review stats, stop, resume or release (experimental) / 設定、狀態、審查統計、停止、繼續或解除暫停（實驗中）
 usage optimize report [--project <id>] [--by <model|effort|vendor|role|pack>] [--since <date>] [--json] [--data-dir <path>] / compare task outcomes by tier / 按任務等級比較成果
 group scorecard | subcommands
 usage scorecard [--project <id>] [--actor <actor>] [--since <90m|24h|7d>] [--runtime <id>] [--data-dir <path>] / show the project scorecard / 顯示專案記分板

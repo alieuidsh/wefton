@@ -1821,3 +1821,40 @@ fn program_voice_never_holds_a_report() {
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].id.as_str(), "m-control");
 }
+
+#[test]
+fn old_assignments_do_not_exhaust_the_waiting_words_budget() {
+    let store = MemStore::default();
+    let acknowledged = |id: &str, word: &str| {
+        put(
+            &store,
+            "messages",
+            id,
+            vec![
+                ("project_id", text("p")),
+                ("task_id", text("t")),
+                ("type", text("TASK_ASSIGN")),
+                ("delivery_state", text("ACKNOWLEDGED")),
+                ("carriedWordIds", JsonValue::Array(vec![text(word)])),
+            ],
+        );
+    };
+    for n in 0..513 {
+        acknowledged(&format!("a-{n}"), &format!("old-{n}"));
+    }
+    let waiting = || leader_words_waiting(&store, "p", "t").unwrap();
+    assert!(waiting().is_empty());
+    put(
+        &store,
+        "messages",
+        "new",
+        vec![
+            ("project_id", text("p")),
+            ("forWorkOf", text("t")),
+            ("delivery_state", text("QUEUED")),
+        ],
+    );
+    assert_eq!(waiting()[0].id, "new");
+    acknowledged("last", "new");
+    assert!(waiting().is_empty());
+}

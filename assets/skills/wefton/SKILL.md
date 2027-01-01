@@ -38,7 +38,7 @@ If review mode is unset, explain the choices in the person’s language and ask 
 | `t3-only` | T3 and recognized instruction paths | lower tiers usually have no second reader |
 | `off` | nothing | no automatic second reader |
 
-Recognized instruction files and dot paths get full review unless review is off. With review off the lead still gets a notice. Open a reviewer seat after the writers. With one vendor, ask the person before allowing same-vendor review.
+Recognized instruction files and dot paths get full review unless review is off. With review off the lead still gets a notice. After the writers, open a reviewer seat only if no suitable reviewer seat is idle or on its way. With one vendor, ask the person before allowing same-vendor review.
 
 Advice: two or more vendors signed in, `standard`; one vendor, `t3-only` (a reviewer of the same vendor shares its blind spots and uses the same quota).
 

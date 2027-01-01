@@ -113,6 +113,7 @@ pub fn ensure_writer_worktree(
     ensure_worktree(_alloc, _request, false, None)
 }
 
+// gitrepo-reviewed: ensure_worktree
 pub(crate) fn ensure_worktree(
     _alloc: &WorktreeAlloc,
     _request: &WriterWorktreeRequest,
@@ -691,6 +692,7 @@ pub fn release_worker_git_copy(
     })
 }
 
+// gitrepo-reviewed: ensure_verified_writer_worktree
 pub fn ensure_verified_writer_worktree(
     alloc: &WorktreeAlloc,
     request: &WriterWorktreeRequest,

@@ -243,7 +243,7 @@ pub(crate) fn fresh_runtime_catalog(
             if matches!(parser, DiscoveryParser::SlugJsonModels) {
                 listed = Some(listed_slug_ids(&stdout)?);
             }
-            match crate::models_catalog::parse_discovery(parser, &stdout, cli) {
+            match crate::models_catalog::parse_discovery_levels(parser, &stdout, cli, Some(&[])) {
                 Ok(rows) => rows,
                 // A well-formed list may have zero selectable models.
                 Err(_) if listed.is_some() => Vec::new(),
@@ -1311,7 +1311,7 @@ fn sync_gated(
             Err(error) => return Err(error),
         };
         let cli = entry.id.rsplit('.').next().unwrap_or(&entry.id);
-        let parsed = crate::models_catalog::parse_discovery(parser, &stdout, cli);
+        let parsed = crate::models_catalog::parse_discovery_levels(parser, &stdout, cli, Some(&[]));
         let mut rows = match parsed {
             Ok(rows) if !rows.is_empty() => rows,
             Ok(_) => {

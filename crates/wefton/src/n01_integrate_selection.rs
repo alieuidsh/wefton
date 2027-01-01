@@ -131,9 +131,13 @@ pub(in super::super) fn op_plan(
         let task = load_task(&read, &project, id)?.ok_or_else(mismatch)?;
         if !is_oid(base)
             || !is_oid(tip)
-            || task.fields.contains_key("resolutionBatch")
             || text_field(&task, "assignedBase") != Some(base)
             || fresh_reviewed(&task).as_deref() != Some(tip)
+            // Recheck queue eligibility before installing anything in the
+            // worker. A previous landing only counts on the current main.
+            || !wefton_review::integration_queue::admission_eligible_on_main(
+                &task, &project, report_promoted(&read, &project, repo, git, &task, &current_main)?,
+            )
         {
             return Err(mismatch());
         }
@@ -602,8 +606,8 @@ pub(in super::super) fn op_plan(
                     None,
                     "held",
                     "merge_base_unclear",
-                    "Main was set back behind the task's base.",
-                    "主分支已退回至任務的基準之前。",
+                    "Main was set back behind the task's base. For each other task deferred with merge_base_unclear, plan it separately using the current main commit.",
+                    "主分支已退回至任務的基準之前。其餘因 merge_base_unclear 暫緩的任務，請使用當前主分支提交逐一重新規劃。",
                     "restack",
                     false,
                     extra,
@@ -653,6 +657,7 @@ pub(in super::super) fn op_plan(
         // queue row and no deferral at all.
         if let Some(only) = request.text("task")
             && let Ok(Some(task)) = load_task(&read, &project, only)
+            && wefton_feature_ports::task_wait::delivery_task(&task)
             && matches!(text_field(&task, "state"), Some("REPORTED" | "DONE"))
             && (promotion_tip(&task).is_none() || join_review_needed(&task))
         {
@@ -722,6 +727,32 @@ pub(in super::super) fn op_plan(
                             "任務 {only} 已回報合併提交，等待 {reviewer} 的合併審查；負責人不必動作。",
                         ),
                         "wait",
+                        false,
+                        extra,
+                    ),
+                ));
+            }
+            if super::super::super::waiver_without_tip(&task) {
+                let root = state.filesystem().bound_data_root()?;
+                let command = wefton_foundation::next_command::command(
+                    &crate::next_commands::show_words(only, &project, actor, &root, "flag"),
+                );
+                extra.insert("command".into(), JsonValue::String(command));
+                return Ok((
+                    ExitCode::RuntimeFailure,
+                    hold_body(
+                        &project,
+                        None,
+                        None,
+                        "held",
+                        "promote_review_mismatch",
+                        &format!(
+                            "Task {only} has no valid commit to promote. Inspect the task and obtain a report with a commit before retrying."
+                        ),
+                        &format!(
+                            "任務 {only} 沒有可推進的有效提交。請查看任務，取得包含提交的回報後再試。"
+                        ),
+                        "inspect",
                         false,
                         extra,
                     ),
@@ -1093,7 +1124,7 @@ pub(in super::super) fn op_plan(
         .iter()
         .filter(|d| d.reason == "protect_large")
         .count();
-    let (en, zh) = if protected_count > 0 {
+    let (mut en, mut zh) = if protected_count > 0 {
         (
             format!(
                 "Batch planned with {} members ({total_lines} lines); {protected_count} row(s) deferred to protect in-flight large work.",
@@ -1116,6 +1147,27 @@ pub(in super::super) fn op_plan(
             ),
         )
     };
+    // Running this batch changes expectMain. A restack request made
+    // now would be stale by the time the leader could use it.
+    for entry in deferred
+        .iter()
+        .filter(|entry| entry.reason == "merge_base_unclear")
+    {
+        let task = &entry.task;
+        if cfg!(windows) {
+            en.push_str(&format!(
+                " Main was reset (merge_base_unclear). Cancel {task} and open a new task with the same brief."
+            ));
+            zh.push_str(&format!(
+                " 主分支已退回（merge_base_unclear）。請取消 {task}，並以相同簡述開新任務。"
+            ));
+        } else {
+            en.push_str(&format!(" After promotion, run plan separately for the deferred task {task} (merge_base_unclear). Set expectMain to the new main commit to get its restack command."));
+            zh.push_str(&format!(
+                " 推進後，請為暫緩的任務 {task}（merge_base_unclear）單獨執行 plan，將 task 設為該任務編號，expectMain 設為新的主分支提交，即可取得 restack 指令。"
+            ));
+        }
+    }
     extra.insert("en".into(), JsonValue::String(en));
     extra.insert("zh".into(), JsonValue::String(zh));
     extra.insert("next".into(), JsonValue::String("run".into()));

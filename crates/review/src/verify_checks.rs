@@ -522,14 +522,17 @@ pub fn host_check_tool_available(tool: &str) -> bool {
     }
 }
 
+/// Every host tool a check may ever name; anything else is unsupported, not missing.
+pub const CHECK_SYSTEM_TOOLS: &[&str] = &[
+    "npm", "go", "python3", "pytest", "tox", "mvn", "gradle", "make", "just", "ctest", "dotnet",
+    "composer", "bundle", "rspec", "deno", "pnpm", "yarn", "bun",
+];
+
 pub fn sandbox_check_executables() -> Vec<String> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let mut allowed = vec!["sh".into()];
-        for tool in [
-            "npm", "go", "python3", "pytest", "tox", "mvn", "gradle", "make", "just", "ctest",
-            "dotnet", "composer", "bundle", "rspec", "deno", "pnpm", "yarn", "bun",
-        ] {
+        for &tool in CHECK_SYSTEM_TOOLS {
             if host_check_tool_available(tool) {
                 allowed.push(tool.into());
             }
@@ -542,11 +545,15 @@ pub fn sandbox_check_executables() -> Vec<String> {
     }
 }
 
+/// Store definitions validated against the executables the caller probed.
+/// Detection and `checks set` pass the same list, so one rule decides what is
+/// proposed and what is accepted.
 pub fn apply_required_checks(
     policy: &mut JsonValue,
     definitions: &JsonValue,
+    allowed: &[String],
 ) -> Result<(), WeftonError> {
-    apply_checks(policy, definitions, &sandbox_check_executables())
+    apply_checks(policy, definitions, allowed)
 }
 
 pub fn cargo_check_argv(locked: bool) -> &'static [&'static str] {
@@ -569,12 +576,13 @@ pub fn apply_detected_cargo_check(policy: &mut JsonValue, locked: bool) -> Resul
 }
 
 /// Detection may mix Cargo with other projects. Only its two literal
-/// offline argv forms have the privileged toolchain projection.
+/// offline argv forms have the privileged toolchain projection. The caller
+/// passes the same probed list as `checks set`, so one rule decides both.
 pub fn apply_detected_checks(
     policy: &mut JsonValue,
     definitions: &JsonValue,
+    allowed: &[String],
 ) -> Result<(), WeftonError> {
-    let mut allowed = sandbox_check_executables();
     if cfg!(all(target_os = "linux", target_arch = "x86_64"))
         && let Some(entries) = as_object(definitions)
     {
@@ -585,25 +593,22 @@ pub fn apply_detected_checks(
             else {
                 continue;
             };
-            if argv.first().and_then(as_str) == Some("cargo") {
-                if ![false, true].into_iter().any(|lock| {
+            if argv.first().and_then(as_str) == Some("cargo")
+                && ![false, true].into_iter().any(|lock| {
                     argv.iter()
                         .filter_map(as_str)
                         .eq(cargo_check_argv(lock).iter().copied())
-                }) {
-                    return Err(WeftonError {
-                        code: ErrorCode::Forbidden,
-                        message: "Unrecognized Cargo test command".into(),
-                        details: BTreeMap::new(),
-                    });
-                }
-                if !allowed.iter().any(|tool| tool == "cargo") {
-                    allowed.push("cargo".into());
-                }
+                })
+            {
+                return Err(WeftonError {
+                    code: ErrorCode::Forbidden,
+                    message: "Unrecognized Cargo test command".into(),
+                    details: BTreeMap::new(),
+                });
             }
         }
     }
-    apply_checks(policy, definitions, &allowed)
+    apply_checks(policy, definitions, allowed)
 }
 
 fn apply_checks(
@@ -873,7 +878,7 @@ pub fn verify_checks_step(
         .map(|tip| {
             let git = verifier.git.as_deref().ok_or_else(|| WeftonError {
                 code: ErrorCode::Unsupported,
-                message: "Git is unavailable for checks on the reviewer repair".into(),
+                message: "Git is unavailable for checks on the reviewer repair / 無法使用 Git 檢查審查者的修補".into(),
                 details: BTreeMap::new(),
             })?;
             let fs = verifier._state.filesystem();
@@ -886,7 +891,12 @@ pub fn verify_checks_step(
             )
         })
         .transpose()?;
-    let worktree = snapshot.as_ref().map_or(worktree, |trust| {
+    // Red-listed files the repair copy hides: the fact every row carries.
+    let withheld: Vec<(String, bool)> = snapshot
+        .as_ref()
+        .map(|(_, withheld)| withheld.clone())
+        .unwrap_or_default();
+    let worktree = snapshot.as_ref().map_or(worktree, |(trust, _)| {
         trust.repo().dir().join("wt").to_string_lossy().into_owned()
     });
     let required = required_checks::names(&policy, &task.fields);
@@ -897,8 +907,8 @@ pub fn verify_checks_step(
     for name in names {
         let Some(definition) = check_definition_of(&policy, &name) else {
             let message = definition_issue(&policy, &name)
-                .unwrap_or_else(|| format!("Check '{name}' has no command in the project policy"));
-            evidence.push(unavailable_row(name, Vec::new(), message));
+                .unwrap_or_else(|| format!("Check '{name}' has no command in the project policy / 專案政策未指定檢查「{name}」的指令"));
+            evidence.push(unavailable_row(name, Vec::new(), message, None));
             continue;
         };
         let temp_parent = verifier._state.filesystem().bound_data_root()?.join("tmp");
@@ -926,6 +936,8 @@ pub fn verify_checks_step(
             refs: Vec::new(),
             cancel_ref: Some(task_id.to_string()),
             cancel_phase: crate::verify_copy_holds::CheckTaskPhase::Reported,
+            hidden: (!withheld.is_empty())
+                .then(|| wefton_contracts::review_wait::HiddenFact::from_withheld(&withheld)),
         };
         match crate::verify_exec::run_checks(verifier._executor.as_ref(), &request) {
             Ok(rows) => {
@@ -970,10 +982,12 @@ pub fn verify_checks_step(
                     .next()
                     .map_or_else(Vec::new, |check| check.argv);
                 let message = match argv.first() {
-                    Some(program) => format!("Command {program}: {}", error.message),
+                    Some(program) => {
+                        format!("Command {program} / 指令 {program}：{}", error.message)
+                    }
                     None => error.message,
                 };
-                evidence.push(unavailable_row(name, argv, message));
+                evidence.push(unavailable_row(name, argv, message, None));
                 break;
             }
             Err(error) => {
@@ -1050,12 +1064,14 @@ fn unavailable_row(
     name: String,
     argv: Vec<String>,
     message: String,
+    hidden: Option<wefton_contracts::review_wait::HiddenFact>,
 ) -> crate::verify_exec::CheckRunEvidence {
     let held = wefton_foundation::redact::held_value_registry();
     let message = wefton_foundation::redact::scrub_secrets(&message, &held);
     crate::verify_exec::CheckRunEvidence {
         name,
         argv,
+        hidden,
         exit_code: None,
         timed_out: false,
         duration_ms: 0,
@@ -1086,17 +1102,22 @@ pub fn record_unavailable(
         .filter(|name| !project_prechecked(task) || brief::command(&task.fields, name).is_some())
         .map(|name| {
             if let Some(argv) = brief::command(&task.fields, name) {
-                return unavailable_row(name.into(), acceptance::string_list(argv), message.into());
+                return unavailable_row(
+                    name.into(),
+                    acceptance::string_list(argv),
+                    message.into(),
+                    None,
+                );
             }
             let argv = check_definition_of(policy, name).map_or_else(Vec::new, |check| check.argv);
             if let Some(issue) = definition_issue(policy, name) {
-                return unavailable_row(name.into(), argv, issue);
+                return unavailable_row(name.into(), argv, issue, None);
             }
             let detail = argv.first().map_or_else(
-                || "No command".into(),
-                |program| format!("Command {program}"),
+                || "No command / 未指定指令".into(),
+                |program| format!("Command {program} / 指令 {program}"),
             );
-            unavailable_row(name.into(), argv, format!("{detail}: {message}"))
+            unavailable_row(name.into(), argv, format!("{detail}: {message}"), None)
         })
         .collect();
     verify_checks_store::store_check_evidence(
@@ -1113,9 +1134,13 @@ pub fn record_unavailable(
 fn missing_worktree_message(task_id: &str, assignee: Option<&str>) -> String {
     match assignee {
         Some(assignee) => {
-            format!("Worker worktree is missing for assignee {assignee} (task {task_id})")
+            format!(
+                "Worker worktree is missing for assignee {assignee} (task {task_id}) / 找不到任務 {task_id} 承辦者 {assignee} 的工作樹"
+            )
         }
-        None => format!("Worker worktree is missing: task {task_id} has no assignee"),
+        None => format!(
+            "Worker worktree is missing: task {task_id} has no assignee / 任務 {task_id} 尚未指派，沒有工作樹"
+        ),
     }
 }
 
@@ -1146,11 +1171,11 @@ mod tests {
     fn missing_worktree_names_assignee_and_task() {
         assert_eq!(
             missing_worktree_message("task_1", Some("w1")),
-            "Worker worktree is missing for assignee w1 (task task_1)"
+            "Worker worktree is missing for assignee w1 (task task_1) / 找不到任務 task_1 承辦者 w1 的工作樹"
         );
         assert_eq!(
             missing_worktree_message("task_1", None),
-            "Worker worktree is missing: task task_1 has no assignee"
+            "Worker worktree is missing: task task_1 has no assignee / 任務 task_1 尚未指派，沒有工作樹"
         );
     }
 
@@ -1282,6 +1307,7 @@ mod tests {
         let hit = |name: &str| crate::verify_exec::CheckRunEvidence {
             name: name.into(),
             argv: vec!["sh".into()],
+            hidden: None,
             exit_code: Some(137),
             timed_out: false,
             duration_ms: 1,

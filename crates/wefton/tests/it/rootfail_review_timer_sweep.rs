@@ -363,7 +363,7 @@ fn rootfail_timer_sweep_skips_a_draft_tells_the_leader_and_takes_a_final() {
         "no verdict from a dead turn's draft"
     );
     let task = project.get("tasks", TASK).unwrap().unwrap();
-    assert!(task.fields.get("reviews").is_none(), "no review recorded");
+    assert!(!task.fields.contains_key("reviews"), "no review recorded");
     let fired = alerts.lock().unwrap();
     assert_eq!(fired.len(), 1, "one timer alert: {fired:?}");
     assert_eq!(fired[0].to, Some(one_line(LEADER)));

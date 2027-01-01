@@ -34,6 +34,7 @@ pub fn mod_files() -> Vec<String> {
 pub struct ReviewSettings {
     pub mode: String,
     pub max_rework_rounds: u32,
+    pub second_look_percent: u8,
     pub blocks_after_first: String,
     pub confirm_repair: bool,
     pub repair_files: u32,
@@ -74,30 +75,35 @@ pub struct ModSelection {
     pub digest: String,
     pub mode: String,
     pub max_rework_rounds: u32,
+    pub second_look_percent: u8,
     pub blocks_after_first: String,
     pub rerun_failed_once: bool,
 }
 
 impl ModSelection {
     pub fn to_json(&self) -> JsonValue {
+        let mut review = BTreeMap::from([
+            ("mode".into(), JsonValue::String(self.mode.clone())),
+            (
+                "maxReworkRounds".into(),
+                JsonValue::Number(JsonNumber::Unsigned(u64::from(self.max_rework_rounds))),
+            ),
+            (
+                "blocksAfterFirst".into(),
+                JsonValue::String(self.blocks_after_first.clone()),
+            ),
+        ]);
+        if self.second_look_percent != 0 {
+            review.insert(
+                "secondLookPercent".into(),
+                JsonValue::Number(JsonNumber::Unsigned(u64::from(self.second_look_percent))),
+            );
+        }
         JsonValue::Object(BTreeMap::from([
             ("id".into(), JsonValue::String(self.id.clone())),
             ("version".into(), JsonValue::String(self.version.clone())),
             ("digest".into(), JsonValue::String(self.digest.clone())),
-            (
-                "review".into(),
-                JsonValue::Object(BTreeMap::from([
-                    ("mode".into(), JsonValue::String(self.mode.clone())),
-                    (
-                        "maxReworkRounds".into(),
-                        JsonValue::Number(JsonNumber::Unsigned(u64::from(self.max_rework_rounds))),
-                    ),
-                    (
-                        "blocksAfterFirst".into(),
-                        JsonValue::String(self.blocks_after_first.clone()),
-                    ),
-                ])),
-            ),
+            ("review".into(), JsonValue::Object(review)),
             (
                 "checks".into(),
                 JsonValue::Object(BTreeMap::from([(
@@ -116,6 +122,10 @@ impl ModSelection {
             version: string_field(root, "version")?,
             digest: string_field(root, "digest")?,
             mode: string_field(review, "mode")?,
+            second_look_percent: uint_field(review, "secondLookPercent")
+                .filter(|p| *p <= 100)
+                .and_then(|p| u8::try_from(p).ok())
+                .unwrap_or_default(),
             max_rework_rounds: u32::try_from(uint_field(review, "maxReworkRounds")?).ok()?,
             blocks_after_first: string_field(review, "blocksAfterFirst")
                 .unwrap_or_else(|| "all".to_owned()),
@@ -165,6 +175,7 @@ mod tests {
             digest: "d".repeat(64),
             mode: "t3-only".into(),
             max_rework_rounds: 5,
+            second_look_percent: 40,
             blocks_after_first: "all".into(),
             rerun_failed_once: false,
         };

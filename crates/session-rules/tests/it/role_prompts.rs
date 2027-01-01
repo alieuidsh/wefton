@@ -232,6 +232,7 @@ fn prompts_are_domain_neutral() {
                 "commit on your assigned branch, never main. keep it clean. linux reads the commit. windows: put `tip=<sha, 12+ hex>` in your final `task_report` line. no tip for partials or blockers.",
                 "",
             )
+            .replace("ordered work is not too big: do and commit each step.", "")
         } else {
             text
         };

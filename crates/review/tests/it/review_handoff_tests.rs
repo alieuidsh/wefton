@@ -373,7 +373,7 @@ const REVIEWED: &[(&str, usize)] = &[
     ("execution-ports/src/process.rs:direct_git_diff_family", 1),
     ("process/src/git_drivers.rs:match_allowed_command", 2),
     ("process/src/git_drivers.rs:build_neutralization", 3),
-    ("process/src/host_git.rs:confine", 2),
+    ("process/src/host_git/workspace.rs:confine", 2),
     ("process/src/worktree_git.rs:changed_files_inner", 1),
     ("projects/src/worker_git_copy.rs:checkout", 1),
     ("projects/src/worker_git_copy.rs:copy_objects", 1),
@@ -458,7 +458,9 @@ const REVIEWED: &[(&str, usize)] = &[
     ),
     ("review/src/review_copy/binding.rs:projection_current", 1),
     ("review/src/review_copy/binding.rs:verify_copy_binding", 1),
-    ("review/src/review_copy/from_git.rs:copy_commit", 1),
+    // Check copies stand a worker-hidden file by name with a read-only
+    // empty file; the extra create_file writes no hidden bytes.
+    ("review/src/review_copy/from_git.rs:copy_commit", 2),
     ("review/src/review_copy/from_git.rs:make_links", 1),
     ("review/src/review_copy/from_git.rs:write_item", 1),
     ("review/src/review_copy/instructions.rs:bounded_output", 2),
@@ -472,7 +474,8 @@ const REVIEWED: &[(&str, usize)] = &[
         "review/src/review_copy/instructions.rs:projected_instructions",
         1,
     ),
-    ("review/src/review_copy/instructions.rs:run", 3),
+    // The empty attribute tree form of Git diff uses the same bounded capture.
+    ("review/src/review_copy/instructions.rs:run", 4),
     ("review/src/review_copy/instructions.rs:write_diff", 5),
     ("review/src/review_copy/restart.rs:apply", 3),
     ("review/src/review_copy/restart.rs:capture", 2),
@@ -527,6 +530,8 @@ const REVIEWED: &[(&str, usize)] = &[
     ),
     ("sessions/src/session_command/prompt_file.rs:fit_turn", 4),
     ("sessions/src/session_command/prompt_file.rs:folder", 2),
+    // Rotation reads the owned file only to verify its hash before removal.
+    ("sessions/src/session_command/prompt_file.rs:remove", 1),
     ("sessions/src/session_command/prompt_file.rs:store_file", 2),
     ("sessions/src/session_command/prompt_file.rs:write", 1),
     (
@@ -601,6 +606,10 @@ const REVIEWED: &[(&str, usize)] = &[
     ),
     ("wefton/src/app_entry/win_candidate/quarantine.rs:stage", 1),
     ("wefton/src/bin/wefton_fake_acp.rs:answer_prompt", 1),
+    // The test runtime checks only the staged README status on retry.
+    ("wefton/src/bin/wefton_fake_acp.rs:commit_word", 3),
+    // Assemble only the incoming ACP text blocks for the fake worker.
+    ("wefton/src/bin/wefton_fake_acp.rs:work_text", 2),
     ("wefton/src/browser_bin.rs:copy_tree", 1),
     ("wefton/src/dispatch_command/journal.rs:append_to", 1),
     ("wefton/src/dispatch_command/journal.rs:read", 1),

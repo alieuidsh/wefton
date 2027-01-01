@@ -23,7 +23,6 @@ const LISTED: &[(&str, usize, &str)] = &[
     ("crates/wefton/tests/it/linux_prod_path/soak.rs", 2, "a hanging turn and a lost limit stand for a while, then nothing may have run"),
     ("crates/wefton/tests/it/linux_prod_path/soak_kill.rs", 1, "pauses between looks at a real run, under a deadline"),
     ("crates/wefton/tests/it/mcphook_01_session_entry_acceptance.rs", 1, "a task outlives its deadline; the test does not wait for it"),
-    ("crates/wefton/tests/it/message_send_turn.rs", 1, "an answer arrives after the sender stopped waiting"),
     ("crates/wefton/tests/it/pi_real_turn.rs", 4, "a stand-in holds an answer, or time passes in which nobody may be asked"),
     ("crates/wefton/tests/it/real_iso_redteam.rs", 1, "a detached process gets time to write after its sandbox ended"),
     ("crates/wefton/tests/it/runner_command_real.rs", 1, "the daemon must still be there after its own waits"),
@@ -39,16 +38,26 @@ fn fixed_seconds(argument: &str) -> Option<u64> {
     }
     let rest = rest.strip_prefix("Duration::from_")?;
     let (unit, rest) = rest.split_once('(')?;
-    let digits: String = rest
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '_')
-        .filter(char::is_ascii_digit)
-        .collect();
-    let number: u64 = digits.parse().ok()?;
+    let literal = rest.split_once(')')?.0.trim().trim_end_matches(',').trim();
+    let literal = literal.replace('_', "");
+    if matches!(unit, "secs_f32" | "secs_f64") {
+        return match unit {
+            "secs_f32" => std::time::Duration::try_from_secs_f32(
+                literal.trim_end_matches("f32").parse().ok()?,
+            ),
+            _ => std::time::Duration::try_from_secs_f64(
+                literal.trim_end_matches("f64").parse().ok()?,
+            ),
+        }
+        .ok()
+        .map(|duration| duration.as_secs());
+    }
+    let number: u64 = literal.trim_end_matches("u64").parse().ok()?;
     match unit {
         "secs" => Some(number),
         "millis" => Some(number / 1000),
+        "micros" => Some(number / 1_000_000),
+        "nanos" => Some(number / 1_000_000_000),
         "mins" => Some(number.saturating_mul(60)),
         _ => None,
     }
@@ -103,6 +112,20 @@ mod tests {
                     sleep(Duration::from_secs(4));\nsleep(Duration::from_millis(20));\n\
                     sleep(pause);\n";
         assert_eq!(long_sleeps(text), [1, 2, 5]);
+    }
+
+    #[test]
+    fn fractional_and_subsecond_units_use_the_same_five_second_limit() {
+        let text = "sleep(Duration::from_secs_f32(5.0_f32));\n\
+                    sleep(Duration::from_secs_f64(5e0));\n\
+                    sleep(Duration::from_micros(5_000_000));\n\
+                    sleep(Duration::from_nanos(5_000_000_000));\n\
+                    sleep(Duration::from_secs_f64(50e-2));\n\
+                    sleep(Duration::from_secs_f32(4.99));\n\
+                    sleep(Duration::from_micros(4_999_999));\n\
+                    sleep(Duration::from_nanos(4_999_999_999));\n\
+                    sleep(Duration::from_micros(5_000_000 / rate));";
+        assert_eq!(long_sleeps(text), [1, 2, 3, 4]);
     }
 
     #[test]

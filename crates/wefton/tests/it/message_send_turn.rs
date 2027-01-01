@@ -14,6 +14,8 @@ use crate::harness::Prod;
 use crate::harness::sessions::host_request;
 use wefton_feature_ports::messages::MessageService;
 #[cfg(feature = "test-runtime")]
+use wefton_feature_ports::sessions::SessionService;
+#[cfg(feature = "test-runtime")]
 use wefton_state_ports::store::Bounded;
 use wefton_state_ports::store::InsertRecord;
 
@@ -41,6 +43,8 @@ struct Script {
     wait_senders: usize,
     /// How many sender commands have returned for the current turn.
     senders_done: usize,
+    /// Only the late-answer case arms this before the turn.
+    sender_returned: Option<std::sync::mpsc::Receiver<()>>,
     /// What the turn answers; empty: "done".
     answer: String,
     early_failure: Option<tc::FailureClass>,
@@ -291,7 +295,7 @@ impl TransportPort for Runtime {
     fn steer(&self, request: &SteerRequest) -> Result<SteerOutcome, WeftonError> {
         let shared = self.script();
         // Record the offer, then answer without holding the lock: the
-        // timeout mode sleeps past the sender's wait while the turn runs.
+        // timeout mode waits for the actual sender to return.
         let mode = {
             let mut script = shared.lock().unwrap();
             script.offered.push(request.text.clone());
@@ -302,7 +306,10 @@ impl TransportPort for Runtime {
             Mode::Stopping => SteerStatus::NotActive,
             Mode::Silent => return Err(gone()),
             Mode::SilentTimeout => {
-                std::thread::sleep(Duration::from_secs(7));
+                let returned = shared.lock().unwrap().sender_returned.take().unwrap();
+                returned
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("sender did not time out");
                 SteerStatus::NotActive
             }
         };
@@ -441,7 +448,10 @@ fn rig() -> (Prod, Shared) {
         .unwrap();
     seed_agent(&rig, L, "leader");
     seed_agent(&rig, W, "worker");
-    let out = rig.run_cli(&[
+    // Acquire through the installed handler in this process. Only setup
+    // is shared with the parent. The interrupted host and the runner
+    // probes below must have their own processes and locks.
+    let args = [
         "leader",
         "acquire",
         "--project",
@@ -450,8 +460,17 @@ fn rig() -> (Prod, Shared) {
         L,
         "--actor",
         ME,
-    ]);
-    assert!(out.status.success(), "{}", out.stderr_str());
+        "--data-dir",
+        rig.data_dir().to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    let context = wefton::context_command::resolve_installed_context(&args).unwrap();
+    let (_, acquire) = wefton::n01_commands::handlers()
+        .into_iter()
+        .find(|(group, _)| *group == "leader")
+        .unwrap();
+    let exit = acquire(&args, &context, &mut Vec::new()).unwrap();
+    assert_eq!(exit, wefton_cli::cli_output::ExitCode::Success);
     let script = Runtime(rig.data_dir().to_path_buf()).script();
     (rig, script)
 }
@@ -803,8 +822,10 @@ fn a_sentence_left_injected_by_a_dead_host_comes_back_marked_and_arrives_once() 
 fn an_unanswered_offer_stays_queued_and_the_next_turn_reads_it() {
     let (rig, script) = rig();
     task_message(&rig);
+    let (sent, returned) = std::sync::mpsc::channel();
     {
         let mut script = script.lock().unwrap();
+        script.sender_returned = Some(returned);
         script.mode = Mode::SilentTimeout;
         script.ends_after = 1;
         script.wait_senders = 1;
@@ -819,7 +840,9 @@ fn an_unanswered_offer_stays_queued_and_the_next_turn_reads_it() {
             let _done = SenderDone(script.clone());
             let sent_at = Instant::now();
             let answer = send(&dir, "are you there");
-            (answer, sent_at.elapsed())
+            let elapsed = sent_at.elapsed();
+            sent.send(()).unwrap();
+            (answer, elapsed)
         });
         rig.run_host(&host_request(W, P, ME)).unwrap();
         sender.join().unwrap()
@@ -1075,6 +1098,53 @@ fn a_sentence_bound_to_the_one_blocked_task_does_not_name_it() {
     assert!(!reported(&task), "{task:?}");
 }
 
+#[test]
+fn failed_turn_returns_guidance_carried_in_the_prompt_once() {
+    use wefton_sessions::session_command::steer::RESENT_AFTER_FAILURE;
+
+    let (rig, script) = rig();
+    set_steering(&rig, "false");
+    let store = rig.state_inputs().state.project_store(P).unwrap();
+    store
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields.insert("assignee".into(), text(W));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    task_message(&rig);
+    let words = "test the new parser";
+    let out = rig.run_cli(&[
+        "message",
+        "send",
+        W,
+        words,
+        "--task",
+        TASK,
+        "--project",
+        P,
+        "--actor",
+        ME,
+        "--json",
+    ]);
+    assert!(out.status.success(), "{}", out.stderr_str());
+    let answer: serde_json::Value = serde_json::from_str(out.stdout_str().trim()).unwrap();
+    assert_eq!(answer["outcome"], "queued");
+    script.lock().unwrap().mode = Mode::FailTurn;
+    assert!(rig.run_host(&host_request(W, P, ME)).is_err());
+    assert_eq!(state(&rig, id(&answer)), "QUEUED");
+    assert!(body_text(&rig, id(&answer)).starts_with(RESENT_AFTER_FAILURE));
+    script.lock().unwrap().mode = Mode::Takes;
+    rig.run_host(&host_request(W, P, ME)).unwrap();
+    assert_eq!(state(&rig, id(&answer)), "ACKNOWLEDGED");
+    let script = script.lock().unwrap();
+    assert!(script.offered.is_empty());
+    assert_eq!(script.prompts.len(), 2);
+    assert!(script.prompts[0].contains(words));
+    assert!(!script.prompts[0].contains(RESENT_AFTER_FAILURE));
+    assert_eq!(script.prompts[1].matches(RESENT_AFTER_FAILURE).count(), 1);
+    assert_eq!(script.prompts[1].matches(words).count(), 1);
+}
+
 /// Guidance given while the task's turn still waits is read by that turn: a
 /// tool that can not be steered must not start on the old direction.
 #[test]
@@ -1149,6 +1219,60 @@ fn guidance_for_a_waiting_task_is_part_of_the_turn_that_starts_it() {
     assert!(script.offered.is_empty(), "{:?}", script.offered);
     assert_eq!(state(&rig, id(&answer)), "ACKNOWLEDGED");
     assert_eq!(state(&rig, id(&second)), "ACKNOWLEDGED");
+}
+
+#[test]
+fn carried_guidance_returns_marked_after_an_unsteerable_turn_fails() {
+    use wefton_sessions::session_command::steer::RESENT_AFTER_FAILURE;
+    let (rig, script) = rig();
+    set_steering(&rig, "false");
+    let store = rig.state_inputs().state.project_store(P).unwrap();
+    store
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields.insert("assignee".into(), text(W));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    task_message(&rig);
+    let sentence = "keep the offline parser";
+    let out = crate::harness::ext::run_wefton(
+        rig.data_dir(),
+        &[
+            "message",
+            "send",
+            W,
+            sentence,
+            "--task",
+            TASK,
+            "--project",
+            P,
+            "--actor",
+            &format!("agent:{L}"),
+            "--json",
+        ],
+    );
+    assert!(out.status.success(), "{}", out.stderr_str());
+    let answer: serde_json::Value = serde_json::from_str(out.stdout_str().trim()).unwrap();
+    assert_eq!(answer["outcome"], "queued", "{answer}");
+    let id = id(&answer);
+    script.lock().unwrap().mode = Mode::FailTurn;
+    assert!(rig.run_host(&host_request(W, P, ME)).is_err());
+    assert_eq!(state(&rig, id), "QUEUED");
+    assert!(body_text(&rig, id).starts_with(RESENT_AFTER_FAILURE));
+    script.lock().unwrap().mode = Mode::Takes;
+    rig.run_host(&host_request(W, P, ME)).unwrap();
+    let script = script.lock().unwrap();
+    assert!(script.offered.is_empty());
+    assert_eq!(script.prompts.len(), 2);
+    assert!(script.prompts[0].contains(sentence));
+    assert!(!script.prompts[0].contains(RESENT_AFTER_FAILURE));
+    assert!(
+        script.prompts[1].contains(RESENT_AFTER_FAILURE),
+        "{:?}",
+        script.prompts
+    );
+    assert_eq!(script.prompts[1].matches(sentence).count(), 1);
+    assert_eq!(state(&rig, id), "ACKNOWLEDGED");
 }
 
 #[test]
@@ -1280,8 +1404,8 @@ const RECOVERED_RUN: &str = "run_0a23456789abcdef0123456789abcdef";
 #[cfg(feature = "test-runtime")]
 #[test]
 fn nopin_route_recovery_host_child() {
-    use wefton_feature_ports::sessions::SessionService;
     let Some(root) = std::env::var_os("WEFTON_TEST_ROUTE_DATA") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let root = PathBuf::from(root);
@@ -1464,6 +1588,19 @@ fn start_paused_route_host(
     if let Some(run_id) = run_id {
         command.env("WEFTON_TEST_ROUTE_TURN", run_id);
     }
+    // Arm before spawn so even an immediate pause wakes the parent. The
+    // marker contents still decide which point has actually been reached.
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)
+        .ok()
+        .filter(|fd| {
+            inotify::add_watch(
+                fd,
+                rig.data_dir(),
+                WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO,
+            )
+            .is_ok()
+        });
     let mut child = RouteChild(command.spawn().unwrap());
     let started = Instant::now();
     let marker = rig.data_dir().join("route-recovery-point");
@@ -1484,7 +1621,15 @@ fn start_paused_route_host(
             started.elapsed() < Duration::from_secs(30),
             "host did not reach {point}"
         );
-        std::thread::sleep(Duration::from_millis(20));
+        if let Some(fd) = &watch {
+            let mut events = [rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN)];
+            let limit = Duration::from_millis(100).try_into().unwrap();
+            if rustix::event::poll(&mut events, Some(&limit)).is_ok_and(|n| n > 0) {
+                let _ = rustix::io::read(fd, &mut [0u8; 4096]);
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     let store = rig.state_inputs().state.project_store(P).unwrap();
     let Bounded::Complete(mut rows) = store
@@ -1549,9 +1694,20 @@ fn kill_paused_route_host(rig: &Prod, child: &mut RouteChild) {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let pid = child.0.id();
     assert!(pid > 1);
-    child.0.kill().unwrap();
     let pid = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+    let exited = wefton_process::proc_ref::open_poll_pidfd(pid);
+    child.0.kill().unwrap();
     let started = Instant::now();
+    // Readability reports exit without reaping the dead owner. Keep the
+    // waitid assertion and its fallback for hosts without pidfds.
+    if let Some(fd) = exited {
+        let mut events = [rustix::event::PollFd::new(
+            &fd,
+            rustix::event::PollFlags::IN,
+        )];
+        let limit = Duration::from_secs(5).try_into().unwrap();
+        let _ = rustix::event::poll(&mut events, Some(&limit));
+    }
     let opts = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
     while waitid(WaitId::Pid(pid), opts).unwrap().is_none() {
         assert!(
@@ -2182,7 +2338,7 @@ fn nopin_takeover_review_case() {
                 out.stderr_str()
             );
         }
-        rig.run_host(&host_request(W, P, ME)).unwrap();
+        rig.handles().run_host(&host_request(W, P, ME)).unwrap();
         assert_eq!(
             message_row(&rig, &row.id).fields.get("delivery_state"),
             Some(&text("ACKNOWLEDGED")),
@@ -2204,7 +2360,7 @@ fn nopin_takeover_review_case() {
             1,
             "wake={wake} recover={recover}: {prompts:?}"
         );
-        rig.run_host(&host_request(W, P, ME)).unwrap();
+        rig.handles().run_host(&host_request(W, P, ME)).unwrap();
         assert_eq!(
             message_row(&rig, &second).fields.get("delivery_state"),
             Some(&text("ACKNOWLEDGED")),
@@ -2351,7 +2507,7 @@ fn nopin_take_limit_four_retries_stop_once() {
             {
                 break;
             }
-            rig.run_host(&host_request(W, P, ME)).unwrap();
+            rig.handles().run_host(&host_request(W, P, ME)).unwrap();
         }
         assert_eq!(
             message_row(&rig, &second).fields.get("delivery_state"),
@@ -2403,7 +2559,7 @@ fn nopin_take_limit_four_retries_stop_once() {
                 out.stdout_str(),
                 out.stderr_str()
             );
-            rig.run_host(&host_request(W, P, ME)).unwrap();
+            rig.handles().run_host(&host_request(W, P, ME)).unwrap();
             assert_eq!(
                 message_row(&rig, &id).fields.get("delivery_state"),
                 Some(&text("ACKNOWLEDGED")),
@@ -2465,7 +2621,7 @@ fn nopin_takeover_runner_round() {
             if first_done && second_done {
                 break;
             }
-            rig.run_host(&host_request(W, P, ME)).unwrap();
+            rig.handles().run_host(&host_request(W, P, ME)).unwrap();
         }
         assert_eq!(
             message_row(&rig, &second).fields.get("delivery_state"),
@@ -2496,12 +2652,12 @@ fn nopin_takeover_session_run() {
         let (row, child) = crash_route_host(&rig, point, false);
         drop(child);
         let second = second_message(&rig);
-        rig.run_host(&host_request(W, P, ME)).unwrap();
+        rig.handles().run_host(&host_request(W, P, ME)).unwrap();
         // A dead send waits for its own due time. An unrelated message
         // may run while it waits, and the proof point never runs again.
         if !matches!(point, "routed" | "reply") {
             retry_when_due(&rig, &row.id);
-            rig.run_host(&host_request(W, P, ME)).unwrap();
+            rig.handles().run_host(&host_request(W, P, ME)).unwrap();
         }
         assert_eq!(
             message_row(&rig, &row.id).fields.get("delivery_state"),
@@ -2509,7 +2665,7 @@ fn nopin_takeover_session_run() {
             "{point}"
         );
         if message_row(&rig, &second).fields.get("delivery_state") != Some(&text("ACKNOWLEDGED")) {
-            rig.run_host(&host_request(W, P, ME)).unwrap();
+            rig.handles().run_host(&host_request(W, P, ME)).unwrap();
         }
         assert_eq!(
             message_row(&rig, &second).fields.get("delivery_state"),
@@ -2597,7 +2753,7 @@ fn nopin_takeover_agent_ask() {
             if first_done && asked_done {
                 break;
             }
-            rig.run_host(&host_request(W, P, ME)).unwrap();
+            rig.handles().run_host(&host_request(W, P, ME)).unwrap();
         }
         assert_eq!(
             message_row(&rig, &row.id).fields.get("delivery_state"),
@@ -2755,7 +2911,7 @@ fn nopin_runner_restart_mid_turn_goes_on() {
     retry_when_due(&rig, &row.id);
     // The agent's ordinary next session — not a repair step — runs the
     // message anew: told about the earlier try, it answers.
-    rig.run_host(&host_request(W, P, ME)).unwrap();
+    rig.handles().run_host(&host_request(W, P, ME)).unwrap();
     assert_eq!(
         message_row(&rig, &row.id).fields.get("delivery_state"),
         Some(&text("ACKNOWLEDGED"))
@@ -3249,7 +3405,7 @@ fn nopin_rootfail_typed_early_end_is_not_an_admission_death() {
             script.answer = "kept early answer".into();
         }
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rig.run_host(&host_request(W, P, ME))
+            rig.handles().run_host(&host_request(W, P, ME))
         }));
         assert!(
             stopped.is_err(),

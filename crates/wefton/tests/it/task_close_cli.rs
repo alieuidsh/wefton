@@ -794,6 +794,9 @@ fn task_list_shows_each_task_with_state_and_assignee() {
         if assignee != "-" {
             fields.insert("assignee".into(), text(assignee));
         }
+        if id == "task-b" {
+            fields.insert("second_look_of".into(), text("task-a"));
+        }
         store
             .insert(
                 "tasks",
@@ -832,6 +835,12 @@ fn task_list_shows_each_task_with_state_and_assignee() {
         stdout.contains("task-b") && stdout.contains("READY"),
         "the ready task is listed: {stdout}"
     );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.contains("task-b") && line.contains("(second look)")),
+        "{stdout}"
+    );
     let output = crate::harness::ext::wefton_command()
         .args([
             "task",
@@ -854,6 +863,7 @@ fn task_list_shows_each_task_with_state_and_assignee() {
     let parsed: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("list prints JSON");
     assert_eq!(parsed.as_array().map(Vec::len), Some(2), "{parsed}");
+    assert_eq!(parsed[1]["second_look_of"], "task-a");
 }
 
 #[test]
@@ -1037,6 +1047,29 @@ fn task_list_and_status_mark_answer_no_change() {
         human_line("task-done").contains("DONE (answer, no change"),
         "{human}"
     );
+
+    // Crossing the display cap must keep a page and disclose the omission.
+    for i in 0..20 {
+        store
+            .insert(
+                "tasks",
+                &InsertRecord {
+                    id: format!("task-extra-{i:02}"),
+                    fields: BTreeMap::from([
+                        ("projectId".into(), text(project)),
+                        ("state".into(), text("DONE")),
+                        ("answerNoChange".into(), JsonValue::Bool(true)),
+                    ]),
+                },
+            )
+            .unwrap();
+    }
+    let output = crate::harness::ext::run_wefton(dir.path(), &["status", "--json"]);
+    assert!(output.status.success(), "{}", output.stderr_str());
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["answerNoChange"].as_array().map(Vec::len), Some(20));
+    assert_eq!(status["taskTiersTruncated"], true);
+    assert_eq!(status["taskTiers"].as_array().map(Vec::len), Some(2));
 }
 
 #[test]

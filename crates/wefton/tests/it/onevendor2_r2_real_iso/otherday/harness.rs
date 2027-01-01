@@ -38,14 +38,24 @@ impl Process {
 
     fn status(&mut self, timeout: Duration) -> Option<ExitStatus> {
         let end = Instant::now() + timeout;
+        // Output goes to a file. Wait for this command's exit even when
+        // the runner it launched still has the file open. Only pin an
+        // unreaped child; try_wait below also handles interrupted polls.
+        if let Some(status) = self.child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if let Some(child) = wefton_testkit::testproc::pin_process(self.child.id()) {
+            child.wait(end.saturating_duration_since(Instant::now()));
+        }
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 return Some(status);
             }
-            if Instant::now() >= end {
+            let remaining = end.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
         }
     }
 

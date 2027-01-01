@@ -242,6 +242,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_trial_passing_check_becomes_required() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_with_test_sh("#!/bin/sh\nexit 0\n");
@@ -278,6 +279,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_trial_failing_check_needs_person() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_with_test_sh("#!/bin/sh\necho broken >&2\nexit 1\n");
@@ -349,6 +351,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_trials_selected_main_even_when_checkout_has_other_checks() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         for missing in [false, true] {
@@ -376,6 +379,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_reopen_retries_failed_trial() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_with_test_sh("#!/bin/sh\nexit 1\n");
@@ -406,6 +410,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_reopen_keeps_person_required_check() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_with_test_sh("#!/bin/sh\nexit 1\n");
@@ -457,6 +462,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_reopen_applies_rename() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_without_checks();
@@ -480,6 +486,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_reopen_refuses_creation_flags_with_commands() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_without_checks();
@@ -522,6 +529,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_checks_set_prunes_stale_trials() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_with_test_sh("#!/bin/sh\nexit 1\n");
@@ -571,6 +579,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_checks_show_lists_required_with_definitions() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_with_test_sh("#!/bin/sh\nexit 0\n");
@@ -594,6 +603,7 @@ mod trial {
     #[test]
     fn real_iso_checkfit_checks_show_after_set_and_missing_project() {
         if skip_unmapped_root() || !have_bwrap() {
+            eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
             return;
         }
         let fixture = fixture_without_checks();

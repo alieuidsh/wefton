@@ -303,7 +303,11 @@ fn parse_operation_args(argv: &[String]) -> Result<(SetupFrontArgs, Vec<String>)
                     ));
                 }
             }
-            "--provider" => {}
+            "--provider" => {
+                return Err(invalid(
+                    "unknown setup flag: --provider / 未知的設定旗標：--provider",
+                ));
+            }
             "--name" => args.name = Some(operation_value(flag, inline, &mut rest)?.to_string()),
             "--id" => args.id = Some(operation_value(flag, inline, &mut rest)?.to_string()),
             "--target" => {
@@ -630,13 +634,35 @@ fn first_use_plan(
                         )
                     })
                 });
-        if order.is_lt() || (order.is_eq() && !interrupted && !replaces) {
+        // A matching signed executable can be admitted directly; a receipt alone cannot prove it.
+        let reviewed = !replaces
+            && signed
+                .as_ref()
+                .is_none_or(|spec| !compare_for(id, &spec.version, current).is_gt())
+            && signed_list.is_some_and(|list| {
+                newest_fetched_program(data_dir, id).is_some_and(|(_, path)| {
+                    std::fs::File::open(path)
+                        .ok()
+                        .and_then(|mut file| super::startup_probe::hash_reader(&mut file).ok())
+                        .is_some_and(|hash| {
+                            list.block(id)
+                                .and_then(|block| {
+                                    block
+                                        .row_by_hash(&hash, target.os, target.arch)
+                                        .ok()
+                                        .flatten()
+                                })
+                                .is_some_and(|(listed, _)| listed == current)
+                        })
+                })
+            });
+        if reviewed || order.is_lt() || (order.is_eq() && !interrupted && !replaces) {
             return None;
         }
     }
     Some(FirstUsePlan {
         version,
-        url,
+        url: super::setup_fetch::download_address(&url).into_owned(),
         max_bytes,
         present,
         signed,
@@ -743,15 +769,20 @@ fn first_use_intent(selected: &str, plan: &FirstUsePlan) -> (String, String) {
         None => format!("設定：{selected} 沒有已安裝的已檢查副本。{fetching_zh}"),
     };
     let en =
-        format!("{en} Allow about 190 to 410 MB per vendor. Your own programs are not touched.");
-    let zh = format!("{zh}每家廠商約需下載 190 至 410 MB。您安裝的程式不會被更動。");
+        format!("{en} Allow about 60 to 565 MB per vendor. Your own programs are not touched.");
+    let zh = format!("{zh}每家廠商約需下載 60 至 565 MB。您安裝的程式不會被更動。");
     (en, zh)
 }
 
 /// The words when the planned download breaks off: what failed and why.
 /// A copy the transfer placed but admission refused says it was placed
 /// but is not used; every other failure installed nothing.
-fn first_use_failure(selected: &str, version: &str, error: &FetchError) -> (String, String) {
+fn first_use_failure(
+    data: &std::path::Path,
+    selected: &str,
+    version: &str,
+    error: &FetchError,
+) -> (String, String) {
     let placed = error.reason == FetchReason::AdmissionRefused;
     let en = if placed {
         format!(
@@ -775,7 +806,7 @@ fn first_use_failure(selected: &str, version: &str, error: &FetchError) -> (Stri
             error.reason.message_zh_tw()
         )
     };
-    super::setup_attempts::with_path_hint(selected, &en, &zh)
+    super::setup_attempts::with_path_hint(data, selected, &en, &zh)
 }
 
 /// The words when a fetched copy is not admitted for this run: only the
@@ -1691,6 +1722,7 @@ pub(crate) fn run_prepared(
         } else {
             paid.consent
         };
+        let phase = wefton_foundation::setup_timing::phase("setup_host_probe");
         let (mut host, _) = super::host_probe::run_prepared_probe(
             admission,
             ports.host_probe.as_ref(),
@@ -1699,6 +1731,7 @@ pub(crate) fn run_prepared(
             probe_actor,
             consent,
         )?;
+        drop(phase);
         let had_answers_file = paid.answers_path.is_some();
         // The answer was read once above; downstream takes None here, as
         // before (the front refuses a flag-to-answer binding it never had).
@@ -1785,6 +1818,7 @@ pub(crate) fn run_prepared(
                     }
                     let Ok(list) = snapshot.current(ports.clock.now()) else {
                         let (en, zh) = super::setup_attempts::with_path_hint(
+                            &context.data_dir,
                             selected,
                             "Setup needs a current verified release list.",
                             "設定需要有效的已驗證版本清單。",
@@ -1795,15 +1829,19 @@ pub(crate) fn run_prepared(
                     let signed = (snapshot.source
                         != wefton_contracts::runtime_list::refresh::ListSource::Floor)
                         .then_some(list);
-                    let Some(plan) = first_use_plan(
+                    let phase = wefton_foundation::setup_timing::phase("setup_first_use_plan");
+                    let plan = first_use_plan(
                         &fetch.table_text,
                         selected,
                         &context.data_dir,
                         signed,
                         ready.iter().copied().find(|entry| entry.id == *selected),
-                    ) else {
+                    );
+                    drop(phase);
+                    let Some(plan) = plan else {
                         if newest_present_fetched(&context.data_dir, selected).is_none() {
                             let (en, zh) = super::setup_attempts::with_path_hint(
+                                &context.data_dir,
                                 selected,
                                 "No approved download is available.",
                                 "沒有可供下載的已核准版本。",
@@ -1814,6 +1852,7 @@ pub(crate) fn run_prepared(
                     };
                     let (en, zh) = first_use_intent(selected, &plan);
                     let mut notice_error = None;
+                    let phase = wefton_foundation::setup_timing::phase("setup_first_use_fetch");
                     let result = first_use_execute(
                         fetch,
                         selected,
@@ -1834,13 +1873,19 @@ pub(crate) fn run_prepared(
                         },
                         consent,
                     );
+                    drop(phase);
                     if let Some(error) = notice_error {
                         return Err(error);
                     }
                     match result {
                         Ok(outcome) => fetch_outcome.push(outcome),
                         Err(error) => {
-                            let (en, zh) = first_use_failure(selected, &plan.version, &error);
+                            let (en, zh) = first_use_failure(
+                                &context.data_dir,
+                                selected,
+                                &plan.version,
+                                &error,
+                            );
                             let _ = writeln!(stderr, "{}", wefton_cli::ui_text::pick(&en, &zh));
                         }
                     }
@@ -1856,6 +1901,7 @@ pub(crate) fn run_prepared(
                 timeout: probe.timeout,
                 windows_rules: false,
             };
+            let phase = wefton_foundation::setup_timing::phase("setup_fetched_admission");
             fills = admit_fetched_trees(
                 &ready,
                 &fetch_outcome,
@@ -1866,7 +1912,9 @@ pub(crate) fn run_prepared(
                 &context.data_dir,
                 consent,
             );
+            drop(phase);
         }
+        let _phase = wefton_foundation::setup_timing::phase("setup_front_tail");
         let explicit_review = args.review.is_some()
             || matches!(&answers, JsonValue::Object(map) if map.contains_key("review"));
         let explicit_allow_api_key =
@@ -2095,10 +2143,30 @@ pub(crate) fn run_prepared(
                 || newest_present_fetched(&context.data_dir, &row.runtime).is_some()
         });
     }
-    if !terminal {
-        for line in host.stderr_lines() {
+    let cached_offline = host.list.as_ref().is_some_and(|list| {
+        matches!(
+            list.source,
+            wefton_contracts::runtime_list::refresh::ListSource::Cached
+                | wefton_contracts::runtime_list::refresh::ListSource::Embedded
+        ) && list
+            .notice
+            .as_ref()
+            .is_some_and(|(reason, _)| *reason == wefton_contracts::runtime_list::LIST_OFFLINE)
+    });
+    for (index, mut line) in host.stderr_lines().into_iter().enumerate() {
+        if index == 0 && cached_offline {
+            let command = wefton_foundation::next_command::command(&[
+                "setup".into(),
+                "--data-dir".into(),
+                context.data_dir.to_string_lossy().into_owned(),
+            ]);
+            line = line.replace("wefton setup", &command);
+        }
+        if !terminal || (index == 0 && cached_offline) {
             let _ = writeln!(stderr, "{line}");
         }
+    }
+    if !terminal {
         // A fetched copy setup admitted says so on its (b) line below; a
         // fetched copy with no fill says so here instead, so "in use" is
         // only ever claimed for an admitted copy. Stderr, with the other
@@ -2274,7 +2342,7 @@ pub(crate) fn run_prepared(
             Some(Err(error)) => {
                 let _ = writeln!(
                     stderr,
-                    "warning: login resume unit not installed: {} / 警告：未能安裝登入恢復單元：{}",
+                    "warning: login resume setup did not finish: {} / 警告：登入恢復設定未完成：{}",
                     error.message, error.message
                 );
                 None
@@ -2300,6 +2368,14 @@ pub(crate) fn run_prepared(
     // revocation says plainly that paid use is off and how to turn it on.
     #[cfg(target_os = "linux")]
     if args.confirm && status == 0 && answer_is_off(&input.answers) {
+        if super::paid_models::untypeable(&context.data_dir) {
+            use super::paid_models::{RENAME_DATA_DIR, RENAME_DATA_DIR_ZH};
+            let _ = writeln!(
+                stderr,
+                "Paid use turned off for this folder. {RENAME_DATA_DIR} / 已關閉此資料夾的按量付費。{RENAME_DATA_DIR_ZH}"
+            );
+            return Ok(status);
+        }
         let line = super::paid_models::setup_pi_line(&context.data_dir);
         let _ = writeln!(
             stderr,

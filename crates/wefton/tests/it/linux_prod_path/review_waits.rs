@@ -188,7 +188,11 @@ fn real_iso_a_review_without_a_seat_starts_when_one_appears() {
     words.extend(["--project", PROJECT, "--actor", &actor]);
     words.extend(["--reviewer", &crev]);
     let (ok, said) = run.command(&words);
-    assert!(!ok && said.contains("waits"), "{said}{}", run.picture());
+    assert!(
+        ok && !said.contains("error:") && said.contains("seat"),
+        "{said}{}",
+        run.picture()
+    );
     assert!(
         run.rows("tasks")
             .iter()
@@ -222,7 +226,11 @@ fn real_iso_a_review_waits_for_a_held_seat_and_starts_when_it_comes_free() {
     let mut words = vec!["review", "assign", "--task", &task];
     words.extend(["--project", PROJECT, "--actor", &actor]);
     words.extend(["--reviewer", &rev]);
-    run.typed(&words);
+    let (ok, receipt) = run.command(&words);
+    assert!(
+        ok && !receipt.contains("has no effort set") && !receipt.contains("unresolved_effort"),
+        "{receipt}"
+    );
     not_reviewed(&run, &actor, &task);
     lift(&run, &actor);
     run.passed(&task);
@@ -466,8 +474,8 @@ fn real_iso_probe_second_vendor_without_seat_never_assigns_same() {
     sign_in_muse(&run);
     let (ok, said) = run.command(&words);
     assert!(
-        !ok,
-        "same vendor assigned unanswered: {said}{}",
+        ok && !said.contains("error:"),
+        "expected a seat wait: {said}{}",
         run.picture()
     );
     assert!(
@@ -578,6 +586,10 @@ fn real_iso_dispatch_launch_runs_reviewer_after_yes() {
 /// reviewer's `dispatch launch` staged loses the launch's first publish;
 /// the installed launch runs again on the fresh head: one reviewer start,
 /// no raw store text, both links in the chain.
+/// Needs the `test-runtime` hooks in the driven binary (the staging pause
+/// answers `WEFTON_TEST_DISPATCH_STAGE_PAUSE` only then; without them no
+/// `staged` file is ever written), so the test exists only with it.
+#[cfg(feature = "test-runtime")]
 #[test]
 fn real_iso_dispatch_launch_rival_chain_move_starts_once() {
     let mut run = start();
@@ -639,6 +651,9 @@ fn real_iso_dispatch_launch_rival_chain_move_starts_once() {
     let rival_root = run.root.clone();
     let rival_pause = pause.clone();
     let rival_task = task.clone();
+    // When launch returns, no later stage can race this command. Wake the
+    // rival even on early refusal so the assertions report the CLI output.
+    let (launch, finished) = std::sync::mpsc::channel::<()>();
     let rival = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while !rival_pause.join("staged").exists() {
@@ -646,7 +661,12 @@ fn real_iso_dispatch_launch_rival_chain_move_starts_once() {
                 std::time::Instant::now() < deadline,
                 "the launch never staged its seal"
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            if !matches!(
+                finished.recv_timeout(Duration::from_millis(10)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
         }
         let mut services = compose(&rival_root);
         let inputs = services.state_inputs().unwrap();
@@ -703,6 +723,7 @@ fn real_iso_dispatch_launch_rival_chain_move_starts_once() {
     let (ok, said) = run.command_with(&words, |command| {
         command.env("WEFTON_TEST_DISPATCH_STAGE_PAUSE", &pause);
     });
+    drop(launch);
     rival.join().unwrap();
     assert!(
         pause.join("staged").exists(),
@@ -906,7 +927,11 @@ fn real_iso_probe_no_seat_answer_tells_the_seat_command() {
     // After the answer the same ask names the seat command, and the
     // leader's inbox holds it: a new kind of notice is told.
     let (ok, said) = run.command(&words);
-    assert!(!ok, "assigned with no seat: {said}{}", run.picture());
+    assert!(
+        ok && !said.contains("error:"),
+        "expected a wait with no seat: {said}{}",
+        run.picture()
+    );
     let spawn = backticked(&said, "wefton agent spawn ");
     assert!(
         run.rows("messages")
@@ -981,7 +1006,11 @@ fn real_iso_walk_one_vendor_answer_second_vendor_restart_to_merged() {
     );
     sign_in_muse(&run);
     let (ok, said) = run.command(&words);
-    assert!(!ok, "assigned with no seat: {said}{}", run.picture());
+    assert!(
+        ok && !said.contains("error:"),
+        "expected a wait with no seat: {said}{}",
+        run.picture()
+    );
     // The answer with no seat anywhere names the author's seat
     // command; the second vendor's seat command went to the inbox with
     // it (line 3's seat tell beside line 5). The leader takes the

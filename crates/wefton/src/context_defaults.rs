@@ -181,12 +181,26 @@ pub fn project_for_dir(data_dir: &Path, cwd: &Path) -> Result<ProjectGuess, Weft
         return Ok(ProjectGuess::NotFound);
     };
     let root = read_only_store(&pin, data_dir.to_path_buf());
+    let candidates = |store: &dyn StorePort, collection: &str| match store.list_bounded(
+        collection,
+        &|_| true,
+        4096,
+        4096,
+    )? {
+        wefton_state_ports::store::Bounded::Complete(rows) => Ok(rows),
+        wefton_state_ports::store::Bounded::Exceeded { .. } => Err(usage_error(pick(
+            "Project lookup limit reached. Specify --project <id>.",
+            "已達專案查找上限，請指定 --project <識別碼>。",
+        ))),
+    };
     let mut best: Option<(usize, Vec<String>)> = None;
-    for project in root.list("projects", &|_| true)? {
+    for project in candidates(&root, "projects")? {
         let mut paths: Vec<String> = stored_text(&project.fields, "repo").into_iter().collect();
+        // The first copy is published on the project before any agent has a seat.
+        paths.extend(stored_text(&project.fields, "worktree"));
         let project_dir = data_dir.join("projects").join(&project.id);
         if wefton_foundation::core_ids::validate_id(&project.id).is_ok() && project_dir.is_dir() {
-            let agents = read_only_store(&pin, project_dir).list("agents", &|_| true)?;
+            let agents = candidates(&read_only_store(&pin, project_dir), "agents")?;
             paths.extend(
                 agents
                     .iter()

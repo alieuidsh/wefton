@@ -390,7 +390,7 @@ fn audit_segments_part(
             ok: true,
             field: JsonValue::Object(BTreeMap::from([(
                 "skipped".into(),
-                JsonValue::String(error.message),
+                JsonValue::String(sweep_skip(error.message)),
             )])),
         },
         Err(error) => SubPart::Done {
@@ -424,13 +424,27 @@ fn audit_index_part(data_dir: &Path, dry_run: bool) -> SubPart {
     }
 }
 
+// The pinned sweep supplies text with the affected path. Keep the original
+// detail and translate the reason without splitting paths at punctuation.
+#[cfg(target_os = "linux")]
+fn sweep_skip(note: String) -> String {
+    let reason = if note.ends_with(" is a symlink") {
+        "這是符號連結，已略過"
+    } else if note == "the data folder is not ours" {
+        "資料夾不屬於目前的使用者，已略過"
+    } else {
+        "無法清理此項目，已略過"
+    };
+    format!("{note} / {reason}")
+}
+
 #[cfg(target_os = "linux")]
 fn skipped_retention_branch(branch: &str, error: &std::io::Error) -> SubPart {
     let mut fields = BTreeMap::from([("pruned".into(), number(0)), ("kept".into(), number(0))]);
     if error.kind() != std::io::ErrorKind::NotFound {
         fields.insert(
             "skipped".into(),
-            JsonValue::String(format!("{branch}: {error}")),
+            JsonValue::String(sweep_skip(format!("{branch}: {error}"))),
         );
     }
     SubPart::Done {
@@ -504,7 +518,10 @@ fn dispatcher_part(
             }
         }
         Err(error) if error.message.contains("is a symlink") => {
-            fields.insert("skipped".into(), JsonValue::String(error.message));
+            fields.insert(
+                "skipped".into(),
+                JsonValue::String(sweep_skip(error.message)),
+            );
             SubPart::Done {
                 ok: true,
                 field: JsonValue::Object(fields),
@@ -578,7 +595,7 @@ fn owned_verify_logs(
             }
         }
         Err(_) => {
-            problems.push("the project list is unreadable; check logs stay".into());
+            problems.push("the project list is unreadable; check logs stay / 無法讀取專案清單，已保留檢查記錄".into());
             return (owned, problems);
         }
     }
@@ -588,7 +605,7 @@ fn owned_verify_logs(
             Ok(rows) => rows,
             Err(_) => {
                 problems.push(format!(
-                    "the task records below {} are unreadable; check logs stay",
+                    "the task records below {} are unreadable; check logs stay / 無法讀取此資料夾下的任務資料，已保留檢查記錄",
                     dir.strip_prefix(data_dir).unwrap_or(&dir).display()
                 ));
                 continue;
@@ -660,10 +677,12 @@ fn sweep_branch_pinned(
         live: &|_: &str| false,
     };
     let counts = sweep_pinned(root, &[relative], &rules, dry_run);
-    let mut skipped = counts.skipped.join("; ");
-    if skipped.is_empty() {
-        skipped = String::new();
-    }
+    let skipped = counts
+        .skipped
+        .into_iter()
+        .map(sweep_skip)
+        .collect::<Vec<_>>()
+        .join("; ");
     SweepReport {
         removed: counts.removed,
         kept: counts.kept,
@@ -700,7 +719,7 @@ fn sweep_dir(
     };
     if pin.check().is_err() {
         report.failed += 1;
-        report.skipped = Some("the data folder changed under the sweep; nothing was judged".into());
+        report.skipped = Some("the data folder changed under the sweep; nothing was judged / 清理期間資料夾已變更，未判定任何項目".into());
         return report;
     }
     let root = pin.path().join(relative);
@@ -714,7 +733,7 @@ fn sweep_dir(
     };
     if root_meta.file_type().is_symlink() {
         report.skipped = Some(format!(
-            "{relative} is a symlink; nothing below a link is deleted"
+            "{relative} is a symlink; nothing below a link is deleted / 這是符號連結，未刪除連結下的任何項目"
         ));
         return report;
     }
@@ -1044,7 +1063,7 @@ fn index_part(root: &RetentionDir, data_dir: &Path, now: SystemTime, dry_run: bo
         let repo = match index.dir(&name) {
             Ok(repo) => repo,
             Err(error) => {
-                skipped.push(format!("index/{name}: {error}"));
+                skipped.push(sweep_skip(format!("index/{name}: {error}")));
                 continue;
             }
         };
@@ -1061,7 +1080,7 @@ fn index_part(root: &RetentionDir, data_dir: &Path, now: SystemTime, dry_run: bo
             }
             Err(error) => {
                 failed |= !error.message.contains("is a symlink");
-                skipped.push(format!("index/{name}: {}", error.message));
+                skipped.push(sweep_skip(format!("index/{name}: {}", error.message)));
             }
         }
     }
@@ -1372,4 +1391,19 @@ pub fn installed_steps() -> Vec<Box<dyn MaintenanceStep>> {
         wefton_maintenance::ops_integration_branches::IntegrationBranchesStep,
     ));
     steps
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn sweep_skip_explains_links_in_both_languages() {
+    let folder = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing", folder.path().join("tmp")).unwrap();
+    let root = RetentionDir::open(folder.path()).unwrap();
+    let report = sweep_branch_pinned(&root, "tmp", &allows_tmp, None, true);
+    let note = report.skipped.unwrap();
+    assert!(
+        note.contains("tmp is a symlink") && note.contains("符號連結"),
+        "{note}"
+    );
+    assert!(sweep_skip("the data folder is not ours".into()).contains("不屬於"));
 }

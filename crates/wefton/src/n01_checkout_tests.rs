@@ -304,6 +304,15 @@ fn race_target_accepts_relative_paths_only() {
 }
 
 #[test]
+fn promotion_disables_hooks_with_the_host_null_device() {
+    assert_eq!(disabled_hooks_config(true).unwrap(), "core.hooksPath=NUL");
+    assert_eq!(
+        disabled_hooks_config(false).unwrap(),
+        "core.hooksPath=/dev/null"
+    );
+}
+
+#[test]
 fn hooks_config_value_passes_clean_paths_and_fails_closed() {
     let value = hooks_config_value(Path::new("/tmp/wefton-hooks-1")).unwrap();
     assert!(value.starts_with("core.hooksPath="));

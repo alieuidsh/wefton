@@ -16,6 +16,7 @@ import sys
 import tempfile
 
 import leak_scan
+import public_ci
 from release_git import git
 from tracked_file import read_tracked
 
@@ -74,6 +75,11 @@ PATH_TOKEN = re.compile(r'(?<![\w.-])[\w.-]+(?:/[\w.-]+)+/?')
 LINK = re.compile(r'\]\(\s*<?([^)\s>]+)')
 
 
+def public_entries(source, skipped):
+    excluded = skipped + ['release-private']
+    return [row for row in source if not leak_scan.excluded(os.fsdecode(row[0]), excluded)]
+
+
 def check_documents(files, removed):
     """Relative document links resolve, and no file names a left-out file."""
     names = {os.fsdecode(name) for name, _, _ in files}
@@ -100,18 +106,6 @@ def check_documents(files, removed):
         for found in sorted(tokens & gone):
             problems.append(f'{name}: names a left-out file / 引用了未匯出的檔案: {found}')
     return problems
-
-
-def check_build(work):
-    """Build the program from the exported tree, outside of it."""
-    cargo = os.environ.get('WEFTON_CARGO', 'cargo')
-    with tempfile.TemporaryDirectory(prefix='wefton-export-build-') as target:
-        env = dict(os.environ)
-        env.setdefault('CARGO_TARGET_DIR', target)
-        result = subprocess.run([cargo, 'build', '--locked', '-p', 'wefton'], cwd=work,
-                                env=env, stdout=sys.stderr)
-    if result.returncode:
-        raise Rejection('the exported tree does not build / 匯出的原始碼無法建置')
 
 
 def write_files(work, files, wanted):
@@ -161,8 +155,10 @@ def export(root, destination, build=True):
     git(root, 'diff', '--cached', '--quiet', '--no-ext-diff', revision, '--')
     words, skipped = leak_scan.load_private(root)
     source = entries_of(root, revision)
-    wanted = [row for row in source
-              if not leak_scan.excluded(os.fsdecode(row[0]), skipped + ['release-private'])]
+    needs_ci = any(row[0] in (b'Cargo.toml', b'.github/workflows/ci.yml') for row in source)
+    if needs_ci and sys.platform != 'linux':
+        raise Rejection('public CI requires Linux / 公開版本檢查需要 Linux')
+    wanted = public_entries(source, skipped)
     removed = sorted({os.fsdecode(row[0]) for row in source} -
                      {os.fsdecode(row[0]) for row in wanted})
     # A left-out folder may be named without any file in it.
@@ -188,6 +184,15 @@ def export(root, destination, build=True):
             print('\n'.join(problems[:40]), file=sys.stderr)
             raise Rejection(f'{len(problems)} document problems / {len(problems)} 個文件問題')
         git(work, 'commit', '-q', '--allow-empty', '-m', 'Initial public release', identity=who)
+        if needs_ci:
+            try:
+                public_ci.check(work, build)
+            except subprocess.TimeoutExpired as exc:
+                raise Rejection(f'public CI TIMEOUT {exc.cmd} / 公開版本檢查逾時') from exc
+            except subprocess.CalledProcessError as exc:
+                raise Rejection(f'public CI failed {exc.cmd} / 公開版本檢查失敗') from exc
+            except OSError as exc:
+                raise Rejection('public CI failed / 公開版本檢查失敗') from exc
         if git(work, 'rev-parse', 'HEAD^{tree}').strip() != tree:
             raise Rejection('committed tree changed / 提交的樹已變更')
         # Git status also checks modes and extra files. Compare raw bytes
@@ -196,10 +201,6 @@ def export(root, destination, build=True):
                 any(read_tracked(work, os.fsdecode(name), mode) != data
                     for name, mode, data in files)):
             raise Rejection('export files changed / 匯出檔案已變更')
-        if build and (work / 'Cargo.toml').exists():
-            check_build(work)
-            if git(work, 'status', '--porcelain', '--untracked-files=all'):
-                raise Rejection('the build changed exported files / 建置改動了匯出的檔案')
         publish(work, destination)
     except BaseException:
         shutil.rmtree(work)
@@ -211,7 +212,7 @@ def main():
     parser = argparse.ArgumentParser(description='Export release / 匯出發行版本')
     parser.add_argument('--root', type=pathlib.Path, default=pathlib.Path.cwd())
     parser.add_argument('--no-build', action='store_true',
-                        help='skip building the exported tree / 不建置匯出的原始碼')
+                        help='skip the extra program build only; public CI still runs')
     parser.add_argument('destination', type=pathlib.Path)
     args = parser.parse_args()
     try:

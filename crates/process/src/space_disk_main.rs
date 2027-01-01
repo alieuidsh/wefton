@@ -9,7 +9,7 @@
 //! walk; exceeding either marks the result unconfirmed instead of a number.
 
 use std::collections::{BTreeMap, HashSet};
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "linux")))]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -59,6 +59,7 @@ pub struct DiskUsage {
     pub total_allocated: u64,
     pub total_logical: u64,
     pub by_kind: BTreeMap<String, KindUsage>,
+    pub entries: u64,
     pub unreadable_entries: u64,
     pub links_skipped: u64,
     pub capped: bool,
@@ -68,59 +69,6 @@ pub struct DiskUsage {
 struct Identity {
     device: u64,
     index: u64,
-}
-
-#[cfg(windows)]
-fn identity_of(_meta: &std::fs::Metadata) -> Option<Identity> {
-    // Stable std exposes no file index on `Metadata` (the by-handle APIs
-    // are unstable); the Linux half is this goal's scope, so Windows skips
-    // hard-link dedupe and counts every link.
-    None
-}
-
-#[cfg(not(any(unix, windows)))]
-fn identity_of(_meta: &std::fs::Metadata) -> Option<Identity> {
-    None
-}
-
-/// True when this entry's bytes should be charged: the first visit of an
-#[cfg(not(unix))]
-/// identity, or always when the platform reports no identity.
-fn first_visit(seen: &mut HashSet<Identity>, meta: &std::fs::Metadata) -> bool {
-    match identity_of(meta) {
-        Some(identity) => seen.insert(identity),
-        None => true,
-    }
-}
-
-#[cfg(windows)]
-fn allocated_of(meta: &std::fs::Metadata) -> u64 {
-    // Stable std exposes no allocation size on Windows; the Linux half is
-    // this goal's scope, so report the logical size there.
-    meta.len()
-}
-
-#[cfg(not(any(unix, windows)))]
-fn allocated_of(meta: &std::fs::Metadata) -> u64 {
-    meta.len()
-}
-
-#[cfg(not(unix))]
-/// True for entries the walk must never descend into or resolve.
-fn is_link(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        meta.file_attributes() & REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
 }
 
 /// An unreadable entry: counted, and the kind plus the whole walk marked
@@ -144,6 +92,29 @@ fn charge(usage: &mut DiskUsage, kind: &str, allocated: u64, logical: u64, parti
 /// longest prefix wins for nested roots; every other rule is documented on
 /// the module.
 pub fn walk_roots(roots: &[DiskRoot], deadline: std::time::Instant) -> DiskUsage {
+    walk_capped(roots, deadline, ENTRY_CAP)
+}
+
+pub(super) fn walk_capped(
+    roots: &[DiskRoot],
+    deadline: std::time::Instant,
+    cap: usize,
+) -> DiskUsage {
+    let mut usage = DiskUsage {
+        status: DiskStatus::Complete,
+        total_allocated: 0,
+        total_logical: 0,
+        by_kind: BTreeMap::new(),
+        entries: 0,
+        unreadable_entries: 0,
+        links_skipped: 0,
+        capped: false,
+    };
+    let cap = cap.min(ENTRY_CAP);
+    if roots.len() > cap || std::time::Instant::now() >= deadline {
+        unconfirmed(&mut usage);
+        return usage;
+    }
     let mut ordered: Vec<&DiskRoot> = roots.iter().collect();
     ordered.sort_by(|a, b| {
         b.path
@@ -152,19 +123,14 @@ pub fn walk_roots(roots: &[DiskRoot], deadline: std::time::Instant) -> DiskUsage
             .cmp(&a.path.components().count())
             .then_with(|| a.kind.cmp(&b.kind))
     });
-    let mut usage = DiskUsage {
-        status: DiskStatus::Complete,
-        total_allocated: 0,
-        total_logical: 0,
-        by_kind: BTreeMap::new(),
-        unreadable_entries: 0,
-        links_skipped: 0,
-        capped: false,
-    };
     #[cfg(unix)]
     by_descriptor::count(&mut usage, &ordered, deadline);
-    #[cfg(not(unix))]
-    by_path(&mut usage, &ordered, deadline);
+    #[cfg(windows)]
+    by_handle::count(&mut usage, &ordered, deadline, cap, |root| {
+        wefton_host_state::fs_boundary::DiskEntry::root(&root.path, deadline).ok()
+    });
+    #[cfg(not(any(unix, windows)))]
+    unconfirmed(&mut usage);
     usage
 }
 
@@ -173,6 +139,7 @@ pub fn walk_roots(roots: &[DiskRoot], deadline: std::time::Instant) -> DiskUsage
 fn unconfirmed(usage: &mut DiskUsage) {
     usage.status = DiskStatus::Unconfirmed;
     usage.capped = true;
+    usage.entries = 0;
     usage.total_allocated = 0;
     usage.total_logical = 0;
     usage.by_kind.clear();
@@ -263,60 +230,235 @@ mod by_descriptor {
     }
 }
 
-#[cfg(not(unix))]
-fn by_path(usage: &mut DiskUsage, ordered: &[&DiskRoot], deadline: std::time::Instant) {
-    let mut seen: HashSet<Identity> = HashSet::new();
-    let mut visited: usize = 0;
-    for root in ordered {
-        let mut stack = vec![root.path.clone()];
-        while let Some(path) = stack.pop() {
-            if std::time::Instant::now() >= deadline || visited >= ENTRY_CAP {
+/// Depth first. Only the current directory chain and the bounded set of
+/// charged identities survive a visit, even in a million-entry directory.
+#[cfg(any(windows, test))]
+mod by_handle {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::time::Instant;
+
+    pub(super) enum Info {
+        Directory(Identity),
+        File(Identity, u64),
+        Link(u64),
+    }
+
+    pub(super) trait Entry: Sized {
+        fn info(&self) -> Option<Info>;
+        fn children(&self, visit: &mut dyn FnMut(&OsStr) -> bool) -> bool;
+        fn open(&self, name: &OsStr) -> Option<Self>;
+    }
+
+    #[cfg(windows)]
+    impl Entry for wefton_host_state::fs_boundary::DiskEntry {
+        fn info(&self) -> Option<Info> {
+            use std::os::windows::fs::MetadataExt;
+            const REPARSE_POINT: u32 = 0x400;
+            let meta = self.metadata().ok()?;
+            if meta.file_attributes() & REPARSE_POINT != 0 {
+                return Some(Info::Link(meta.len()));
+            }
+            let id = self.identity().ok()?;
+            let identity = Identity {
+                device: id.device,
+                index: id.inode,
+            };
+            Some(if meta.is_dir() {
+                Info::Directory(identity)
+            } else {
+                Info::File(identity, meta.len())
+            })
+        }
+
+        fn open(&self, name: &OsStr) -> Option<Self> {
+            self.child(name).ok()
+        }
+
+        fn children(&self, visit: &mut dyn FnMut(&OsStr) -> bool) -> bool {
+            self.visit_children(visit).is_ok()
+        }
+    }
+
+    struct Walk {
+        seen: HashSet<Identity>,
+        left: usize,
+        deadline: Instant,
+    }
+
+    impl Walk {
+        fn visit<E: Entry>(
+            &mut self,
+            usage: &mut DiskUsage,
+            kind: &str,
+            entry: Option<E>,
+            depth: usize,
+        ) -> bool {
+            if self.left == 0 || Instant::now() >= self.deadline {
+                return false;
+            }
+            // Failed opens cost an attempt too, but only successfully
+            // inspected entries can appear in the reported count.
+            self.left -= 1;
+            let Some((entry, info)) = entry.and_then(|e| e.info().map(|info| (e, info))) else {
+                mark_partial(usage, kind);
+                return Instant::now() < self.deadline;
+            };
+            if Instant::now() >= self.deadline {
+                return false;
+            }
+            usage.entries += 1;
+            match info {
+                Info::Link(bytes) => {
+                    usage.links_skipped += 1;
+                    charge(usage, kind, bytes, bytes, false);
+                }
+                Info::File(id, bytes) if self.seen.insert(id) => {
+                    // Preserve the Windows estimate in logical bytes.
+                    charge(usage, kind, bytes, bytes, false);
+                }
+                Info::Directory(id) if self.seen.insert(id) => {
+                    let mut keep = true;
+                    let complete = entry.children(&mut |name| {
+                        keep = self.left > 0
+                            && depth < super::super::MAX_WALK_DEPTH
+                            && Instant::now() < self.deadline
+                            && self.visit(usage, kind, entry.open(name), depth + 1);
+                        keep
+                    });
+                    if !keep {
+                        return false;
+                    }
+                    if !complete {
+                        mark_partial(usage, kind);
+                    }
+                }
+                _ => {}
+            }
+            Instant::now() < self.deadline
+        }
+    }
+
+    pub(super) fn count<E: Entry>(
+        usage: &mut DiskUsage,
+        roots: &[&DiskRoot],
+        deadline: Instant,
+        cap: usize,
+        mut open: impl FnMut(&DiskRoot) -> Option<E>,
+    ) {
+        let mut walk = Walk {
+            seen: HashSet::new(),
+            left: cap,
+            deadline,
+        };
+        for root in roots {
+            if walk.left == 0
+                || Instant::now() >= deadline
+                || !walk.visit(usage, &root.kind, open(root), 0)
+            {
                 return unconfirmed(usage);
             }
-            visited += 1;
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
-                Err(_) => {
-                    mark_partial(usage, &root.kind);
-                    continue;
-                }
-            };
-            if is_link(&meta) {
-                // Never follow: charge the link entry itself only.
-                usage.links_skipped += 1;
-                if first_visit(&mut seen, &meta) {
-                    charge(usage, &root.kind, allocated_of(&meta), meta.len(), false);
-                }
-                continue;
-            }
-            if meta.is_dir() {
-                // Roots walk longest first, so a directory seen before belongs
-                // to an already-walked longer root: skipping it keeps nested
-                // roots from double-walking the child subtree (bytes, links,
-                // unreadable entries and the entry cap alike).
-                if !first_visit(&mut seen, &meta) {
-                    continue;
-                }
-                let entries = match std::fs::read_dir(&path) {
-                    Ok(entries) => entries,
-                    Err(_) => {
-                        mark_partial(usage, &root.kind);
-                        continue;
-                    }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        struct Folder<'a> {
+            opened: &'a Cell<usize>,
+            width: usize,
+            number: usize,
+        }
+
+        impl Entry for Folder<'_> {
+            fn info(&self) -> Option<Info> {
+                let id = Identity {
+                    device: 1,
+                    index: 2,
                 };
-                for entry in entries {
-                    match entry {
-                        Ok(entry) => stack.push(entry.path()),
-                        Err(_) => {
-                            mark_partial(usage, &root.kind);
-                        }
-                    }
+                match self.number {
+                    0 => Some(Info::Directory(Identity {
+                        device: 1,
+                        index: 1,
+                    })),
+                    1 => None,
+                    2 => Some(Info::Link(3)),
+                    _ => Some(Info::File(id, 7)),
                 }
-                continue;
             }
-            if meta.is_file() && first_visit(&mut seen, &meta) {
-                charge(usage, &root.kind, allocated_of(&meta), meta.len(), false);
+
+            fn open(&self, _: &OsStr) -> Option<Self> {
+                self.opened.set(self.opened.get() + 1);
+                Some(Self {
+                    number: self.opened.get(),
+                    ..*self
+                })
             }
+
+            fn children(&self, visit: &mut dyn FnMut(&OsStr) -> bool) -> bool {
+                assert_eq!(self.number, 0, "a link or file was entered");
+                (0..self.width).all(|_| visit(OsStr::new("entry")))
+            }
+        }
+
+        #[test]
+        fn handle_walk_stops_inside_a_wide_listing_and_charges_only_readable_entries() {
+            let root = DiskRoot {
+                kind: KIND_WORK.into(),
+                path: PathBuf::new(),
+            };
+            let opened = Cell::new(0);
+            let measure = |width, deadline| {
+                opened.set(0);
+                let mut usage = walk_roots(&[], Instant::now() + Duration::from_secs(30));
+                count(&mut usage, &[&root], deadline, 5, |_| {
+                    Some(Folder {
+                        opened: &opened,
+                        width,
+                        number: 0,
+                    })
+                });
+                usage
+            };
+            let future = Instant::now() + Duration::from_secs(30);
+            let over = measure(1_000_000, future);
+            assert_eq!(opened.get(), 4, "the fifth child must not even be opened");
+            assert_eq!(over.status, DiskStatus::Unconfirmed);
+            assert!(over.capped && over.by_kind.is_empty() && over.total_logical == 0);
+            let exact_fit = measure(4, future);
+            assert_eq!(exact_fit.status, DiskStatus::Partial);
+            assert_eq!((exact_fit.entries, exact_fit.unreadable_entries), (4, 1));
+            assert_eq!((exact_fit.links_skipped, exact_fit.total_logical), (1, 10));
+            assert_eq!(measure(4, Instant::now()).status, DiskStatus::Unconfirmed);
+            assert_eq!(opened.get(), 0);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn handle_walk_cannot_be_redirected_by_replacing_an_open_folder() {
+            use wefton_host_state::fs_boundary::DiskEntry;
+            let temp = tempfile::tempdir().unwrap();
+            let root = DiskRoot {
+                kind: KIND_WORK.into(),
+                path: temp.path().join("work"),
+            };
+            std::fs::create_dir(&root.path).unwrap();
+            std::fs::write(root.path.join("file"), b"old").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut usage = walk_roots(&[], deadline);
+            count(&mut usage, &[&root], deadline, 5, |root| {
+                let held = DiskEntry::root(&root.path, deadline).unwrap();
+                std::fs::rename(&root.path, temp.path().join("moved")).unwrap();
+                std::fs::create_dir(&root.path).unwrap();
+                std::fs::write(root.path.join("file"), b"replacement").unwrap();
+                Some(held)
+            });
+            assert_eq!(usage.status, DiskStatus::Complete);
+            assert_eq!(usage.total_logical, 3);
+            assert_eq!(walk_roots(&[root], deadline).total_logical, 11);
         }
     }
 }
@@ -332,7 +474,7 @@ pub fn enforcement_total(last_two: &[DiskUsage]) -> Option<u64> {
     Some(totals.fold(first, u64::max))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "linux")))]
 mod tests {
     use super::*;
 
@@ -373,10 +515,7 @@ mod tests {
         std::time::Instant::now() + std::time::Duration::from_secs(60)
     }
 
-    // Unix-only: hard-link identity dedupe needs file indexes, which stable
-    // std does not expose on Windows (identity_of returns None there, so
-    // every link counts and nested roots double-walk).
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn hardlinks_and_nested_roots_count_once_under_longest_prefix() {
         let temp = TempDir::new("dedupe");
@@ -557,6 +696,7 @@ mod tests {
             total_allocated: total,
             total_logical: total,
             by_kind: BTreeMap::new(),
+            entries: 0,
             unreadable_entries: 0,
             links_skipped: 0,
             capped: false,

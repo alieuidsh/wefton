@@ -28,11 +28,23 @@ fn raising_the_count_releases_the_hold(accounts: &[&str]) {
         .unwrap();
     }
     daily_count(&h, 1);
+    let preview = || h.set.handles().check_seat_start(PROJECT, WORKER).unwrap();
+    use wefton_feature_ports::sessions::SeatStartStatus;
     // One turn for every account there is, and one where there is none.
     for turn in 0..accounts.len().max(1) {
+        if accounts.len() > 1 {
+            assert_eq!(preview(), SeatStartStatus::CanStart);
+        }
         h.queue_message(&format!("counted-{turn}"), "work");
         h.run_session_once(Some(60_000))
             .unwrap_or_else(|error| panic!("turn {turn}: {error:?}"));
+    }
+    if !accounts.is_empty() {
+        let seat = preview();
+        assert!(
+            matches!(&seat, SeatStartStatus::Cannot { code, ends_at: Some(_), .. } if code == "turn_quota_held"),
+            "{seat:?}"
+        );
     }
     h.queue_message("over-the-count", "work");
     for _ in 0..2 {
@@ -48,6 +60,9 @@ fn raising_the_count_releases_the_hold(accounts: &[&str]) {
     }
     let before = h.reservations().len();
     daily_count(&h, 10);
+    if !accounts.is_empty() {
+        assert_eq!(preview(), SeatStartStatus::CanStart);
+    }
     h.run_session_once(Some(60_000))
         .unwrap_or_else(|error| panic!("still held after the count was raised: {error:?}"));
     assert_eq!(h.reservations().len(), before + 1);
@@ -75,24 +90,14 @@ fn an_old_report_of_a_runtime_read_from_its_turns_is_not_called_failed() {
     };
     let h = PaceHarness::new("reported");
     register(&h, "meta.muse", "exit 1");
-    status(&h);
-    wefton_usage::pacing_compose::wait_for_background_reads();
+    // The old report lands before any attempt: an older answer never wins
+    // over a newer one (recency). The binding matches the one the status
+    // refresh uses, so the failing probe after it exercises the fallback.
     let state = h.set.state_inputs().unwrap().state.clone();
-    let row_of_muse = state
-        .project_store(PROJECT)
-        .unwrap()
-        .list("usage-read-bindings", &|row| {
-            row.fields.get("runtime_or_route_id") == Some(&text("meta.muse"))
-        })
-        .unwrap()
-        .remove(0);
-    let Some(JsonValue::String(source)) = row_of_muse.fields.get("opaque_source_binding") else {
-        panic!("{row_of_muse:?}");
-    };
     let binding = wefton_contracts::usage_records::UsageBinding {
         project_id: PROJECT.into(),
         runtime_or_route_id: "meta.muse".into(),
-        opaque_source_binding: source.clone(),
+        opaque_source_binding: wefton_contracts::usage_records::signin_source_binding("meta.muse"),
         pool_model_associations: vec![],
         selected_at: UNIX_EPOCH,
         assigned_at: None,
@@ -119,6 +124,8 @@ fn an_old_report_of_a_runtime_read_from_its_turns_is_not_called_failed() {
         SystemTime::now() - Duration::from_secs(7200),
     )
     .unwrap();
+    status(&h);
+    wefton_usage::pacing_compose::wait_for_background_reads();
     let after = status(&h);
     let weekly = row(&after, "meta.muse", "weekly");
     let hint = weekly["hint"].as_str().unwrap_or_default();

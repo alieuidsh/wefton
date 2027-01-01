@@ -1,6 +1,7 @@
 //! What happens around a reading that cannot be had: when it is tried again,
 //! what a person's own daily turn count does, and what is said about it.
 use super::*;
+use wefton_usage_rules::pacing_settings::MAX_FALLBACK_TURNS_PER_DAY;
 use wefton_usage_rules::read_parse::SourceFamily;
 
 /// The window a hold names when a person's daily turn count is used up.
@@ -72,15 +73,24 @@ pub(crate) fn cap_hold(
     until_ms: u64,
 ) -> QuotaHold {
     let until = utc(until_ms);
-    let command =
-        wefton_foundation::next_command::PrintedCommand::wefton(&["project", "limits", "set"])
-            .arg(format!(
-                "usage.fallback_turns_per_day={}",
-                limit.saturating_mul(2)
-            ))
-            .flag("project", project)
-            .flag_raw("actor", "human:<name>")
-            .to_string();
+    // A person may have lowered the count below today's earlier starts.
+    let raised = limit
+        .saturating_mul(2)
+        .max(used.saturating_add(1))
+        .min(MAX_FALLBACK_TURNS_PER_DAY);
+    let (go, go_zh) = if raised > used {
+        let command =
+            wefton_foundation::next_command::PrintedCommand::wefton(&["project", "limits", "set"])
+                .arg(format!("usage.fallback_turns_per_day={raised}"))
+                .flag("project", project)
+                .flag_raw("actor", "human:<name>");
+        (
+            format!(" To go on now: {command}"),
+            format!("現在就繼續：{command}"),
+        )
+    } else {
+        (String::new(), String::new())
+    };
     let pool = pool_key
         .split_once('#')
         .map_or_else(|| runtime.to_owned(), |(_, pool)| pool.to_owned());
@@ -97,7 +107,7 @@ pub(crate) fn cap_hold(
         source: wefton_feature_ports::usage::QuotaHoldSource::Counted,
         resets_at: Some(UNIX_EPOCH + Duration::from_millis(until_ms)),
         hint: format!(
-            "Pool {pool_key} held: its usage cannot be read and {used} of the {limit} turns a day set in usage.fallback_turns_per_day are used. It goes on by itself at {until} (local midnight), or as soon as the usage can be read. To go on now: {command} / 配額池 {pool_key} 暫停：讀不到用量，且 usage.fallback_turns_per_day 設定的每日 {limit} 回合已用 {used}。{until}（本地午夜）會自動繼續，讀得到用量時也會繼續。現在就繼續：{command}"
+            "Pool {pool_key} held: its usage cannot be read and {used} of the {limit} turns a day set in usage.fallback_turns_per_day are used. It goes on by itself at {until} (local midnight), or as soon as the usage can be read.{go} / 配額池 {pool_key} 暫停：讀不到用量，且 usage.fallback_turns_per_day 設定的每日 {limit} 回合已用 {used}。{until}（本地午夜）會自動繼續，讀得到用量時也會繼續。{go_zh}"
         ),
     }
 }
@@ -257,7 +267,7 @@ pub(super) fn admit_counted(
     // Eight tenths, rounded up, counting the turn asked for.
     let near_limit = used.saturating_add(1) >= limit.saturating_mul(4).div_ceil(5);
     let episode = format!("fallback80:{pool_key}:{day_start}:{limit}");
-    if near_limit && used < limit {
+    if near_limit {
         let held = wefton_foundation::redact::held_value_registry();
         let account = account.map(|name| {
             wefton_contracts::outside_text::OutsideText::new(name).plain_for_person(
@@ -272,7 +282,7 @@ pub(super) fn admit_counted(
             wefton_foundation::next_command::PrintedCommand::wefton(&["project", "limits", "set"])
                 .arg(format!(
                     "usage.fallback_turns_per_day={}",
-                    limit.saturating_mul(2)
+                    limit.saturating_mul(2).min(MAX_FALLBACK_TURNS_PER_DAY)
                 ))
                 .flag("project", project)
                 .flag_raw("actor", "human:<name>");
@@ -295,15 +305,16 @@ pub(super) fn admit_counted(
             actor,
             now,
         )?;
-    }
-    // A recorded warning is not a delivery receipt. The next admission
-    // (even the held one) can finish a send interrupted after the commit.
-    if near_limit && let Some(agent) = agent {
-        let warning = format!(
-            "usage_turns_near_limit: {pool_key} usage unreadable. At {limit} turns, work waits until {} UTC.",
-            utc(day_end)
-        );
-        super::live::deliver_limit_notice(owner, lock, project, agent, &episode, warning)?;
+        // Even an already held admission can finish an interrupted send,
+        // or be the first to see a limit lowered below today's use.
+        if let Some(agent) = agent {
+            let start = utc(day_start);
+            let end = utc(day_end);
+            let warning = format!(
+                "usage_turns_near_limit: {pool_key}, account {account_en}, day beginning {start} UTC. Usage unreadable. At {limit} turns, work waits until {end} UTC. / 配額池 {pool_key}，帳戶 {account_zh}，當日開始 {start} UTC。讀不到用量，滿 {limit} 回合後會等到 {end} UTC。"
+            );
+            super::live::deliver_limit_notice(owner, lock, project, agent, &episode, warning)?;
+        }
     }
     if used >= limit {
         let held = cap_hold(project, runtime, &pool_key, used, limit, day_end);

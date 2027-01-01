@@ -1,7 +1,7 @@
 //! Small X11 client for our fixed Xvfb screen. No shell, toolkit, window
 //! manager or ambient DISPLAY. Use one ordered connection for XTEST input,
 //! focus and GetImage so a picture cannot overtake a key release.
-use super::{SessionRecord, fixed_socket, xauthority_path};
+use super::{SCREEN_PIXELS, SessionRecord, fixed_socket, xauthority_path};
 use crate::{
     messages::engine_unavailable,
     steps::{Step, character, chord, point, scroll},
@@ -29,6 +29,7 @@ pub(super) struct Display {
     socket: UnixStream,
     root: u32,
     test: u8,
+    net_wm_name: u32,
     deadline: Instant,
 }
 
@@ -85,6 +86,7 @@ impl Display {
             socket,
             root: 0,
             test: 0,
+            net_wm_name: 0,
             deadline: Instant::now() + Duration::from_secs(2),
         };
         let mut setup = vec![b'l', 0, 11, 0, 0, 0, 18, 0, 16, 0, 0, 0];
@@ -103,7 +105,8 @@ impl Display {
         }
         let start = 32 + (half(&body, 16) as usize).next_multiple_of(4) + 8 * body[21] as usize;
         let screen = body.get(start..start + 40).ok_or_else(bad)?;
-        if half(screen, 20) != 1280 || half(screen, 22) != 800 || screen[38] != 24 {
+        if half(screen, 20) != crate::WIDTH || half(screen, 22) != crate::HEIGHT || screen[38] != 24
+        {
             return Err(bad());
         }
         x.root = word(screen, 0);
@@ -114,6 +117,9 @@ impl Display {
             return Err(bad());
         }
         x.test = ext[9];
+        let mut intern = vec![16, 0, 5, 0, 12, 0, 0, 0]; // InternAtom
+        intern.extend(b"_NET_WM_NAME");
+        x.net_wm_name = word(&x.request(&intern)?, 8);
         Ok(x)
     }
 
@@ -147,7 +153,7 @@ impl Display {
                 0 => return Err(bad()),
                 1 => {
                     let n = word(&reply, 4) as usize;
-                    if n > 1280 * 800 || (bytes[0] != 73 && n > 16384) {
+                    if n > SCREEN_PIXELS || (bytes[0] != 73 && n > 16384) {
                         return Err(bad());
                     }
                     reply.resize(32 + n * 4, 0);
@@ -191,12 +197,14 @@ impl Display {
 
     fn read_pixels(&mut self) -> Result<Vec<u8>> {
         self.deadline = Instant::now() + Duration::from_secs(1);
-        let mut req = [
-            73, 2, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 32, 3, 255, 255, 255, 0,
-        ];
+        let mut req = [0; 20];
+        req[..4].copy_from_slice(&[73, 2, 5, 0]);
         req[4..8].copy_from_slice(&self.root.to_le_bytes());
+        req[12..14].copy_from_slice(&crate::WIDTH.to_le_bytes());
+        req[14..16].copy_from_slice(&crate::HEIGHT.to_le_bytes());
+        req[16..19].fill(255);
         let mut frame = self.request(&req)?;
-        if frame[1] != 24 || frame.len() != 32 + 1280 * 800 * 4 {
+        if frame[1] != 24 || frame.len() != 32 + SCREEN_PIXELS * 4 {
             return Err(bad());
         }
         frame.drain(..32);
@@ -251,24 +259,32 @@ impl Display {
             if rect[2] < 2 || rect[3] < 2 {
                 continue;
             }
-            // GetProperty WM_NAME, at most 256 bytes.
+            // GTK encodes non-Latin WM_NAME as COMPOUND_TEXT. Prefer
+            // its UTF-8 title, keeping WM_NAME for older X clients.
             let mut name = [
-                20, 0, 6, 0, 0, 0, 0, 0, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0,
+                20, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
             ];
             name[4..8].copy_from_slice(id);
-            let title = self
-                .request(&name)
-                .ok()
-                .map(|v| {
-                    String::from_utf8_lossy(&v[32..])
-                        .trim_end_matches('\0')
-                        .to_owned()
+            let title = [self.net_wm_name, 39]
+                .into_iter()
+                .find_map(|atom| {
+                    name[8..12].copy_from_slice(&atom.to_le_bytes());
+                    let reply = self.request(&name).ok()?;
+                    let len = word(&reply, 16) as usize;
+                    if reply[1] != 8 || !(1..=1024).contains(&len) {
+                        return None;
+                    }
+                    Some(
+                        String::from_utf8_lossy(reply.get(32..32 + len)?)
+                            .trim_end_matches('\0')
+                            .to_owned(),
+                    )
                 })
                 .unwrap_or_default();
             // ICCCM WM_TRANSIENT_FOR (68) identifies dialogs even while
             // the toolkit is inside a synchronous accessibility callback.
-            name[8] = 68;
-            name[20] = 1;
+            name[8..12].copy_from_slice(&68u32.to_le_bytes());
+            name[20..24].copy_from_slice(&1u32.to_le_bytes());
             let transient = self
                 .request(&name)
                 .is_ok_and(|v| v[1] == 32 && v.len() == 36);
@@ -323,6 +339,9 @@ impl Display {
                 (l..l + width).contains(&i32::from(x)) && (t..t + height).contains(&i32::from(y))
             })
         });
+        if at.is_some() && hit.is_none() {
+            return Ok(None);
+        }
         let target = hit.filter(|w| !w.popup).unwrap_or(front);
         self.activate(target, target.id != front.id)
     }
@@ -387,7 +406,7 @@ impl Display {
         }
     }
 
-    pub fn input(&mut self, step: &Step, at: Option<(u16, u16)>, click_first: bool) -> Result<()> {
+    pub fn input(&mut self, step: &Step, at: Option<(u16, u16)>, refocus: bool) -> Result<()> {
         self.deadline = Instant::now() + Duration::from_secs(2);
         let arg = step.value.as_deref().unwrap_or_default();
         let mut buf = Vec::new();
@@ -408,8 +427,11 @@ impl Display {
                 "no window to receive keys. Use wefton desktop tree",
             ));
         }
-        let click_first = click_first
-            && (focus.is_some_and(|(_, changed)| changed) || Some(self.pointer()?) != at);
+        let click_first = keyboard
+            && at.is_some()
+            && (refocus
+                || focus.is_some_and(|(_, changed)| changed)
+                || Some(self.pointer()?) != at);
         let menu_click = step.action == "click" && self.windows()?.first().is_some_and(|w| w.popup);
         let mouse = |this: &Self, buf: &mut Vec<u8>, b| {
             // Let a popup process the crossing before the press and give

@@ -83,9 +83,13 @@ impl CopyBudget {
         }
     }
 
+    pub(super) fn available(&self) -> bool {
+        self.left > 0 && (self.spent)() < self.budget
+    }
+
     /// Take one removal: false when the number or the time is spent.
     pub(super) fn take(&mut self) -> bool {
-        if self.left == 0 || (self.spent)() >= self.budget {
+        if !self.available() {
             return false;
         }
         self.left -= 1;
@@ -171,6 +175,17 @@ impl SeatCopy<'_> {
         crate::ops_cleanup::git_output_within(self.process, self.root, folder, args, LONG_MS, whose)
     }
 
+    fn path_output(&self, args: &[&str]) -> Result<Vec<u8>, WeftonError> {
+        crate::ops_cleanup::git_bytes_within(
+            self.process,
+            self.root,
+            self.path,
+            args,
+            LONG_MS,
+            &wefton_foundation::git_repo::GitRepo::wefton_made(),
+        )
+    }
+
     /// Whether the folder is a repository of its own, not a linked working tree.
     pub(super) fn is_independent(&self) -> Result<bool, WeftonError> {
         // A linked worktree has a gitfile pointing back into the person's
@@ -234,20 +249,17 @@ impl SeatCopy<'_> {
         // A submodule's own work and a repository inside the folder are not in any
         // commit of the copy.
         if self
-            .git(self.path, &["ls-files", "--stage", "-z"])?
-            .split('\0')
-            .any(|row| row.starts_with("160000 "))
+            .path_output(&["ls-files", "--stage", "-z"])?
+            .split(|b| *b == 0)
+            .any(|row| row.starts_with(b"160000 "))
         {
             return Ok(Some(Holdback::reason(Reason::NestedRepository)));
         }
-        let status = self.git(
-            self.path,
-            &["status", "--porcelain", "-z", "--ignored", "-uall"],
-        )?;
+        let status = self.path_output(&["status", "--porcelain", "-z", "--ignored", "-uall"])?;
         // One command keeps a copy: `touch <folder>/.wefton-keep`.
         if status
-            .split('\0')
-            .any(|row| row == "?? .wefton-keep" || row == "!! .wefton-keep")
+            .split(|b| *b == 0)
+            .any(|row| row == b"?? .wefton-keep" || row == b"!! .wefton-keep")
         {
             return Ok(Some(Holdback::reason(Reason::KeptByPerson)));
         }
@@ -268,21 +280,25 @@ impl SeatCopy<'_> {
         let folders = build_folders_of(policy);
         let mut ignored = Vec::new();
         let mut ignored_total = 0_usize;
-        for row in status.split('\0') {
+        for row in status.split(|b| *b == 0) {
             if row
-                .strip_prefix("?? ")
-                .or_else(|| row.strip_prefix("!! "))
-                .is_some_and(|name| name.ends_with('/'))
+                .strip_prefix(b"?? ")
+                .or_else(|| row.strip_prefix(b"!! "))
+                .is_some_and(|name| name.ends_with(b"/"))
             {
                 return Ok(Some(Holdback::reason(Reason::NestedRepository)));
             }
-            if let Some(name) = row.strip_prefix("!! ")
+            if let Some(name) = row.strip_prefix(b"!! ")
                 && !name
-                    .split('/')
-                    .any(|part| folders.iter().any(|folder| folder.as_str() == part))
+                    .split(|b| *b == b'/')
+                    .any(|part| folders.iter().any(|folder| folder.as_bytes() == part))
             {
                 ignored_total += 1;
-                if ignored.len() < IGNORED_NAMED_MOST {
+                // Count every path. Only name and measure those the text
+                // report can represent exactly, never a lossy substitute.
+                if ignored.len() < IGNORED_NAMED_MOST
+                    && let Ok(name) = std::str::from_utf8(name)
+                {
                     ignored.push(IgnoredFile {
                         name: name.to_string(),
                         bytes: self.ignored_bytes(name),
@@ -323,28 +339,27 @@ impl SeatCopy<'_> {
     // Compare by path without rename pairing. This also covers a staged
     // addition subsequently edited or unlinked, and a rename then edit.
     fn index_only_work(&self) -> Result<bool, WeftonError> {
-        let staged = self.git(
-            self.path,
-            &[
-                "diff",
-                "--cached",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                "HEAD",
-                "--",
-            ],
-        )?;
+        let staged = self.path_output(&[
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "HEAD",
+            "--",
+        ])?;
         if staged.is_empty() {
             return Ok(false);
         }
-        let names: std::collections::BTreeSet<_> = staged.split_terminator('\0').collect();
-        let changed = self.git(
-            self.path,
-            &["diff-files", "--no-renames", "--name-only", "-z", "--"],
-        )?;
+        let names: std::collections::BTreeSet<_> = staged
+            .split(|b| *b == 0)
+            .filter(|name| !name.is_empty())
+            .collect();
+        let changed =
+            self.path_output(&["diff-files", "--no-renames", "--name-only", "-z", "--"])?;
         Ok(changed
-            .split_terminator('\0')
+            .split(|b| *b == 0)
+            .filter(|name| !name.is_empty())
             .any(|name| names.contains(name)))
     }
 
@@ -353,13 +368,10 @@ impl SeatCopy<'_> {
             self.git(self.path, &["rev-parse", "HEAD"])?.trim() == save.head
                 && self.git(self.path, &["write-tree"])?.trim() == save.tree
                 && self
-                    .git(self.path, &["diff-files", "--name-only", "-z", "--"])?
+                    .path_output(&["diff-files", "--name-only", "-z", "--"])?
                     .is_empty()
                 && self
-                    .git(
-                        self.path,
-                        &["ls-files", "--others", "--exclude-standard", "-z"],
-                    )?
+                    .path_output(&["ls-files", "--others", "--exclude-standard", "-z"])?
                     .is_empty(),
         )
     }
@@ -396,8 +408,8 @@ impl SeatCopy<'_> {
         }
         // Uncommitted work, as a commit beside the branch; the branch does not move.
         if !self
-            .git(self.path, &["status", "--porcelain"])?
-            .trim()
+            .path_output(&["status", "--porcelain"])?
+            .trim_ascii()
             .is_empty()
         {
             if self.index_only_work()? {

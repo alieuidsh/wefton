@@ -19,7 +19,7 @@ fn installed_version_is_one_json_document() {
     assert!(output.stderr.is_empty());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(report["version"], "0.1.0");
+    assert_eq!(report["version"], "0.1.1");
     // The installed binary is the main-workspace build: no engine linked in.
     assert_eq!(report["browser"]["builtIn"], false);
     assert!(report["browser"]["engine"].is_null());

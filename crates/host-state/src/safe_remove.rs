@@ -1,6 +1,6 @@
 //! Removing a folder of ours without going anywhere else: not across a device border, not
 //! through anything mounted inside it (a bind mount too), not through a link, and not what
-//! belongs to another user. What stays is named; the rest goes.
+//! belongs to another user. The first 1,000 entries that stay are named.
 
 // The fields of a file's status differ in width from system to system.
 #![allow(clippy::unnecessary_cast)]
@@ -39,14 +39,14 @@ pub fn mount_points() -> Vec<PathBuf> {
         .collect()
 }
 
+#[derive(Default)]
 struct Removal {
     owner: u32,
     stayed: Vec<Stayed>,
-    /// How many had stayed when each open folder was entered.
-    before: Vec<usize>,
+    /// After the reporting cap, still remember the last stay for the walk.
+    last_unnamed: Option<PathBuf>,
     /// How many more than are named.
     unnamed: usize,
-    deadline_hit: bool,
 }
 
 /// Names kept of what stayed; the rest is counted.
@@ -60,6 +60,7 @@ impl Removal {
                 why: why.into(),
             });
         } else {
+            self.last_unnamed = Some(path);
             self.unnamed += 1;
         }
     }
@@ -102,13 +103,18 @@ impl Visit for Removal {
             self.stay(path(), FOREIGN);
             return false;
         }
-        self.before.push(self.total());
         true
     }
 
     fn leave(&mut self, folder: BorrowedFd<'_>, name: &CStr, path: &dyn Fn() -> PathBuf) {
-        // A folder that still holds a named item stays without being named again.
-        if self.before.pop() == Some(self.total()) {
+        // The walk is depth first. If anything stayed in this subtree, the
+        // most recent stay is still inside it. An enter can lack a matching
+        // leave when opening the child fails, so don't mirror the walk stack.
+        let last = self
+            .last_unnamed
+            .as_ref()
+            .or_else(|| self.stayed.last().map(|item| &item.path));
+        if last.is_none_or(|last| !last.starts_with(path())) {
             self.unlink(folder, name, AtFlags::REMOVEDIR, path);
         }
     }
@@ -147,34 +153,26 @@ pub fn remove_own_tree(path: &Path, owner: u32, deadline: Option<Instant>) -> Re
 fn remove(path: &Path, owner: u32, open_up: Option<u32>, deadline: Option<Instant>) -> Removed {
     let mut removal = Removal {
         owner,
-        stayed: Vec::new(),
-        before: Vec::new(),
-        unnamed: 0,
-        deadline_hit: false,
+        ..Removal::default()
     };
     let options = Options {
         open_up,
         keep_top_mount: true,
         deadline,
     };
-    // Named by the real path of the folder that holds it.
-    let real = path
-        .parent()
-        .zip(path.file_name())
-        .and_then(|(parent, name)| Some(std::fs::canonicalize(parent).ok()?.join(name)));
-    if let Some(real) = real {
-        removal.deadline_hit = walk(&real, options, &mut removal) == End::Stopped;
-    }
+    // The walker handles an empty parent as "." and reports invalid paths
+    // and parent open errors through left().
+    let unfinished = walk(path, options, &mut removal) == End::Stopped;
     Removed {
         count: removal.total(),
-        unfinished: removal.deadline_hit,
+        unfinished,
         stayed: removal.stayed,
     }
 }
 
 /// Removes `path` and what is below it, as far as it belongs to `owner` and lies on the same
-/// device and mount as the folder that holds it, however deep it goes. Returns what stayed;
-/// empty means all of it is gone.
+/// device and mount as the folder that holds it, however deep it goes. Returns the first
+/// 1,000 entries that stayed. An empty list means all of it is gone.
 pub fn remove_tree_within(path: &Path, owner: u32) -> Vec<Stayed> {
     remove(path, owner, None, None).stayed
 }
@@ -188,6 +186,50 @@ pub fn current_owner() -> u32 {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn remove_handles_a_bare_name_and_reports_invalid_paths() {
+        let tmp = tempfile::tempdir_in(".").unwrap();
+        let name = Path::new(tmp.path().file_name().unwrap());
+        std::fs::write(name.join("child"), b"data").unwrap();
+        let invalid = name.join("child/not-a-child");
+        let stayed = remove_tree_within(&invalid, current_owner());
+        assert_eq!(stayed.len(), 1);
+        assert_eq!(stayed[0].path, invalid);
+        assert!(remove_tree_within(name, current_owner()).is_empty());
+        assert!(!tmp.path().exists());
+        assert_eq!(
+            remove_own_tree(Path::new("."), current_owner(), None).count,
+            1
+        );
+    }
+
+    #[test]
+    fn skipped_child_does_not_hide_an_earlier_stay() {
+        use std::os::fd::AsFd;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = std::fs::File::open(tmp.path()).unwrap();
+        let tree = tmp.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        let mut removal = Removal {
+            owner: current_owner(),
+            ..Removal::default()
+        };
+        let stat = rustix::fs::stat(&tree).unwrap();
+        for i in 0..NAMED {
+            removal.left(&|| tmp.path().join(i.to_string()), Left::Mounted);
+        }
+        assert!(removal.enter(&stat, &|| tree.clone()));
+        std::fs::write(tree.join("kept"), b"data").unwrap();
+        removal.left(&|| tree.join("kept"), Left::Mounted);
+        // A child vanished between stat and open. The walker skips its leave.
+        assert!(removal.enter(&stat, &|| tree.join("lost")));
+        removal.left(&|| tree.join("lost"), Left::Failed(libc::ENOENT));
+        removal.leave(folder.as_fd(), c"tree", &|| tree.clone());
+        assert!(tree.is_dir());
+        assert_eq!(removal.stayed.len(), 1_000);
+        assert_eq!(removal.total(), 1_001);
+    }
 
     #[test]
     fn what_another_user_owns_stays_and_is_named() {

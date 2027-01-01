@@ -978,7 +978,11 @@ fn execute_operation(
                     changed.as_deref(),
                     note.as_deref(),
                 );
-                promote::response(&project, batch, &tip, base, note.as_deref())
+                let summary = state.project_store(&project).map_or_else(
+                    |_| "check evidence unavailable".to_owned(),
+                    |store| crate::check_summary::promotion(store, batch, &tip),
+                );
+                promote::response(&project, batch, &tip, base, note.as_deref(), &summary)
             });
             Ok((ExitCode::Success, body))
         }

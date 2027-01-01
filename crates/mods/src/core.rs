@@ -42,18 +42,20 @@ pub fn complete_l1(texts: &ModTexts, role: &str) -> Option<String> {
 
 /// The full role details every role shares, as they stand before its own.
 pub fn shared_l2(texts: &ModTexts) -> Option<String> {
-    Some(format!(
-        "{}{}",
-        texts.details.get("shared")?,
-        details_core("shared")?
-    ))
+    detail_with_core(texts, "shared")
+}
+
+fn detail_with_core(texts: &ModTexts, page: &str) -> Option<String> {
+    let style = texts.details.get(page)?;
+    let separator = if style.ends_with('\n') { "" } else { "\n" };
+    Some(format!("{style}{separator}{}", details_core(page)?))
 }
 
 /// The complete L2 details for `role`: the shared page plus the role page,
 /// each the mod's style plus the core suffix, joined as before.
 pub fn complete_l2(texts: &ModTexts, role: &str) -> Option<String> {
     let shared = shared_l2(texts)?;
-    let body = format!("{}{}", texts.details.get(role)?, details_core(role)?);
+    let body = detail_with_core(texts, role)?;
     Some(format!("{shared}\n{body}"))
 }
 

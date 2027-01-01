@@ -184,6 +184,7 @@ fn doors() -> Vec<Door> {
 #[test]
 fn reuse_inner() {
     let Ok(outside) = std::env::var(INNER) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     assert_ne!(pid_namespace(), outside, "needs a pid namespace of its own");
@@ -229,6 +230,7 @@ fn kill_tree_of(child: &mut Waited) {
 fn reuse_recycled_group_inner() {
     use crate::kill_tree::TreeEndVerdict;
     let Ok(outside) = std::env::var(INNER) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     assert_ne!(pid_namespace(), outside, "needs a pid namespace of its own");
@@ -267,6 +269,7 @@ fn reuse_left_behind_recycle_inner() {
     use crate::kill_tree::{CompleteTreeMembers, TreeEndMode, TreeEndOptions, TreeEndVerdict};
     use std::sync::mpsc::channel;
     let Ok(outside) = std::env::var(INNER) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     assert_ne!(pid_namespace(), outside, "needs a pid namespace of its own");
@@ -444,6 +447,7 @@ fn reuse_setsid_leaver_inner() {
     use crate::kill_tree::{CompleteTreeMembers, TreeEndMode, TreeEndOptions, TreeEndVerdict};
     use std::sync::mpsc::channel;
     let Ok(outside) = std::env::var(INNER) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     assert_ne!(pid_namespace(), outside, "needs a pid namespace of its own");
@@ -640,6 +644,7 @@ fn reuse_setsid_leaver_inner() {
 fn reuse_setsid_left_before_look_inner() {
     use crate::kill_tree::{CompleteTreeMembers, TreeEndMode, TreeEndOptions, TreeEndVerdict};
     let Ok(outside) = std::env::var(INNER) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     assert_ne!(pid_namespace(), outside, "needs a pid namespace of its own");
@@ -750,6 +755,7 @@ fn real_iso_a_recycled_group_is_not_named_and_not_hit() {
 #[test]
 fn reuse_signal_after_recycle_inner() {
     let Ok(outside) = std::env::var(INNER) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     assert_ne!(pid_namespace(), outside, "needs a pid namespace of its own");
@@ -811,6 +817,7 @@ fn reuse_recycled_below_tracked_inner() {
     use crate::kill_tree::{CompleteTreeMembers, TreeEndMode, TreeEndOptions, TreeEndVerdict};
     use std::collections::BTreeMap;
     let Ok(outside) = std::env::var(INNER) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     assert_ne!(pid_namespace(), outside, "needs a pid namespace of its own");
@@ -1036,6 +1043,7 @@ fn rv_left(row: &str, pid: u32) -> bool {
 fn reuse_rv_leftover_setsid_inner() {
     use crate::kill_tree::{CompleteTreeMembers, TreeEndMode, TreeEndVerdict, end_contained_tree};
     if std::env::var_os(INNER).is_none() {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     }
     let (mut root, child) = rv_sh("(sleep 1; exec setsid sleep 30) >/dev/null & echo $!; exit 0");
@@ -1086,6 +1094,7 @@ fn reuse_rv_leftover_setsid_inner() {
 fn reuse_rv_prior_setsid_inner() {
     use crate::kill_tree::{CompleteTreeMembers, TreeEndMode, TreeEndVerdict, end_contained_tree};
     if std::env::var_os(INNER).is_none() {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     }
     let (mut root, child) = rv_sh("(sleep 1; exec setsid sleep 30) >/dev/null & echo $!; sleep 2");
@@ -1126,6 +1135,7 @@ fn reuse_rv_prior_setsid_inner() {
 fn reuse_rv_fd_limit_inner() {
     use crate::kill_tree::{CompleteTreeMembers, TreeEndMode, TreeEndVerdict, end_contained_tree};
     if std::env::var_os(INNER).is_none() {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     }
     let (mut root, _) = rv_sh(

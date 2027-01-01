@@ -201,6 +201,22 @@ mod tests {
         assert_eq!(w.action(0.6, 0.85, false), Action::Gate);
     }
     #[test]
+    fn unnamed_failures_neither_trigger_nor_hide_a_named_cause() {
+        let mut window = Window::default();
+        for _ in 0..8 {
+            window.add("", false, &["unlisted".into()]);
+        }
+        assert_eq!(window.action(0.6, 0.85, false), Action::Dispersed);
+        for _ in 0..4 {
+            window.add("", false, &["edge-case".into()]);
+        }
+        assert_eq!(
+            window.action(0.6, 0.85, false),
+            Action::Quality("edge-case")
+        );
+    }
+
+    #[test]
     fn audit_freeze() {
         let mut m = Monitor::default();
         for i in 1..=20 {

@@ -131,6 +131,13 @@ pub fn earlier(
         prior_tip: None,
     };
     let entries: Vec<_> = history(task).rev().collect();
+    if entries.len() == HISTORY_MAX {
+        let scope = format!(
+            "Round numbers and finding IDs here refer to the last {HISTORY_MAX} reviews. Use the IDs in this request. / 輪次與問題編號以最近 {HISTORY_MAX} 次審查為準，請使用本次請求中的編號。\n"
+        );
+        found.text.push_str(&scope);
+        found.verdicts.push_str(&scope);
+    }
     for (index, entry) in entries.iter().enumerate() {
         let round = index + 1;
         let id = string(entry, "reviewId").ok_or_else(missing_verdict)?;
@@ -154,11 +161,9 @@ pub fn earlier(
             _ => "PASS",
         };
         found.text.push_str(&format!("Round {round} ({state}):\n"));
-        if !said.is_empty() {
-            found
-                .verdicts
-                .push_str(&format!("Round {round} ({verdict}):\n{said}\n\n"));
-        }
+        found
+            .verdicts
+            .push_str(&format!("Round {round} ({verdict}):\n{said}\n\n"));
         if verdict == "PASS" {
             continue;
         }
@@ -179,7 +184,9 @@ pub fn earlier(
     {
         found.round = 2;
         found.ids.push("R1-1".into());
-        found.verdicts.push_str(said);
+        found
+            .verdicts
+            .push_str(&format!("Round 1 (FAIL):\n{said}\n\n"));
         found
             .text
             .push_str(&format!("Round 1 (FAIL, sent back):\n  R1-1: {said}\n"));
@@ -216,16 +223,16 @@ fn guarded_diff(
     match guard {
         Some((engine, root)) => {
             let mut run = |args: &[&str], input: Option<&[u8]>| git(args, input).ok();
-            super::changed_files::filtered_diff(
-                &mut run,
-                from,
-                to,
-                &[unified, "--text"],
-                engine,
-                root,
-            )
-            .map(|made| made.bytes)
-            .ok_or_else(missing_delta)
+            // Let Git name binary changes without expanding their bytes in
+            // either the line map or the patch. Windows candidate repositories
+            // currently admit only the exact --text argument list.
+            #[cfg(windows)]
+            let options = [unified, "--text"];
+            #[cfg(not(windows))]
+            let options = [unified];
+            super::changed_files::filtered_diff(&mut run, from, to, &options, engine, root)
+                .map(|made| made.bytes)
+                .ok_or_else(missing_delta)
         }
         None => git_diff(git, unified, from, to),
     }
@@ -280,12 +287,13 @@ fn git_diff(
         &[
             "-c",
             "core.quotepath=false",
+            "-c",
+            crate::review_repo::ATTR_TREE_SETTING,
             "diff",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
             "--no-renames",
-            "--text",
             "--src-prefix=a/",
             "--dst-prefix=b/",
             unified,
@@ -562,6 +570,7 @@ mod round_three_tests {
                 "PASS",
             ),
             ("ordinary summary", "PASS", "PASS"),
+            ("", "PASS", "PASS"),
             ("ordinary failure", "FAIL", "FAIL"),
         ] {
             let task = BTreeMap::from([(
@@ -585,6 +594,38 @@ mod round_three_tests {
                 "{}",
                 found.verdicts
             );
+        }
+    }
+
+    #[test]
+    fn prior_verdicts_identify_the_retained_rounds_and_returned_findings() {
+        let mut task = BTreeMap::from([(
+            "lastReworkFindings".into(),
+            JsonValue::String("repair".into()),
+        )]);
+        let returned = earlier(|_| unreachable!(), &task).unwrap();
+        assert_eq!(returned.verdicts, "Round 1 (FAIL):\nrepair\n\n");
+        for n in 0..=HISTORY_MAX {
+            remember(&mut task, &format!("review-{n}"));
+        }
+        let retained = earlier(
+            |id| {
+                Ok(Some(StoredRecord {
+                    id: id.into(),
+                    version: 1,
+                    fields: BTreeMap::from([
+                        ("verdict".into(), JsonValue::String("FAIL".into())),
+                        ("summary".into(), JsonValue::String(id.into())),
+                    ]),
+                }))
+            },
+            &task,
+        )
+        .unwrap();
+        for text in [retained.text, retained.verdicts] {
+            assert!(text.contains("last 6 reviews"));
+            assert!(!text.contains("review-0"));
+            assert!(text.contains("review-1") && text.contains("review-6"));
         }
     }
 

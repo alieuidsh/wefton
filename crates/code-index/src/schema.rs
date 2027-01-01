@@ -17,7 +17,7 @@ pub const TEXT_SCHEMA_PART: &str = "code-text-fts5-trigram:1";
 pub const GRAMMAR_VERSION_NONE: &str = "grammars:none:0";
 
 /// Grammar-set version string for the compiled V1 8-language tree-sitter adapter.
-pub const GRAMMAR_VERSION_V1: &str = "grammars:ts-0.27.3:v1-8lang:1";
+pub const GRAMMAR_VERSION_V1: &str = "grammars:ts-0.27.3:v1-8lang:2";
 
 /// Generation kind stored in `meta.generation_kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

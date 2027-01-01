@@ -20,6 +20,9 @@
 //! one runs. The leader seat runs nothing at all.
 
 #![cfg(target_os = "linux")]
+#![cfg_attr(not(feature = "test-runtime"), allow(dead_code, unused_imports))]
+//! (above: without the feature the main border test is compiled out and
+//! most of this file's guests serve only it; the toolchain row stays.)
 
 use crate::agent_interface_acceptance::fixture_for;
 use crate::role_boundary_acceptance::{
@@ -348,14 +351,19 @@ fn probe(asks: &[serde_json::Value], socket: &str) -> String {
 /// The host resolver's sockets, when this host runs
 /// systemd-resolved: networked sandboxes bind the resolver folder by
 /// design (DNS, like a session), so their guests legitimately reach
-/// these two path sockets. A network facility, not wefton data.
+/// these path sockets. A network facility, not wefton data.
+/// Only sockets the host actually serves are expected: a path may
+/// exist with no listener behind it (systemd 255 ships no
+/// Resolve.Monitor listener), and the guest can only connect to what
+/// the host serves. The probe connects and closes without sending a
+/// byte; the deaf check still fails on any socket beyond these.
 fn resolver_expected() -> Vec<&'static str> {
     [
         "/run/systemd/resolve/io.systemd.Resolve",
         "/run/systemd/resolve/io.systemd.Resolve.Monitor",
     ]
     .into_iter()
-    .filter(|socket| Path::new(socket).exists())
+    .filter(|socket| std::os::unix::net::UnixStream::connect(socket).is_ok())
     .collect()
 }
 
@@ -1852,6 +1860,12 @@ impl Drop for AbstractServer {
 
 /// One table test for the whole border. Prints one `BORDER-ROW` line
 /// per kind: what the hostile guest found (nothing, everywhere).
+/// Needs the `test-runtime` hooks in the driven builders (the Landlock
+/// re-entry helper resolves from `WEFTON_TEST_SELF_EXECUTABLE` only then;
+/// without them the helper is the test binary, which owns no re-entry
+/// dispatch and exits 101), so the test exists only with it. The socket
+/// expectation stays host-robust either way (see `resolver_expected`).
+#[cfg(feature = "test-runtime")]
 #[test]
 #[allow(unsafe_code)]
 fn real_iso_border_every_sandbox_is_blind_deaf_and_honest() {

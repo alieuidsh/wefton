@@ -1966,6 +1966,7 @@ fn break_linked_project_brief_names_leftover_commit() {
 /// state (log, status, diff), the brief-commit check (merge-base) and the role-pack notice
 /// (rev-parse at the project).
 #[test]
+// gitrepo-reviewed: break_linked_seat_value_runs_session_git_commands
 fn break_linked_seat_value_runs_session_git_commands() {
     let (root, project, seat) = linked_project();
     let base = real_git(&seat, &["rev-parse", "HEAD"]);
@@ -2074,13 +2075,35 @@ fn session_skills_keeps_order_and_separates_roles() {
         at_ms: 0,
         conversation: None,
     };
-    let first = task_selection(&store, "task", &turn).unwrap();
+    // The seat has verified these automatic picks for the task's brief.
+    let picks = |role: &str| {
+        let skills: Vec<_> = wefton_skills::approved(&store)
+            .unwrap()
+            .into_iter()
+            .filter(|skill| skill.role.as_deref() == Some(role))
+            .collect();
+        wefton_skills::search(&skills, "original task")
+            .into_iter()
+            .map(|hit| hit.skill.id)
+            .collect::<Vec<_>>()
+    };
+    let first = task_selection(&store, "task", &turn, Some(&picks("worker"))).unwrap();
     assert_eq!(first, ["alpha", "beta"]);
     store.insert("skills", &row("gamma", "worker")).unwrap();
     turn.brief = "unrelated rework".into();
-    assert_eq!(task_selection(&store, "task", &turn).unwrap(), first);
+    assert_eq!(task_selection(&store, "task", &turn, None).unwrap(), first);
     turn.role = "reviewer".into();
-    assert_eq!(task_selection(&store, "task", &turn).unwrap(), ["review"]);
+    assert_eq!(
+        task_selection(&store, "task", &turn, Some(&picks("reviewer")))
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict,
+    );
+    turn.brief = "original task".into();
+    assert_eq!(
+        task_selection(&store, "task", &turn, Some(&picks("reviewer"))).unwrap(),
+        ["review"]
+    );
     turn.role = "worker".into();
     store.delete("task-skill-choices", "task", None).unwrap();
     store
@@ -2093,7 +2116,7 @@ fn session_skills_keeps_order_and_separates_roles() {
         })
         .unwrap();
     assert_eq!(
-        task_selection(&store, "task", &turn).unwrap(),
+        task_selection(&store, "task", &turn, None).unwrap(),
         ["gamma", "alpha"]
     );
 }

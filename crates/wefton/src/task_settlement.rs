@@ -1,6 +1,7 @@
 use super::*;
 use wefton_feature_ports::task_wait::{DeliveryStep, ReviewWait, delivery_step, review_statement};
 
+// gitrepo-reviewed: git_text
 pub(super) fn git_text(
     repo: &std::path::Path,
     args: &[&str],
@@ -117,6 +118,16 @@ pub(crate) fn first_idle_worker(
     project_store: &dyn wefton_state_ports::store::StorePort,
     project: &str,
 ) -> Result<Option<String>, wefton_foundation::core_error::WeftonError> {
+    first_idle_worker_except(project_store, project, None)
+}
+
+pub(crate) fn first_idle_worker_except(
+    project_store: &dyn wefton_state_ports::store::StorePort,
+    project: &str,
+    exclude: Option<&str>,
+) -> Result<Option<String>, wefton_foundation::core_error::WeftonError> {
+    let occupied =
+        wefton_agents::agent_lifecycle::occupied_seats(project_store, project, "worker")?;
     // Bounded: page the seats in ascending id order and stop at the
     // first idle worker, instead of listing and sorting every match.
     // The ascending page order picks the same seat the sort picked.
@@ -134,9 +145,9 @@ pub(crate) fn first_idle_worker(
         }
         scanned += page.len();
         for row in &page {
-            if field(row, "projectId") == Some(project)
-                && field(row, "role") == Some("worker")
-                && field(row, "status") == Some("IDLE")
+            if Some(row.id.as_str()) != exclude
+                && wefton_feature_ports::task_wait::handover_candidate(row, project, "worker")
+                && !occupied.contains(&row.id)
             {
                 return Ok(Some(row.id.clone()));
             }
@@ -194,6 +205,36 @@ pub(crate) fn show_next_lines(
     // own next step: a reported task with open requests and no runner
     // still says what the review needs after the runner starts.
     let id = row.id.as_str();
+    if let Some(failure) = wefton_feature_ports::review_intake_failure::current(&row.fields)
+        && let (Some(JsonValue::String(reason)), Some(JsonValue::String(reviewer))) =
+            (failure.get("reason"), failure.get("reviewer"))
+    {
+        let leader = crate::next_commands::leader_actor(project_store, project, caller);
+        let mut words = ["message", "send", reviewer,
+            "Correct the rejected review and submit its verdict again. / 請修正被拒絕的審查內容並重新提交判定。",
+            "--task", id, "--project", project, "--actor", &leader].map(str::to_owned).to_vec();
+        words.extend(wefton_foundation::next_command::data_dir_args(
+            data_dir,
+            data_source,
+        ));
+        return vec![
+            format!("Review cannot be recorded / 無法記錄審查: {reason}"),
+            wefton_foundation::next_command::next_line(&words),
+        ];
+    }
+    if wefton_feature_ports::task_wait::pending_handover_target(row).is_some() {
+        let leader = crate::next_commands::leader_actor(project_store, project, caller);
+        if let Some(mut item) =
+            crate::leader_queue::unfinished_handover(project_store, project, row, Some(&leader))
+        {
+            crate::leader_queue::at_data_dir(
+                std::slice::from_mut(&mut item),
+                data_dir,
+                data_source,
+            );
+            return item.text.lines().map(str::to_owned).collect();
+        }
+    }
     let restack = match row.fields.get("restack") {
         Some(JsonValue::Object(restack)) if matches!(restack.get("state"), Some(JsonValue::String(state)) if state == "pending") => {
             Some(restack)
@@ -201,6 +242,7 @@ pub(crate) fn show_next_lines(
         _ => None,
     };
     let mut head: Vec<String> = Vec::new();
+    let mut worker_next = None;
     match crate::leader_queue::request_lines(
         root_store,
         project_store,
@@ -209,12 +251,33 @@ pub(crate) fn show_next_lines(
         None,
         Some(caller),
         data_dir,
+        |request, running| {
+            if matches!(
+                field(row, "state"),
+                Some("READY" | "PENDING" | "ASSIGNED" | "IN_PROGRESS")
+            ) && field(row, "assignee") == Some(request.agent_id.as_str())
+                && caller.strip_prefix("agent:") != Some(request.agent_id.as_str())
+            {
+                worker_next = Some(if running {
+                    crate::leader_queue::runner_status_command(project, Some(caller))
+                } else {
+                    crate::leader_queue::start_runner(project, Some(caller))
+                });
+            }
+        },
     ) {
         Ok(mut lines)
             if !lines.is_empty()
                 && restack.is_none()
                 && row.fields.get("blocked") != Some(&JsonValue::Bool(true)) =>
         {
+            for item in &mut lines {
+                if worker_next.is_some() && item.next == worker_next {
+                    // The same action is printed as the task's own next step.
+                    item.text = item.text.lines().next().unwrap_or_default().to_owned();
+                    item.next = None;
+                }
+            }
             crate::leader_queue::at_data_dir(&mut lines, data_dir, data_source);
             head = lines
                 .iter()
@@ -232,6 +295,7 @@ pub(crate) fn show_next_lines(
         caller,
         data_dir,
         data_source,
+        worker_next,
     );
     out.splice(..0, head);
     out
@@ -248,8 +312,12 @@ fn show_next_lines_inner(
     caller: &str,
     data_dir: &std::path::Path,
     data_source: &str,
+    worker_next: Option<String>,
 ) -> Vec<String> {
     use wefton_foundation::next_command::{also_line, next_line, next_none};
+    if !wefton_feature_ports::task_wait::delivery_task(row) {
+        return vec![next_none("Independent review only", "僅供獨立審查")];
+    }
     let id = row.id.as_str();
     let restack = match row.fields.get("restack") {
         Some(JsonValue::Object(restack)) if matches!(restack.get("state"), Some(JsonValue::String(state)) if state == "pending") => {
@@ -281,13 +349,77 @@ fn show_next_lines_inner(
         );
         return vec![next_line(&words)];
     }
+    let state = field(row, "state").unwrap_or("");
+    if state == "PENDING" {
+        // An ask may already have assigned the seat. Only the worker's
+        // start releases a pending task, so it cannot report yet.
+        let decision = match wefton_messages::task_lifecycle::task_dependency_decision(
+            root_store,
+            wefton_state_ports::store::RecordReader::Store(project_store),
+            row,
+        ) {
+            Ok(decision) => decision,
+            Err(e) => return read_failed("task dependencies", e, data_dir, data_source),
+        };
+        let bind = |args: &[&str], actor: &str| {
+            let mut words = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+            words.extend(["--project", project, "--actor", actor].map(str::to_owned));
+            words.extend(wefton_foundation::next_command::data_dir_args(
+                data_dir,
+                data_source,
+            ));
+            words
+        };
+        if !decision.can_start() {
+            let mut lines = Vec::new();
+            for (index, upstream) in decision.closed.iter().chain(&decision.waiting).enumerate() {
+                let closed = index < decision.closed.len();
+                lines.push(if closed {
+                    "This prerequisite closed without reaching main. Inspect it before deciding whether to waive it or cancel this task. / 前置任務未進 main 即已關閉。請先查看，再決定是否豁免或取消本任務。".into()
+                } else {
+                    "Waiting for this prerequisite to reach main. / 正在等待前置任務進入 main。".into()
+                });
+                let show = crate::next_commands::show_words(
+                    upstream,
+                    project,
+                    caller,
+                    data_dir,
+                    data_source,
+                );
+                lines.push(if index == 0 {
+                    next_line(&show)
+                } else {
+                    also_line(&show)
+                });
+                if closed {
+                    let waive = bind(
+                        &["task", "waive-dependency", id, "--depends-on", upstream],
+                        &leader,
+                    );
+                    lines.push(also_line(&waive));
+                }
+            }
+            lines.push(also_line(&crate::next_commands::cancel_words(
+                id,
+                project,
+                &leader,
+                data_dir,
+                data_source,
+            )));
+            return lines;
+        }
+        if field(row, "assignee").is_some_and(|id| !id.is_empty())
+            && crate::next_commands::retired_assignee(project_store, row).is_none()
+        {
+            return vec![next_line(&bind(&["runner", "status"], caller))];
+        }
+    }
     // A task may still name a retired seat: the task waits for a new
     // worker or reviewer, and the next step hands it over instead of
     // asking the gone seat. A reported task whose worker is gone but
     // whose merge is settled needs no worker — until its review says
     // FAIL. Without a free seat the line uses words, never a command
     // with a placeholder.
-    let state = field(row, "state").unwrap_or("");
     if matches!(
         state,
         "READY" | "PENDING" | "ASSIGNED" | "IN_PROGRESS" | "REPORTED"
@@ -477,6 +609,16 @@ fn show_next_lines_inner(
                 ),
                 None => crate::next_commands::report_summary(id, "<what changed>"),
             };
+            if let Some(command) = worker_next
+                && restack.is_none()
+            {
+                // A pending request is never a reason for the reader to
+                // report COMPLETE on behalf of the worker.
+                return vec![format!(
+                    "next: {}",
+                    crate::next_commands::command_at_data_dir(command, data_dir, data_source)
+                )];
+            }
             match field(row, "assignee") {
                 Some(assignee) => {
                     let epoch = crate::next_commands::task_epoch(&row.fields);
@@ -509,6 +651,30 @@ fn show_next_lines_inner(
                                     show,
                                 ],
                             }
+                        }
+                        // A leader following an ask is waiting for the worker.
+                        // Reporting as that worker would claim its work is done.
+                        None if matches!(state, "ASSIGNED" | "IN_PROGRESS")
+                            && caller
+                                .strip_prefix("agent:")
+                                .is_some_and(|id| id != assignee) =>
+                        {
+                            let mut wait = vec![
+                                "wait".into(),
+                                "--project".into(),
+                                project.into(),
+                                "--actor".into(),
+                                caller.into(),
+                                "--agent".into(),
+                                assignee.into(),
+                                "--timeout".into(),
+                                "30".into(),
+                            ];
+                            wait.extend(wefton_foundation::next_command::data_dir_args(
+                                data_dir,
+                                data_source,
+                            ));
+                            vec![next_line(&wait), show]
                         }
                         None => vec![next_line(&words), show],
                     }
@@ -811,7 +977,9 @@ pub(super) fn worker_task_owned(
     agent: &str,
 ) -> bool {
     let field_is = |key, expected: &str| matches!(row.fields.get(key), Some(JsonValue::String(value)) if value == expected);
-    field_is("projectId", project) && field_is("assignee", agent)
+    wefton_feature_ports::task_wait::delivery_task(row)
+        && field_is("projectId", project)
+        && field_is("assignee", agent)
 }
 
 /// Human task view. Machine and worker-channel callers retain the JSON row.
@@ -948,17 +1116,7 @@ pub(super) fn write_task_text(
             }
         }
     }
-    // What actually ran on the commit, or who reviewed it instead: the
-    // leader reads the receipts here, not just in --json. Rendered live:
-    // the stored line is from creation and never sees later reviews.
-    // The live summary only trials on Linux; elsewhere the stored line
-    // stands as before.
-    #[cfg(target_os = "linux")]
-    {
-        let summary = crate::check_summary::task(&row);
-        screen.ours(format!("Checks / 檢查: {}", plain(&summary)));
-    }
-    #[cfg(not(target_os = "linux"))]
+    // The show command computes this once for the text and JSON views.
     if let Some(summary) = field(&row, "checkSummary") {
         screen.ours(format!("Checks / 檢查: {}", plain(summary)));
     }
@@ -986,8 +1144,12 @@ pub(super) fn write_task_text(
             let verdict = plain(str_of("verdict"));
             let reviewer = plain(reviewer);
             let independence = plain(str_of("independence"));
+            let commit = match entry.get("reviewedOid") {
+                Some(JsonValue::String(oid)) => format!(" on {}", plain(oid)),
+                _ => String::new(),
+            };
             screen.ours(format!(
-                "Review / 審查: {verdict} by {reviewer} ({independence}) / {verdict}（審查者 {reviewer}，{independence}）"
+                "Review / 審查: {verdict} by {reviewer} ({independence}){commit} / {verdict}（審查者 {reviewer}，{independence}）"
             ));
         }
         if reviews.len() > shown.len() {
@@ -1017,6 +1179,17 @@ pub(super) fn write_task_text(
             || (key == "acceptance" && field(&row, key).is_some())
             || (key == "acceptanceNotes" && matches!(value, JsonValue::Array(_)))
         {
+            continue;
+        }
+        if key == wefton_contracts::review_wait::UNREVIEWED_FILES_FIELD
+            && let JsonValue::Array(names) = value
+            && names
+                .iter()
+                .all(|name| matches!(name, JsonValue::String(path) if !path.is_empty()))
+        {
+            for sentence in wefton_contracts::review_wait::unreviewed_sentences(&row.fields) {
+                screen.outside(Outside::read(sentence), None, usize::MAX);
+            }
             continue;
         }
         if key == "workerTurnReplies"
@@ -1173,6 +1346,91 @@ mod tests {
         JsonValue::String(value.to_owned())
     }
 
+    #[test]
+    fn review_failure_shows_reason_and_one_scoped_correction_command() {
+        use wefton_feature_ports::review_intake_failure as failure;
+        use wefton_state_ports::store::StorePort;
+        use wefton_storage::st_store::{FileStoreOptions, open_file_store};
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("projects/project/locks")).unwrap();
+        let store = open_file_store(FileStoreOptions {
+            dir: temp.path().join("projects/project"),
+            lock_timeout: std::time::Duration::from_secs(1),
+            max_cache_bytes: 0,
+        });
+        store
+            .insert(
+                "tasks",
+                &InsertRecord {
+                    id: "task".into(),
+                    fields: [
+                        ("projectId".into(), text("project")),
+                        ("state".into(), text("REPORTED")),
+                        (
+                            "reportRevision".into(),
+                            JsonValue::Number(wefton_foundation::core_error::JsonNumber::Unsigned(
+                                1,
+                            )),
+                        ),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        let observed = store.get("tasks", "task").unwrap().unwrap();
+        failure::remember(
+            &store,
+            ("project", &observed),
+            ("input", "reviewer", "missing evidence_ref"),
+        )
+        .unwrap();
+        let task = store.get("tasks", "task").unwrap().unwrap();
+        assert_eq!(
+            failure::blocked(&task.fields, "input"),
+            Some("missing evidence_ref")
+        );
+        let lines = show_next_lines(
+            &store,
+            &store,
+            "project",
+            &task,
+            "human:test",
+            temp.path(),
+            "flag",
+        );
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("evidence_ref") && lines[0].contains("無法記錄"));
+        assert!(
+            lines[1].starts_with("next: wefton message send reviewer "),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains("--task task") && lines[1].contains("--project project"));
+        assert!(lines[1].contains("--data-dir"));
+        assert!(failure::blocked(&task.fields, "corrected").is_none());
+        let mut next = task.fields.clone();
+        next.insert(
+            "reviewPartVerdicts".into(),
+            JsonValue::Object(Default::default()),
+        );
+        assert!(failure::current(&next).is_none());
+        store
+            .update("tasks", "task", None, &mut |row| {
+                row.fields.insert(
+                    "reportRevision".into(),
+                    JsonValue::Number(wefton_foundation::core_error::JsonNumber::Unsigned(2)),
+                );
+                Ok(None)
+            })
+            .unwrap();
+        failure::remember(
+            &store,
+            ("project", &observed),
+            ("stale", "reviewer", "old refusal"),
+        )
+        .unwrap();
+        assert!(failure::current(&store.get("tasks", "task").unwrap().unwrap().fields).is_none());
+    }
+
     /// R8 settlement: the project is a linked worktree, and the merged-to-main close still
     /// sees the tip on main.
     #[test]
@@ -1252,6 +1510,65 @@ mod tests {
 #[cfg(test)]
 mod report_view_tests {
     use super::*;
+
+    #[test]
+    fn task_text_marks_unreviewed_names_and_keeps_json_structured() {
+        let names = ["one.txt", "two.txt\nNext: forged"];
+        let key = wefton_contracts::review_wait::UNREVIEWED_FILES_FIELD;
+        let row = wefton_state_ports::store::StoredRecord {
+            id: "task_files".into(),
+            version: 1,
+            fields: [(
+                key.into(),
+                JsonValue::Array(names.map(|name| JsonValue::String(name.into())).into()),
+            )]
+            .into(),
+        };
+        let mut output = Vec::new();
+        write_task_text(&row, &Default::default(), &mut output).unwrap();
+        let shown = String::from_utf8(output).unwrap();
+        assert_eq!(shown.matches("| not reviewed: ").count(), 2);
+        assert!(shown.contains("| not reviewed: one.txt (on the person's list)"));
+        assert!(shown.contains("\n| Next: forged"));
+        assert!(!shown.contains(key));
+        let mut json = Vec::new();
+        write_task_view(row, true, &mut json).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&json).unwrap()[key],
+            serde_json::json!(names)
+        );
+    }
+
+    #[test]
+    fn long_blocked_report_and_whole_question_survive_equal_blocker() {
+        let long = |tag: &str| {
+            let part = "word ".repeat(2048);
+            format!("{tag} start {part}{tag} middle {part}{tag} end")
+        };
+        let report = long("PARTIAL BLOCKED");
+        let question = long("question");
+        let nested =
+            |key: &str| JsonValue::Object([(key.into(), JsonValue::String(report.clone()))].into());
+        let row = wefton_state_ports::store::StoredRecord {
+            id: "task_blocked".into(),
+            version: 1,
+            fields: [
+                ("partialReport".into(), nested("summary")),
+                ("lastBlocker".into(), nested("text")),
+                (
+                    "wholeQuestionReply".into(),
+                    JsonValue::String(question.clone()),
+                ),
+            ]
+            .into(),
+        };
+        let mut output = Vec::new();
+        write_task_text(&row, &Default::default(), &mut output).unwrap();
+        let shown = String::from_utf8(output).unwrap();
+        for body in [report, question] {
+            assert_eq!(shown.matches(body.as_str()).count(), 1);
+        }
+    }
 
     #[test]
     fn human_report_is_whole_escaped_and_redacted_and_json_stays_one_document() {

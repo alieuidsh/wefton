@@ -104,6 +104,15 @@ pub fn normalize_main_ref(input: &str) -> Result<String, WeftonError> {
     let short = if let Some(rest) = input.strip_prefix(HEADS_PREFIX) {
         rest
     } else if input.starts_with("refs/") {
+        // A tag or remote ref must never silently select a local branch.
+        // Show how to disambiguate a literal branch with this spelling.
+        if HEADS_PREFIX.len() + input.len() <= MAX_REF_BYTES && is_valid_short_branch(input) {
+            let mut error = invalid_main_ref(input, "must be a local branch under refs/heads/");
+            error.message.push_str(&format!(
+                ". For a local branch named '{input}', use '{HEADS_PREFIX}{input}' / 若本機分支名稱為「{input}」，請使用「{HEADS_PREFIX}{input}」"
+            ));
+            return Err(error);
+        }
         return Err(invalid_main_ref(
             input,
             "must be a local branch under refs/heads/",
@@ -393,6 +402,22 @@ mod tests {
         assert_eq!(
             normalize_main_ref("refs/heads/trunk").unwrap(),
             "refs/heads/trunk"
+        );
+    }
+
+    #[test]
+    fn normalize_shows_the_unambiguous_local_branch_ref() {
+        for name in ["refs/team/main", "refs/tags/v1", "refs/remotes/origin/main"] {
+            let full = format!("refs/heads/{name}");
+            let error = normalize_main_ref(name).unwrap_err();
+            assert!(error.message.contains(&full), "{}", error.message);
+            assert_eq!(normalize_main_ref(&full).unwrap(), full);
+        }
+        assert!(
+            !normalize_main_ref("refs/bad..name")
+                .unwrap_err()
+                .message
+                .contains("refs/heads/refs/")
         );
     }
 

@@ -359,6 +359,86 @@ fn n05_fault_after_intent_commits_staged_once() {
     assert_eq!(settled_count(&h), 1, "replay changes nothing");
 }
 
+#[test]
+fn reconcile_keeps_corrupt_stages_and_settles_the_intact_neighbor_once() {
+    let h = setup();
+    let bad = send_one(&h, "damaged-production").message_id;
+    let lost = send_one(&h, "damaged-journal").message_id;
+    let empty = send_one(&h, "damaged-body").message_id;
+    let good = send_one(&h, "intact").message_id;
+    for message in [&bad, &lost, &empty, &good] {
+        advance(&h, message, DeliveryState::Routed, None);
+    }
+    production_stage(&h, &bad, "bad", "session", "broken");
+    journal_stage(&h, "lost", "run-lost", &lost, "unreadable");
+    journal_stage(&h, "empty", "run-empty", &empty, " ");
+    for (collection, id) in [
+        ("reply-settlements", unsettled_stages(&h).pop().unwrap().id),
+        ("tasks_messages_recovery", "staged:lost".into()),
+    ] {
+        pstore(&h)
+            .update(collection, &id, None, &mut |row| {
+                row.fields.remove("message_id");
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+    }
+    production_stage(&h, &good, "good", "session", "intact");
+    for _ in 0..2 {
+        let items = reconcile(&h, &[&bad, &lost, &empty, &good], 1);
+        assert_eq!(items.len(), 4);
+        for item in &items[..3] {
+            assert_eq!(reason_of(item), "recovery_evidence_missing");
+            assert!(item.disposition.is_none());
+        }
+        assert_eq!(reason_of(&items[3]), "finalization:staged");
+        assert_eq!(settled_count(&h), 1);
+        assert_eq!(delivery_of(&h, &bad), DeliveryState::Routed);
+        assert_eq!(delivery_of(&h, &lost), DeliveryState::Routed);
+    }
+}
+
+#[test]
+fn unreadable_route_stays_pending_without_blocking_the_next_message() {
+    let h = setup();
+    let bad = send_one(&h, "route-bad").message_id;
+    let good = send_one(&h, "route-good").message_id;
+    for message in [&bad, &good] {
+        advance(&h, message, DeliveryState::Routed, None);
+    }
+    production_stage(&h, &bad, "bad", "session", "broken");
+    let stage = unsettled_stages(&h).pop().unwrap();
+    pstore(&h)
+        .update(
+            "reply-settlements",
+            &stage.id,
+            Some(stage.version),
+            &mut |row| {
+                row.fields.remove("reply");
+                Ok(Some(row.clone()))
+            },
+        )
+        .unwrap();
+    production_stage(&h, &good, "good", "session", "intact");
+    let host = wefton_process::native_runner_host(None).unwrap();
+    for _ in 0..2 {
+        assert!(
+            wefton_agents::runner_svc::recover_routed_messages(
+                state_of(&h),
+                std::sync::Arc::new(wefton_process::clock::NativeClock),
+                &host,
+                PROJECT,
+                None,
+                false,
+            )
+            .unwrap()
+        );
+        assert_eq!(delivery_of(&h, &bad), DeliveryState::Routed);
+        assert_eq!(delivery_of(&h, &good), DeliveryState::Acknowledged);
+        assert_eq!(settled_count(&h), 1);
+    }
+}
+
 // C. Fault after commit before settle/requeue: commit lands the receipt, and
 // the restart neither requeues the addressed message nor writes a second
 // receipt. Red on the base: `commit_staged_reply` refused, so the restart

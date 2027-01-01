@@ -135,12 +135,29 @@ pub fn read_cache(fs: &dyn FilesystemPort) -> Result<Option<Vec<u8>>, WeftonErro
     read(fs, CACHE_FILE)
 }
 
+/// Read both files through one freshly checked runtimes directory. The
+/// sequence can still be present when the envelope is missing.
+pub fn read_cache_and_sequence(
+    fs: &dyn FilesystemPort,
+) -> Result<(Option<Vec<u8>>, Option<u64>), WeftonError> {
+    let Some(boundary) = open(fs)? else {
+        return Ok((None, None));
+    };
+    let envelope = read_at(boundary.as_ref(), CACHE_FILE)?;
+    let sequence = parse_sequence(read_at(boundary.as_ref(), SEQUENCE_FILE)?)?;
+    Ok((envelope, sequence))
+}
+
 pub fn write_cache(fs: &dyn FilesystemPort, envelope: &[u8]) -> Result<(), WeftonError> {
     write(fs, CACHE_FILE, envelope)
 }
 
 pub fn read_sequence(fs: &dyn FilesystemPort) -> Result<Option<u64>, WeftonError> {
-    let Some(bytes) = read(fs, SEQUENCE_FILE)? else {
+    parse_sequence(read(fs, SEQUENCE_FILE)?)
+}
+
+fn parse_sequence(bytes: Option<Vec<u8>>) -> Result<Option<u64>, WeftonError> {
+    let Some(bytes) = bytes else {
         return Ok(None);
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| WeftonError {

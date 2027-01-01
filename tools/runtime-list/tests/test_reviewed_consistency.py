@@ -74,6 +74,9 @@ class ReviewedConsistency(unittest.TestCase):
             elif (rid == 'xai.grok' and kind == 'https-binary-sha512'
                     and pipeline.semver(row['binary_version']) >= pipeline.semver(row['min_version'])):
                 import grok_discovery
+                reviewed = json.loads((ROOT / 'crates/artifacts/data/reviewed_releases.json').read_text())
+                self.assertEqual([r['version'] for r in reviewed if r['runtime_id'] == rid],
+                                 [row['binary_version']])
                 self.assertEqual(row.get('binary_url'),
                                  grok_discovery.artifact_url(row['binary_version']))
                 self.assertTrue(row.get('binary_sri'), f'{rid}: no binary_sri')

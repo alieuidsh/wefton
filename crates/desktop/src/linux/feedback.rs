@@ -3,7 +3,9 @@
 use super::display::{Display, Window};
 use std::time::{Duration, Instant};
 use wefton_foundation::core_error::WeftonError;
-const ROW: usize = 1280 * 4;
+const WIDTH: usize = crate::WIDTH as usize;
+const HEIGHT: usize = crate::HEIGHT as usize;
+const ROW: usize = WIDTH * 4;
 
 pub(super) struct Frame {
     pub pixels: Vec<u8>,
@@ -24,7 +26,7 @@ impl Frame {
         self.focus != other.focus || self.windows != other.windows || self.area(other).is_some()
     }
     pub fn area(&self, other: &Self) -> Option<String> {
-        let (mut l, mut t, mut r, mut b) = (1280usize, 800usize, 0usize, 0usize);
+        let (mut l, mut t, mut r, mut b) = (WIDTH, HEIGHT, 0usize, 0usize);
         for (y, (a, z)) in self
             .pixels
             .as_chunks::<ROW>()
@@ -52,8 +54,8 @@ impl Frame {
         let y = t.saturating_sub(24);
         Some(format!(
             "{x},{y},{},{}",
-            (r + 24).min(1280) - x,
-            (b + 24).min(800) - y
+            (r + 24).min(WIDTH) - x,
+            (b + 24).min(HEIGHT) - y
         ))
     }
     pub fn summary(&self, after: &Self) -> String {
@@ -112,7 +114,7 @@ mod tests {
         let blank = Frame {
             windows: vec![],
             focus: 0,
-            pixels: vec![0; ROW * 800],
+            pixels: vec![0; ROW * HEIGHT],
         };
         let mut next = Frame {
             windows: vec![],
@@ -125,5 +127,11 @@ mod tests {
         assert!(!blank.different(&next));
         next.pixels[50 * ROW + 420] = 2;
         assert_eq!(blank.area(&next).as_deref(), Some("76,26,54,68"));
+        next.pixels.fill(0);
+        next.pixels[ROW * HEIGHT - 16..].fill(1);
+        assert_eq!(
+            blank.area(&next).unwrap(),
+            format!("{},{},28,25", WIDTH - 28, HEIGHT - 25)
+        );
     }
 }

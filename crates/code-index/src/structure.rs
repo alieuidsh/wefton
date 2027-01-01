@@ -271,6 +271,7 @@ struct ImportOcc<'a> {
     written: &'a str,
     scope: &'a str,
     targets: Vec<&'a StoredSymbol>,
+    tentative: bool,
 }
 
 /// Whether a `use` item in `import_scope` binds a name used in `call_scope`:
@@ -365,14 +366,17 @@ pub fn resolve_references(symbols: &[StoredSymbol], refs: &[StoredRef]) -> Vec<R
             continue;
         }
         let (written, short) = module_path::imported(&r.name);
-        let norm = normalize_ref_name(written);
+        let norm = normalize_ref_name(written, &r.path);
         if norm.is_empty() {
             continue;
         }
         // Where the path leads in the tree is exact; names alone may match several.
-        let matches = match module_path::target(written, &r.path, &by_name, |_| true) {
-            Some(symbol) => vec![symbol],
-            None => lookup_import_targets(&norm, &by_qualified, &by_suffix2, &by_name),
+        let (matches, tentative) = match module_path::target(written, r, &by_name, |_| true) {
+            Some((symbol, rung)) => (vec![symbol], rung != ResolutionRung::Exact),
+            None => (
+                lookup_import_targets(&norm, &by_qualified, &by_suffix2, &by_name),
+                norm.starts_with("super::"),
+            ),
         };
         import_occs
             .entry((r.file_id, short.to_owned()))
@@ -381,6 +385,7 @@ pub fn resolve_references(symbols: &[StoredSymbol], refs: &[StoredRef]) -> Vec<R
                 written,
                 scope: r.scope.as_str(),
                 targets: matches,
+                tentative,
             });
     }
 
@@ -396,7 +401,33 @@ pub fn resolve_references(symbols: &[StoredSymbol], refs: &[StoredRef]) -> Vec<R
 
     for r in sorted_refs {
         let written = module_path::imported(&r.name).0;
-        let norm = normalize_ref_name(written);
+        // A module-qualified imported type uses the same binding as the
+        // bare type. Keep self::method (also used for self.method()) intact.
+        let written = if r.path.ends_with(".rs")
+            && r.kind != EdgeKind::Import
+            && let Some(local) = written.strip_prefix("self::")
+            && let Some((head, _)) = local.split_once("::")
+            && import_occs
+                .get(&(r.file_id, head.to_owned()))
+                .is_some_and(|items| {
+                    // A method's scope includes its type. A nested module,
+                    // on the other hand, does not inherit the parent's use.
+                    let module = by_qualified
+                        .get(r.scope.as_str())
+                        .and_then(|symbols| {
+                            symbols.iter().find(|s| {
+                                s.file_id == r.file_id
+                                    && matches!(s.kind, SymbolKind::Type | SymbolKind::Trait)
+                            })
+                        })
+                        .map_or(r.scope.as_str(), |s| s.scope.as_str());
+                    items.iter().any(|item| item.scope == module)
+                }) {
+            local
+        } else {
+            written
+        };
+        let norm = normalize_ref_name(written, &r.path);
         if norm.is_empty() {
             continue;
         }
@@ -450,9 +481,11 @@ pub fn resolve_references(symbols: &[StoredSymbol], refs: &[StoredRef]) -> Vec<R
                 .iter()
                 .filter(|o| import_applies(o.scope, &r.scope))
                 .map(|o| o.written);
-            visible
-                .next()
-                .is_some_and(|first| visible.any(|path| path != first))
+            occs.iter()
+                .any(|o| o.tentative && import_applies(o.scope, &r.scope))
+                || visible
+                    .next()
+                    .is_some_and(|first| visible.any(|path| path != first))
         } else {
             false
         };
@@ -517,6 +550,9 @@ pub fn resolve_references(symbols: &[StoredSymbol], refs: &[StoredRef]) -> Vec<R
             if exact_hits.is_empty()
                 && !uncertain_head
                 && let Some(occs) = import_occs.get(&(r.file_id, qp.to_owned()))
+                && !occs
+                    .iter()
+                    .any(|o| o.tentative && import_applies(o.scope, &r.scope))
             {
                 for target in decided_import_targets(occs, &r.scope) {
                     let member_q = format!("{}::{short_name}", target.qualified_name);
@@ -545,6 +581,7 @@ pub fn resolve_references(symbols: &[StoredSymbol], refs: &[StoredRef]) -> Vec<R
                 }
             }
         }
+        let mut scoped_hits: Vec<&StoredSymbol> = Vec::new();
         // Rung 1b: the crate or module path, its first name replaced by what `use` says.
         // Ambiguous: no expansion here; rung 2 carries every candidate instead.
         if exact_hits.is_empty() && r.kind != EdgeKind::Import && !ambiguous_head && !ambiguous_bare
@@ -554,16 +591,21 @@ pub fn resolve_references(symbols: &[StoredSymbol], refs: &[StoredRef]) -> Vec<R
                 .filter(|_| !tail.is_empty())
                 .map(|path| format!("{path}::{tail}"));
             let path = expanded.as_deref().unwrap_or(written);
-            exact_hits.extend(module_path::target(path, &r.path, &by_name, |kind| {
-                edge_accepts_target(r.kind, kind)
-            }));
+            if let Some((symbol, rung)) =
+                module_path::target(path, r, &by_name, |kind| edge_accepts_target(r.kind, kind))
+            {
+                if rung == ResolutionRung::Exact {
+                    exact_hits.push(symbol);
+                } else {
+                    scoped_hits.push(symbol);
+                }
+            }
         }
         if emit_filtered(r, &exact_hits, ResolutionRung::Exact, &mut edges) {
             continue;
         }
 
         // Rung 2: scoped match (same file, same scope/parent_scope, or multi-target qualified suffix).
-        let mut scoped_hits: Vec<&StoredSymbol> = Vec::new();
         if let Some(qp) = qual_prefix
             && !matches!(qp, "self" | "Self" | "this")
         {
@@ -588,8 +630,8 @@ pub fn resolve_references(symbols: &[StoredSymbol], refs: &[StoredRef]) -> Vec<R
                 if !tail.is_empty() {
                     for path in &ambiguous_paths {
                         let expanded = format!("{path}::{tail}");
-                        if let Some(sym) =
-                            module_path::target(&expanded, &r.path, &by_name, |kind| {
+                        if let Some((sym, _)) =
+                            module_path::target(&expanded, r, &by_name, |kind| {
                                 edge_accepts_target(r.kind, kind)
                             })
                             && !scoped_hits.iter().any(|s| s.symbol_id == sym.symbol_id)
@@ -736,7 +778,10 @@ fn emit_filtered(
 }
 
 fn is_self_definition_echo(r: &StoredRef, sym: &StoredSymbol) -> bool {
-    sym.file_id == r.file_id && sym.line == r.line && r.caller_symbol_id == Some(sym.symbol_id)
+    sym.file_id == r.file_id
+        && sym.line == r.line
+        && sym.col == r.col
+        && r.caller_symbol_id == Some(sym.symbol_id)
 }
 
 fn sort_symbols(list: &mut [&StoredSymbol]) {
@@ -770,12 +815,17 @@ pub(crate) fn first_segment(raw: &str) -> &str {
     head.trim_end_matches('-')
 }
 
-fn normalize_ref_name(raw: &str) -> String {
+fn normalize_ref_name(raw: &str, path: &str) -> String {
     let mut s = raw.trim().replace(['.', '\\'], "::").replace("->", "::");
     while s.contains("::::") {
         s = s.replace("::::", "::");
     }
     let trimmed = s.trim_matches(':');
+    // A Rust parent path must reach the module resolver intact. Dropping
+    // its first segment turns an unrelated suffix into an exact match.
+    if path.ends_with(".rs") && trimmed.starts_with("super::") {
+        return trimmed.to_owned();
+    }
     for prefix in ["crate::", "super::", "global::"] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return rest.to_owned();
@@ -904,6 +954,59 @@ mod tests {
             line,
             col: 1,
         }
+    }
+
+    #[test]
+    fn rust_parent_depth_and_unproven_reexports_do_not_promote_guesses() {
+        let mut method = sym(2, 2, "caller");
+        method.name = "standard".into();
+        method.qualified_name = format!("{}::Limits::standard", method.scope);
+        method.kind = SymbolKind::Method;
+        let symbols = [sym(1, 1, "caller"), method];
+        let mut refs = vec![imp(1, "super::b::c as alias", "", 1)];
+        for name in [
+            "alias",
+            "super::b::c",
+            "super::super::a::b::c",
+            "wrong::Limits::standard",
+            "super::super::super::b::c",
+        ] {
+            let mut row = call(refs.len() as i64 + 1, "", 2);
+            row.name = name.into();
+            refs.push(row);
+        }
+        for r in &mut refs {
+            r.path = "crates/caller/src/other/file.rs".into();
+        }
+        let edges = resolve_references(&symbols, &refs);
+        let rungs = |id| {
+            edges
+                .iter()
+                .filter(|e| e.ref_id == id)
+                .map(|e| e.rung)
+                .collect::<Vec<_>>()
+        };
+        for id in [2, 3, 5] {
+            assert_eq!(rungs(id), [ResolutionRung::Scoped], "{edges:?}");
+        }
+        assert_eq!(rungs(4), [ResolutionRung::Exact]);
+        assert!(rungs(6).is_empty());
+    }
+
+    #[test]
+    fn rust_parent_prefers_the_sibling_over_a_root_namesake() {
+        let sibling = sym(1, 1, "caller");
+        let mut root = sym(2, 2, "caller");
+        root.path = "crates/caller/src/b.rs".into();
+        root.scope = "crates::caller::src::b".into();
+        root.qualified_name = format!("{}::c", root.scope);
+        let mut row = call(1, "crates::caller::src::a::user", 2);
+        row.path = "crates/caller/src/a/user.rs".into();
+        row.name = "super::b::c".into();
+        let edges = resolve_references(&[sibling, root], &[row]);
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].to_symbol_id, 1);
+        assert_eq!(edges[0].rung, ResolutionRung::Exact);
     }
 
     #[test]

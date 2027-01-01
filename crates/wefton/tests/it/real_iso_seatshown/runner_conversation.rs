@@ -430,8 +430,25 @@ fn real_iso_runner_conversation_same_task() {
 fn real_iso_runner_conversation_leader_answer() {
     let worker = Worker::new();
     let thread = worker.ask_turn();
-    let row = worker.rig.task_record(&worker.task);
-    assert!(format!("{:?}", row.fields.get("lastBlocker")).contains(QUESTION));
+    // QUESTION is applied by the worker report intent after the reply
+    // settles. Wait for the task to expose it before the leader answers.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let row = worker.rig.task_record(&worker.task);
+        let blocker = row.fields.get("lastBlocker");
+        if row.fields.get("blocked") == Some(&JsonValue::Bool(true))
+            && let Some(JsonValue::Object(fields)) = blocker
+            && matches!(fields.get("text"), Some(JsonValue::String(text)) if text.contains(QUESTION))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "task {} did not block on {QUESTION:?}: {blocker:?}",
+            worker.task
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     worker.send("Use format CTXKEEP_ANSWER", Some(&worker.task));
     worker.assert_resumed(1, &thread, "CTXKEEP_ANSWER");
     worker.send("CTXKEEP_UNBOUND_MESSAGE", None);

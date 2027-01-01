@@ -675,19 +675,17 @@ pub(crate) fn dispatch_supervised_observed(
             Some(ref guard) => match guard.claim(&worker_boundary) {
                 Ok(claimed) => claimed,
                 Err(error) => {
-                    let error = if worker_boundary
-                        .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok()
+                    // The guard can claim the boundary and then fail to advance
+                    // the recovery journal (for example, a new hold). Only this
+                    // worker can send, and it has not called the transport yet.
+                    // Close the boundary before the host can settle the error.
+                    let previous = worker_boundary.swap(2, Ordering::AcqRel);
+                    let error = if previous == 2
+                        || matches!(error.details.get("send_state"), Some(JsonValue::String(state)) if state == "unknown")
                     {
-                        if matches!(error.details.get("send_state"), Some(JsonValue::String(state)) if state == "unknown") {
-                            error
-                        } else {
-                            not_sent(&worker_request, error)
-                        }
-                    } else {
-                        // The claim can fail after setting the boundary,
-                        // e.g. committing the recovery journal failed.
                         error
+                    } else {
+                        not_sent(&worker_request, error)
                     };
                     let _ = finished_tx.send(Err(error));
                     return;

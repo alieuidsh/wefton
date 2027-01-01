@@ -748,6 +748,19 @@ fn changed_facts_replay_from_another_channel_conflicts_once_settled() {
             Ok(Some(row.clone()))
         })
         .unwrap();
+    // Identical facts replay through the runner with their original source.
+    let before = field(&task(&fx), "reviewPartVerdicts");
+    fx.coordinator
+        .record_review(
+            TASK,
+            "agent:rev-x",
+            "rev-x",
+            "PASS",
+            Some("fine\nCHECK docs: exit 0"),
+            Some(&first),
+        )
+        .expect("identical replay");
+    assert_eq!(field(&task(&fx), "reviewPartVerdicts"), before);
     fx.coordinator
         .record_review(
             TASK,
@@ -787,4 +800,25 @@ fn changed_facts_replay_from_another_channel_conflicts_once_settled() {
     };
     assert_eq!(p1.get("entrySource"), Some(&s("host")));
     assert_eq!(p1.get("summary"), Some(&s("fine\nCHECK docs: exit 0")));
+}
+
+#[test]
+fn partition_refuses_option_and_control_in_commit_names_even_when_equal() {
+    use wefton_feature_ports::review::ReviewService;
+    let fx = fixture(Some("off"), &[]);
+    for name in ["--stat", "abc\ndef"] {
+        fx.ports
+            .store
+            .update("tasks", TASK, None, &mut |row| {
+                row.fields.insert("assignedBase".into(), s(name));
+                row.fields.insert("tip".into(), s(name));
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+        let scope = fx.coordinator.review_partition_scope(TASK, 0).unwrap();
+        assert_eq!(
+            scope_field(&scope, "reason"),
+            Some(&s("review_scope_incomplete"))
+        );
+    }
 }

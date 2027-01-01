@@ -167,6 +167,13 @@ pub(super) fn review_verdict(
     let Some(msg) = request_of_run(store, run_id)? else {
         return Ok(None);
     };
+    verdict_of_request(store, &msg)
+}
+
+fn verdict_of_request(
+    store: &dyn StorePort,
+    msg: &StoredRecord,
+) -> Result<Option<(String, String, String, String)>, WeftonError> {
     let Some(task) = msg
         .fields
         .get("task_id")
@@ -206,6 +213,12 @@ pub(crate) fn scan_runs(
             done,
             exit,
         } = run;
+        let request = request_of_run(store, &run_id)?;
+        if let Some(row) = &request
+            && !wefton_feature_ports::task_wait::delivery_message(store, row)?
+        {
+            continue;
+        }
         let state = if done { "done" } else { "failed" };
         let exit = exit
             .map(|code| code.to_string())
@@ -213,7 +226,10 @@ pub(crate) fn scan_runs(
         let shown_run = Screen::label(Outside::read(&run_id));
         let mut text = format!("run {shown_run} {state} exit {exit}");
         let mut record = BTreeMap::new();
-        if done && let Some((task, verdict, review, request_id)) = review_verdict(store, &run_id)? {
+        if done
+            && let Some(message) = &request
+            && let Some((task, verdict, review, request_id)) = verdict_of_request(store, message)?
+        {
             record.insert(
                 "data".into(),
                 JsonValue::Object(
@@ -283,9 +299,9 @@ pub(crate) fn scan_runs(
                 text.push_str(&status);
             }
         } else if !done
-            && let Some(message) = request_of_run(store, &run_id)?
+            && let Some(message) = &request
             && let Some(request) = wefton_feature_ports::request::load(store, &message.id)?
-                .or_else(|| wefton_feature_ports::request::legacy(&message))
+                .or_else(|| wefton_feature_ports::request::legacy(message))
         {
             // This is the end of an attempt. The open queue supplies the
             // current observed request and its next command exactly once.
@@ -296,7 +312,7 @@ pub(crate) fn scan_runs(
             text = format!("{text}. See `{command}` / 請看 `{command}`");
         }
         if done
-            && let Some(request) = request_of_run(store, &run_id)?
+            && let Some(request) = request
             && request
                 .fields
                 .get("delivery_state")

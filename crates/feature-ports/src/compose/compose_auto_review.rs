@@ -581,6 +581,18 @@ fn live_bound_reviewer(
         Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
+    if let JsonValue::Object(fields) = task
+        && crate::review_freshness::repair_followup(fields)
+    {
+        let reviews = slot_get!(handles, Review)?;
+        if matches!(string(&row, "status"), None | Some("FAILED"))
+            || field(&row, "paused") == Some(&JsonValue::Bool(true))
+            || field(&row, "revoked") == Some(&JsonValue::Bool(true))
+            || string(&row, "runtimePluginId").is_some_and(|id| reviews.reviewer_signed_out(id))
+        {
+            return Ok(false);
+        }
+    }
     Ok(string(&row, "projectId") == Some(project)
         && string(&row, "role") == Some("reviewer")
         && string(&row, "status") != Some("RETIRED")

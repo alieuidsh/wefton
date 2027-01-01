@@ -34,10 +34,11 @@ fn unstarted_reviews(
     project: &str,
 ) -> Result<Vec<(String, String)>, WeftonError> {
     let rows = board_rows(state.project_store(project)?, "tasks", &|row| {
-        row.fields.get("state")
-            == Some(&wefton_foundation::core_error::JsonValue::String(
-                "REPORTED".into(),
-            ))
+        wefton_feature_ports::task_wait::delivery_task(row)
+            && row.fields.get("state")
+                == Some(&wefton_foundation::core_error::JsonValue::String(
+                    "REPORTED".into(),
+                ))
             && wefton_contracts::review_wait::start_failure(&row.fields).is_some()
     })?;
     Ok(rows
@@ -58,7 +59,8 @@ fn moved_after_report_tasks(
 ) -> Result<(Vec<MovedAfterReport>, usize), WeftonError> {
     const SHOWN: usize = 32;
     let rows = board_rows(state.project_store(project)?, "tasks", &|row| {
-        wefton_messages::task_lifecycle::moved_after_report(&row.fields).is_some()
+        wefton_feature_ports::task_wait::delivery_task(row)
+            && wefton_messages::task_lifecycle::moved_after_report(&row.fields).is_some()
     })?;
     let mut named: Vec<MovedAfterReport> = rows
         .into_iter()
@@ -159,7 +161,7 @@ pub(super) fn write_status(
     let mut current = Vec::new();
     for report in refused.drain(..) {
         if let Some(task) = store.get("tasks", &report.task_id)?
-            && matches!(task.fields.get("state"), Some(wefton_foundation::core_error::JsonValue::String(s)) if matches!(s.as_str(),"REPORTED"|"VERIFIED"|"DONE"|"CANCELLED"))
+            && matches!(task.fields.get("state"), Some(wefton_foundation::core_error::JsonValue::String(s)) if matches!(s.as_str(),"REPORTED"|"VERIFIED"|"DONE"|"FAILED"|"CANCELLED"))
         {
             continue;
         }
@@ -185,6 +187,31 @@ pub(super) fn write_status(
         .collect();
     let (task_assignees, unknown_failed, unknown_hidden) =
         unknown_failed_turn_tasks(state, project, &running_agents)?;
+    // A failed turn identifies the task, not who can restart it now.
+    // With no current seat, task show gives the hand-over or hire step.
+    let show_task = |task: &str| {
+        wefton_foundation::next_command::command(&crate::next_commands::show_words(
+            task,
+            project,
+            caller,
+            data_dir,
+            data_source,
+        ))
+    };
+    let restart = |task: &str| -> Result<_, WeftonError> {
+        use wefton_foundation::core_error::JsonValue;
+        if let Some(seat) = task_assignees.get(task)
+            && let Some(agent) = store.get("agents", seat)?
+            && matches!(agent.fields.get("projectId"), Some(JsonValue::String(id)) if id == project)
+            && matches!(agent.fields.get("status"), Some(JsonValue::String(status)) if matches!(status.as_str(), "IDLE" | "BUSY"))
+        {
+            return Ok((
+                Some(seat),
+                restart_task_cmd(task, seat, project, caller, data_dir, data_source),
+            ));
+        }
+        Ok((None, show_task(task)))
+    };
     let reminders: Vec<_> = if allowed {
         wefton_state_ports::leader_inbox::peek_result(store, project)?
             .0
@@ -334,25 +361,18 @@ pub(super) fn write_status(
                 }
             }
             if !unknown_failed.is_empty() {
+                let mut rows = Vec::new();
+                for task in &unknown_failed {
+                    let (seat, command) = restart(task)?;
+                    rows.push(serde_json::json!({
+                        "taskId": task,
+                        "agent": seat,
+                        "restart": command,
+                    }));
+                }
                 object.insert(
                     "unknownFailedTurns".to_string(),
-                    unknown_failed
-                        .iter()
-                        .map(|(task, seat)| {
-                            serde_json::json!({
-                                "taskId": task,
-                                "agent": seat,
-                                "restart": restart_task_cmd(
-                                    task,
-                                    seat,
-                                    project,
-                                    caller,
-                                    data_dir,
-                                    data_source,
-                                ),
-                            })
-                        })
-                        .collect(),
+                    serde_json::Value::Array(rows),
                 );
                 if unknown_hidden > 0 {
                     object.insert(
@@ -416,31 +436,19 @@ pub(super) fn write_status(
                 row.state != "ORPHANED"
                     && line.starts_with(&format!("{}:", Screen::label(Outside::read(&row.task_id))))
             }) {
-                let command =
-                    wefton_foundation::next_command::command(&crate::next_commands::show_words(
-                        &row.task_id,
-                        project,
-                        caller,
-                        data_dir,
-                        data_source,
-                    ));
+                let command = show_task(&row.task_id);
                 line.push_str(&format!("\nfull report / 完整報告：{command}"));
                 if blocker_may_be_old_quota_unknown(&row.blocker_line) {
-                    let seat = task_assignees
-                        .get(row.task_id.as_str())
-                        .map(String::as_str)
-                        .unwrap_or("<seat>");
-                    let retry_cmd = restart_task_cmd(
-                        &row.task_id,
-                        seat,
-                        project,
-                        caller,
-                        data_dir,
-                        data_source,
-                    );
-                    line.push_str(&format!(
-                        "; if ended by quota as unknown, restart with / 若因配額以 unknown 結束，請手動重新啟動：{retry_cmd}"
-                    ));
+                    let (seat, retry_cmd) = restart(&row.task_id)?;
+                    if seat.is_some() {
+                        line.push_str(&format!(
+                            "; if ended by quota as unknown, restart with / 若因配額以 unknown 結束，請手動重新啟動：{retry_cmd}"
+                        ));
+                    } else {
+                        line.push_str(
+                            "\ncheck the assignment before restarting / 重新啟動前請先確認指派對象",
+                        );
+                    }
                     hinted_waiting.insert(row.task_id.as_str());
                 }
             }
@@ -467,18 +475,26 @@ pub(super) fn write_status(
                 "Runner is off / 執行器未執行. Next / 下一步: {command}"
             )
             .map_err(io_failure)?;
+            crate::guide_hint::printed();
         }
-        for (task_id, seat) in &unknown_failed {
+        for task_id in &unknown_failed {
             if hinted_waiting.contains(task_id.as_str()) {
                 continue;
             }
-            let retry_cmd = restart_task_cmd(task_id, seat, project, caller, data_dir, data_source);
+            let (seat, retry_cmd) = restart(task_id)?;
             let task_id = Screen::label(Outside::read(task_id));
-            let seat = Screen::label(Outside::read(seat));
-            writeln!(
-                out,
-                "task ended as unknown (restart with) / 任務以 unknown 結束（請手動重新啟動）: {task_id} ({seat}): {retry_cmd}"
-            )
+            if let Some(seat) = seat {
+                let seat = Screen::label(Outside::read(seat));
+                writeln!(
+                    out,
+                    "task ended as unknown (restart with) / 任務以 unknown 結束（請手動重新啟動）: {task_id} ({seat}): {retry_cmd}"
+                )
+            } else {
+                writeln!(
+                    out,
+                    "task ended as unknown (check the assignment before restarting) / 任務以 unknown 結束（重新啟動前請先確認指派對象）: {task_id}: {retry_cmd}"
+                )
+            }
             .map_err(io_failure)?;
         }
         if unknown_hidden > 0 {
@@ -746,7 +762,7 @@ fn runner_status_json(
 ) -> serde_json::Value {
     let holds = |class: &str| {
         status.runtime_holds.iter().filter(|h| h.class == class).map(|h| {
-                serde_json::json!({"pool": h.pool, "quota_group": h.quota_group, "last_class": h.class,
+                serde_json::json!({"pool": h.pool, "quota_group": h.quota_group, "last_class": h.class, "note": h.note,
                     "next_eligible_ms": h.next_eligible.and_then(status_ms).map(|ms| serde_json::json!(ms))})
             }).collect::<Vec<_>>()
     };
@@ -895,10 +911,12 @@ fn runner_status_text(
         (None, Some(end)) if end.end == "orderly" && end.idle_window_ms.is_some() => {
             let clock = wefton_foundation::local_time::local_hhmm(end.ended_ms.div_ceil(1000));
             let minutes = end.idle_window_ms.unwrap_or(0).div_ceil(60_000);
-            let start =
+            let start = bind(
                 wefton_foundation::next_command::PrintedCommand::wefton(&["runner", "start"])
                     .flag("project", project)
-                    .to_string();
+                    .flag("actor", actor)
+                    .to_string(),
+            );
             format!(
                 "ended at {clock} after {minutes} minutes without work; starts again with `{start}` / 已於 {clock} 結束（閒置 {minutes} 分鐘無工作）；用 `{start}` 再次啟動"
             )
@@ -947,11 +965,12 @@ fn runner_status_text(
                         )
                     },
                 );
+                let note = h.note.clone().map(bind).unwrap_or_default();
                 let clear = bind(wefton_foundation::next_command::PrintedCommand::wefton(&["runtime-hold","clear"])
                     .flag("pool",&h.pool).flag("group",&h.quota_group).flag("actor",actor).to_string());
                 let pool = Screen::label(Outside::read(&h.pool));
                 let group = Screen::label(Outside::read(&h.quota_group));
-                format!("{pool} ({group}) {until_en}; to release now: {clear} / {pool}（{group}）{until_zh}；立即清除：{clear}")
+                format!("{pool} ({group}) {until_en}; to release now: {clear} / {pool}（{group}）{until_zh}；立即清除：{clear} {note}")
             })
             .collect::<Vec<_>>()
     };
@@ -1029,15 +1048,22 @@ fn runner_status_text(
     } else {
         ""
     };
-    let mut states: Vec<_> = ["READY", "ASSIGNED", "IN_PROGRESS", "REPORTED"]
-        .iter()
-        .map(|state| {
-            format!(
-                "{state} {}",
-                status.tasks.by_state.get(*state).unwrap_or(&0)
-            )
-        })
-        .collect();
+    let mut states: Vec<_> = [
+        "PENDING",
+        "READY",
+        "ASSIGNED",
+        "IN_PROGRESS",
+        "REPORTED",
+        "VERIFIED",
+    ]
+    .iter()
+    .map(|state| {
+        format!(
+            "{state} {}",
+            status.tasks.by_state.get(*state).unwrap_or(&0)
+        )
+    })
+    .collect();
     states.sort();
     lines.push(format!(
         "tasks: {} open ({}), oldest open task idle for {idle}{marker} / 任務：{} 開啟（{}），最舊開啟任務已閒置 {idle_zh}{marker}",
@@ -1113,20 +1139,20 @@ fn next_step(reason: &runner_svc::WaitingReason) -> (&'static str, &'static str)
     use runner_svc::WaitingReason as Why;
     match reason {
         Why::RuntimeNotReady => (
-            "tried again by itself once `wefton doctor` passes for the runtime",
-            "`wefton doctor` 通過後自動重試",
+            "the runner can retry once `wefton doctor` passes for the runtime",
+            "`wefton doctor` 通過後，執行器才能重試",
         ),
         Why::SignInRequired => (
-            "sign in with the command shown; then it starts by itself",
-            "用所示指令登入後自動開始",
+            "sign in with the command shown; then the runner can start it",
+            "用所示指令登入後，執行器才能開始",
         ),
         Why::RateLimited => (
-            "tried again by itself when the rate limit ends",
-            "速率限制結束後自動重試",
+            "the runner can retry when the rate limit ends",
+            "速率限制結束後，執行器才能重試",
         ),
         Why::QuotaExhausted => (
-            "tried again by itself when the quota returns; or assign another agent",
-            "額度恢復後自動重試；或改派他人",
+            "the runner can retry when the quota returns",
+            "額度恢復後，執行器才能重試",
         ),
         Why::CredentialEnvMissing => (
             "set the named variable for the runner and start it again",
@@ -1136,19 +1162,25 @@ fn next_step(reason: &runner_svc::WaitingReason) -> (&'static str, &'static str)
             "`wefton runner start` or resume the agent",
             "用 `wefton runner start` 或恢復該代理",
         ),
-        Why::SpawnFailed => ("tried again by itself at the next round", "下一輪自動重試"),
+        Why::SpawnFailed => (
+            "the runner can retry at the next round",
+            "下一輪執行器才能重試",
+        ),
         Why::BudgetExhausted => (
-            "tried again when the budget window moves; or raise the budget",
-            "預算時段更新後重試；或提高預算",
+            "the runner can retry when the budget window moves; or raise the budget",
+            "預算時段更新後，執行器才能重試；或提高預算",
         ),
         Why::LimitGlobal | Why::LimitRuntime => (
-            "starts by itself when a running turn ends",
-            "有回合結束後自動開始",
+            "the runner can start it when a running turn ends",
+            "有回合結束後，執行器才能開始",
         ),
-        Why::NextRound => ("starts by itself at the next round", "下一輪自動開始"),
+        Why::NextRound => (
+            "the runner can start it at the next round",
+            "下一輪執行器才能開始",
+        ),
         Why::AgentBusy => (
-            "starts by itself when the agent's turn ends",
-            "該代理目前回合結束後自動開始",
+            "the runner can start it when the agent's turn ends",
+            "該代理目前回合結束後，執行器才能開始",
         ),
         Why::AgentRetired => ("assign the work to another agent", "請改派其他代理"),
         Why::AgentMissing => ("ask a human to withdraw the message", "請使用者撤回訊息"),
@@ -1165,12 +1197,12 @@ fn next_step(reason: &runner_svc::WaitingReason) -> (&'static str, &'static str)
             "請用 `wefton wait` 自行讀取",
         ),
         Why::LowMemory => (
-            "starts by itself when memory is free again",
-            "記憶體足夠時自動開始",
+            "the runner can start it when memory is free again",
+            "記憶體足夠時，執行器才能開始",
         ),
         Why::LowDisk => (
-            "starts by itself when disk space is free again",
-            "磁碟空間足夠時自動開始",
+            "the runner can start it when disk space is free again",
+            "磁碟空間足夠時，執行器才能開始",
         ),
     }
 }
@@ -1183,7 +1215,9 @@ fn waiting_explanation(row: &runner_svc::WaitingAgent) -> String {
         .until
         .and_then(wefton_messages::msg_send::message_time::format_time)
     {
-        Some(at) => format!("{why}; tried again at {at} by itself / {at} 自動重試"),
+        Some(at) => format!(
+            "{why}. Automatic retry from {at} requires the runner to be on / {at} 起可自動重試，須先啟動執行器"
+        ),
         None => format!("{why}; {en} / {zh}"),
     }
 }
@@ -1327,7 +1361,7 @@ fn restart_task_cmd(
 /// older quota stops that left no `lastBlocker` or `partialReport` on the task).
 type UnknownTurns = (
     std::collections::BTreeMap<String, String>,
-    Vec<(String, String)>,
+    Vec<String>,
     usize,
 );
 
@@ -1380,7 +1414,7 @@ fn unknown_failed_turns_from_rows(
     tasks: &[wefton_state_ports::store::StoredRecord],
     records: &[wefton_state_ports::store::StoredRecord],
     running_agents: &std::collections::BTreeSet<&str>,
-) -> (Vec<(String, String)>, usize) {
+) -> (Vec<String>, usize) {
     use wefton_foundation::core_error::JsonValue;
     const SHOWN: usize = 32;
     fn json_str(v: Option<&JsonValue>) -> Option<&str> {
@@ -1408,7 +1442,6 @@ fn unknown_failed_turns_from_rows(
         result: &'a str,
         failure_class: Option<&'a str>,
         reason: Option<&'a str>,
-        agent_id: Option<&'a str>,
     }
     let mut latest: std::collections::BTreeMap<&str, LatestTurn<'_>> =
         std::collections::BTreeMap::new();
@@ -1427,7 +1460,6 @@ fn unknown_failed_turns_from_rows(
         });
         let failure_class = json_str(row.fields.get("failure_class"));
         let reason = json_str(row.fields.get("reason"));
-        let agent_id = json_str(row.fields.get("agentId"));
         let mut task_ids: Vec<&str> = Vec::new();
         if let Some(JsonValue::Array(items)) = row.fields.get("taskIds") {
             for item in items {
@@ -1463,13 +1495,12 @@ fn unknown_failed_turns_from_rows(
                         result,
                         failure_class,
                         reason,
-                        agent_id,
                     },
                 );
             }
         }
     }
-    let mut out: Vec<(String, String)> = latest
+    let mut out: Vec<String> = latest
         .into_iter()
         .filter_map(|(task_id, turn)| {
             if !matches!(turn.result, "failed" | "error") {
@@ -1478,19 +1509,17 @@ fn unknown_failed_turns_from_rows(
             if turn.failure_class != Some("unknown") && turn.reason != Some("unknown") {
                 return None;
             }
-            let seat = open
+            if open
                 .get(task_id)
                 .copied()
                 .flatten()
-                .or(turn.agent_id)
-                .unwrap_or("<seat>");
-            if running_agents.contains(seat) {
+                .is_some_and(|seat| running_agents.contains(seat))
+            {
                 return None;
             }
-            Some((task_id.to_string(), seat.to_string()))
+            Some(task_id.to_string())
         })
         .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
     let hidden = out.len().saturating_sub(SHOWN);
     out.truncate(SHOWN);
     (out, hidden)
@@ -1699,6 +1728,93 @@ mod stale_notice_status_tests {
         )
         .expect("status writes");
         String::from_utf8(out).expect("status is UTF-8")
+    }
+
+    #[test]
+    fn solo_status_retry_needs_a_runner_in_text_and_json() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let mut status = status_with_running("worker", 1_700_000_000);
+        status.running.clear();
+        status.waiting.push(runner_svc::WaitingAgent {
+            until: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            agent_id: "worker".into(),
+            runtime: None,
+            oldest_seq: 0,
+            reason: runner_svc::WaitingReason::QuotaExhausted,
+            error: None,
+            refused_ms: 0,
+        });
+        let text = runner_status_text(&status, &[], PROJECT, "human:test", &|cmd| cmd).join("\n");
+        let json = runner_status_json(&status, &[], None);
+        let explanation = json["waiting"][0]["explanation"].as_str().unwrap();
+        assert!(text.contains(explanation), "{text}");
+        assert!(
+            explanation.contains("2023-11-14T22:13:20")
+                && explanation.contains("requires the runner to be on"),
+            "{explanation}"
+        );
+    }
+
+    #[test]
+    fn solo_status_retry_without_a_time_names_who_retries() {
+        // A waiting row without a retry time stays on screen after the
+        // runner stopped (only wake rounds rewrite waiting rows), so no
+        // arm may promise that the wait ends by itself: the arms that
+        // wait on the runner name it, in both languages.
+        let runner_reasons = [
+            runner_svc::WaitingReason::RuntimeNotReady,
+            runner_svc::WaitingReason::SignInRequired,
+            runner_svc::WaitingReason::RateLimited,
+            runner_svc::WaitingReason::QuotaExhausted,
+            runner_svc::WaitingReason::SpawnFailed,
+            runner_svc::WaitingReason::BudgetExhausted,
+            runner_svc::WaitingReason::LimitGlobal,
+            runner_svc::WaitingReason::LimitRuntime,
+            runner_svc::WaitingReason::NextRound,
+            runner_svc::WaitingReason::AgentBusy,
+            runner_svc::WaitingReason::LowMemory,
+            runner_svc::WaitingReason::LowDisk,
+        ];
+        let person_reasons = [
+            runner_svc::WaitingReason::CredentialEnvMissing,
+            runner_svc::WaitingReason::AgentPaused,
+            runner_svc::WaitingReason::AgentRetired,
+            runner_svc::WaitingReason::AgentMissing,
+            runner_svc::WaitingReason::MessageFailed,
+            runner_svc::WaitingReason::Held,
+            runner_svc::WaitingReason::LeaderIdentityOnly,
+        ];
+        let mut status = status_with_running("worker", 1_700_000_000);
+        status.running.clear();
+        for reason in runner_reasons.iter().chain(person_reasons.iter()) {
+            status.waiting.push(runner_svc::WaitingAgent {
+                until: None,
+                agent_id: "worker".into(),
+                runtime: None,
+                oldest_seq: 0,
+                reason: reason.clone(),
+                error: None,
+                refused_ms: 0,
+            });
+        }
+        let text = runner_status_text(&status, &[], PROJECT, "human:test", &|cmd| cmd).join("\n");
+        let json = runner_status_json(&status, &[], None);
+        let waiting = json["waiting"].as_array().unwrap();
+        assert_eq!(waiting.len(), runner_reasons.len() + person_reasons.len());
+        for (row, explanation) in status.waiting.iter().zip(waiting.iter()) {
+            let explanation = explanation["explanation"].as_str().unwrap();
+            assert!(text.contains(explanation), "{text}");
+            assert!(
+                !explanation.contains("by itself") && !explanation.contains("自動"),
+                "{explanation}"
+            );
+            if runner_reasons.contains(&row.reason) {
+                assert!(
+                    explanation.contains("the runner can") && explanation.contains("執行器才能"),
+                    "{explanation}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2163,13 +2279,7 @@ mod waiting_on_human_tests {
         let running = std::collections::BTreeSet::from(["w_busy"]);
         let (found, hidden) = unknown_failed_turns_from_rows(&tasks, &records, &running);
         assert_eq!(hidden, 0);
-        assert_eq!(
-            found,
-            vec![
-                ("t_reason_unknown".to_string(), "w7".to_string()),
-                ("t_unknown".to_string(), "w6".to_string()),
-            ]
-        );
+        assert_eq!(found, vec!["t_reason_unknown", "t_unknown"]);
         let cmd = restart_task_cmd(
             "t_unknown",
             "w6",

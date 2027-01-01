@@ -26,16 +26,28 @@ impl PacingCompose {
         let mut failed_bindings = Vec::new();
         for binding in &bindings {
             super::defaults::refresh(self, binding);
-            if wefton_usage_rules::read_parse::read_between_turns(&binding.runtime_or_route_id)
+            let runtime = &binding.runtime_or_route_id;
+            if binding.configured
                 && binding.current_turn.is_none()
+                && wefton_usage_rules::read_parse::read_between_turns(runtime)
+                && !(wefton_usage_rules::default_pools::has_defaults(runtime)
+                    && binding.statuses.contains_key("executable"))
+                && let Some(now) = self.clock.as_ref().map(|clock| clock.now())
             {
-                let needs_read = self
-                    ._reads
-                    .snapshot(binding)
-                    .map(|snap| snap.readings.is_empty())
-                    .unwrap_or(true);
+                let needs_read = self._reads.snapshot(binding).map_or(true, |snap| {
+                    snap.readings.is_empty()
+                        || snap.health.latest_attempt.status
+                            == wefton_contracts::usage_records::ReadAttemptStatus::Failed
+                        || snap.readings.iter().any(|row| {
+                            crate::read_state::reading_validity(
+                                row,
+                                &snap.health,
+                                snap.effective_check_minutes,
+                                now,
+                            ) != wefton_contracts::usage_records::ReadingValidity::Valid
+                        })
+                });
                 if needs_read
-                    && let Some(now) = self.clock.as_ref().map(|clock| clock.now())
                     && let Ok(families) = wefton_usage_rules::read_parse::source_families()
                     && let Some(family) = wefton_usage_rules::read_parse::select_family(
                         &families,
@@ -302,7 +314,8 @@ impl PacingCompose {
             let no_limit = snapshots.iter().any(|s| {
                 s.binding.configured
                     && s.binding.runtime_or_route_id == reading.quota.runtime_or_route_id
-                    && crate::read_state::unlimited_answer(&self._state, &s.binding)
+                    && s.binding.opaque_source_binding == reading.quota.opaque_source_id
+                    && crate::read_state::unlimited_answer(&self._state, &s.binding, now)
                         .unwrap_or(false)
             });
             let mut fields: std::collections::BTreeMap<String, JsonValue> =
@@ -574,20 +587,23 @@ impl PacingCompose {
             fields
                 .entry("pool_id".to_owned())
                 .or_insert_with(|| JsonValue::String(format!("{runtime}#{}", reading.quota.pool)));
-            let verdict = usage_settings
-                .block_on_exhausted
-                .then(|| {
-                    default_pools::window_hold(
-                        &reading.quota,
-                        reading.used_percent,
-                        reading.remaining_percent,
-                        reading.reset_at_utc,
+            let snapshot = snapshots.iter().find(|s| {
+                s.binding.runtime_or_route_id == *runtime
+                    && s.binding.opaque_source_binding == reading.quota.opaque_source_id
+            });
+            let verdict = snapshot
+                .filter(|_| usage_settings.block_on_exhausted)
+                .and_then(|s| {
+                    quota::saved_window_hold(
+                        reading,
+                        s,
+                        &s.binding,
                         reserve_pct,
                         automatic,
+                        lifted,
                         now,
                     )
-                })
-                .flatten();
+                });
             let held_by_read = verdict.is_some();
             if let Some(hold) = verdict {
                 fields.insert(
@@ -656,6 +672,7 @@ impl PacingCompose {
             if !held
                 && cfg!(target_os = "linux")
                 && !wefton_usage_rules::read_parse::probe_beside_turns(runtime).0
+                && !wefton_usage_rules::read_parse::read_between_turns(runtime)
                 && source_families.iter().any(|f| f.runtime == *runtime)
                 && reading.used_percent.is_some()
                 && now
@@ -722,7 +739,7 @@ impl PacingCompose {
                         )),
                         None => notes.push(format!("{runtime}: {en} / {runtime}：{zh}")),
                     }
-                } else if no_reading && !read_once {
+                } else if no_reading && !read_once && !no_limit {
                     notes.push(format!(
                         "{runtime}: not read yet. Its usage is read between turns and before the first turn. / {runtime}：尚未讀取。用量會在第一回合之前與回合之間讀取。"
                     ));
@@ -788,6 +805,24 @@ impl PacingCompose {
                         "Pool {runtime} is held ({why}): {window} {used} used, until {until}. To go on now: {command} / 配額池 {runtime} 暫停（{why}）：{window} 已用 {used}，到 {until}。現在就繼續：{command}"
                     )),
                 );
+            }
+            if has_reader
+                && (held
+                    || failed.is_some()
+                    || age.is_some_and(|d| d.as_secs() > crate::read_state::GOOD_READING_SECS))
+            {
+                let hint = crate::quota_note::hint(
+                    project_id,
+                    runtime,
+                    (!no_reading).then_some(reading),
+                    now,
+                );
+                if let Some(JsonValue::String(text)) = fields.get_mut("hint") {
+                    text.push(' ');
+                    text.push_str(&hint);
+                } else {
+                    fields.insert("hint".into(), JsonValue::String(hint));
+                }
             }
             fields.insert("held".into(), JsonValue::Bool(held));
             fields.insert(

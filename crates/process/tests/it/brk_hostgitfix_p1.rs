@@ -473,6 +473,7 @@ fn brk_p1_class_4b_tmpdir_probe_outer() {
 #[test]
 fn brk_p1_class_4_tmpdir_probe_inner() {
     if std::env::var("BRK_P1_TMPDIR_PROBE").as_deref() != Ok("1") {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     }
     let dir = std::env::temp_dir().join(format!("brk-p1-tmpdir-repo-{}", std::process::id()));

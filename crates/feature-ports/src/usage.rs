@@ -139,8 +139,7 @@ pub trait UsageService: Send + Sync {
         &self,
         _project_id: &str,
         _agent_id: Option<&str>,
-        _runtime: &str,
-        _model: Option<&str>,
+        _pool: &wefton_contracts::model_ids::SeatPool,
         _now: std::time::SystemTime,
     ) -> Result<Option<crate::usage::QuotaHold>, wefton_foundation::core_error::WeftonError> {
         Ok(None)

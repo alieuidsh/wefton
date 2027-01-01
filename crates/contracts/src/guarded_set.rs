@@ -199,6 +199,7 @@ pub struct GuardedSet<'a> {
     folders: BTreeSet<String>,
     /// Links of guarded places that lead in a circle or out of the project.
     out: BTreeSet<String>,
+    missing_target: bool,
 }
 
 /// The guarded paths of `commit`; `None` when it has too many links to follow.
@@ -210,20 +211,19 @@ pub fn guarded_set<'a>(commit: &mut Commit<'_>, counts: Counts<'a>) -> Option<Gu
         ends: BTreeMap::new(),
         folders: BTreeSet::new(),
         out: BTreeSet::new(),
+        missing_target: false,
     };
-    let mut followed = 0;
+    let mut remaining = MAX_LINKS;
     for root in all.iter().filter(|link| counts(link, true)) {
-        let mut seen = BTreeSet::new();
-        let mut todo = vec![(root.clone(), root.clone())];
-        while let Some((place, link)) = todo.pop() {
-            if !seen.insert(link.clone()) {
-                continue;
-            }
-            followed += 1;
-            if followed > MAX_LINKS {
-                return None;
-            }
-            let (passed, end) = trace(commit, &link);
+        // A cycle repeats a link on this branch. A sibling may reach the
+        // same link under a different name, with different review rules.
+        let mut branch = Vec::new();
+        remaining = remaining.checked_sub(1)?;
+        let mut todo = vec![(root.clone(), root, 0)];
+        while let Some((place, link, depth)) = todo.pop() {
+            branch.truncate(depth);
+            branch.push(link);
+            let (passed, end) = trace(commit, link);
             for link in passed {
                 set.links.entry(link).or_default().insert(place.clone());
             }
@@ -231,6 +231,7 @@ pub fn guarded_set<'a>(commit: &mut Commit<'_>, counts: Counts<'a>) -> Option<Gu
                 set.out.insert(place);
                 continue;
             };
+            set.missing_target |= kind.is_none();
             if kind == Some(Kind::Folder) {
                 set.folders.insert(place.clone());
                 let below = if end.is_empty() {
@@ -242,12 +243,20 @@ pub fn guarded_set<'a>(commit: &mut Commit<'_>, counts: Counts<'a>) -> Option<Gu
                     .range(below.clone()..)
                     .take_while(|link| link.starts_with(&below));
                 for link in inside {
+                    if branch.contains(&link) {
+                        continue;
+                    }
                     let place = link
                         .strip_prefix(&below)
                         .map(|rest| format!("{place}/{rest}"))
                         .filter(|place| counts(place, true));
                     if let Some(place) = place {
-                        todo.push((place, link.clone()));
+                        // Bound pending work too, before expanding another folder.
+                        if branch.len() >= MAX_HOPS {
+                            return None;
+                        }
+                        remaining = remaining.checked_sub(1)?;
+                        todo.push((place, link, branch.len()));
                     }
                 }
             }
@@ -259,6 +268,11 @@ pub fn guarded_set<'a>(commit: &mut Commit<'_>, counts: Counts<'a>) -> Option<Gu
 }
 
 impl GuardedSet<'_> {
+    /// A dangling link in Git may resolve on a case-insensitive checkout.
+    pub fn has_missing_target(&self) -> bool {
+        self.missing_target
+    }
+
     /// The guarded places at which a program finds `path` through a link: `path` is a link on
     /// the way, the end of one, or lies in the folder at the end. A place can come twice.
     pub fn places<'s>(&'s self, path: &'s str) -> impl Iterator<Item = String> + 's {

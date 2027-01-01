@@ -50,6 +50,8 @@ impl Drop for McpStdioGuard {
 /// Per-session limits for [`run_loop`], supplied by the production entry.
 #[derive(Clone)]
 pub struct McpSessionConfig {
+    /// Refresh the acting leader only for a successful tool call.
+    pub after_success: fn(&[String], &GlobalContext),
     /// Maximum number of `tools/call` requests counted in this session;
     /// further calls are refused and never dispatched.
     pub max_tool_calls: u64,
@@ -74,6 +76,7 @@ impl McpSessionConfig {
     #[must_use]
     pub fn unconfigured() -> Self {
         Self {
+            after_success: |_, _| {},
             max_tool_calls: DEFAULT_MAX_TOOL_CALLS,
             audit_path: None,
             audit_caller: "unbound".into(),
@@ -465,7 +468,7 @@ fn call_tool(
                         reason: Some("unknown_tool"),
                     }
                 } else {
-                    dispatch_call(name, args, id, registry, resolve)
+                    dispatch_call(name, args, id, registry, resolve, config)
                 }
             }
         }
@@ -585,7 +588,7 @@ fn call_tool_v1(
             config.profile
         };
         return match crate::agent_tools::typed_call_to_argv(profile, &name, arguments) {
-            Ok(argv) => dispatch_typed(argv, id, registry, resolve),
+            Ok(argv) => dispatch_typed(argv, id, registry, resolve, config),
             Err(envelope) => {
                 let reason = if envelope["reason"] == "tool_not_allowed_for_role"
                     || envelope["reason"] == "library_scope_all_forbidden"
@@ -604,7 +607,7 @@ fn call_tool_v1(
         .any(|spec| spec.group.split_whitespace().next() == Some(name.as_str()));
     if known_group && config.profile.allows_group(&name) {
         return match tool_argv(params) {
-            Some((group, args)) => dispatch_call(group, args, id, registry, resolve),
+            Some((group, args)) => dispatch_call(group, args, id, registry, resolve, config),
             None => CallSettlement {
                 frame: error_frame(Some(id), -32602, "Invalid params"),
                 outcome: "refused",
@@ -631,6 +634,7 @@ fn dispatch_typed(
     id: &serde_json::Value,
     registry: &dyn CommandRegistry,
     resolve: &ResolveContext<'_>,
+    config: &McpSessionConfig,
 ) -> CallSettlement {
     // The facade answers JSON (with a compact `text` field) when asked;
     // the channel always asks, so `structuredContent` is available.
@@ -642,12 +646,17 @@ fn dispatch_typed(
     let mut stderr = Vec::new();
     let outcome = resolve(&argv).and_then(|context| {
         crate::cli_dispatch::dispatch(&argv, registry, &context, &mut stdout, &mut stderr)
+            .map(|exit| (exit, context))
     });
     let result = match outcome {
-        Ok(exit) => {
+        Ok((exit, context)) => {
             let text = String::from_utf8_lossy(&stdout).into_owned();
             let success = exit == crate::cli_output::ExitCode::Success;
-            typed_result(&text, success)
+            let result = typed_result(&text, success);
+            if result["isError"] == false {
+                (config.after_success)(&argv, &context);
+            }
+            result
         }
         Err(error) => tool_result(&tool_error_json(&error), true),
     };
@@ -687,6 +696,7 @@ fn dispatch_call(
     id: &serde_json::Value,
     registry: &dyn CommandRegistry,
     resolve: &ResolveContext<'_>,
+    config: &McpSessionConfig,
 ) -> CallSettlement {
     let mut argv = vec![name];
     argv.extend(wefton_foundation::redact::scrub_args(&args));
@@ -694,11 +704,13 @@ fn dispatch_call(
     let mut stderr = Vec::new();
     let outcome = resolve(&argv).and_then(|context| {
         crate::cli_dispatch::dispatch(&argv, registry, &context, &mut stdout, &mut stderr)
+            .map(|exit| (exit, context))
     });
     let (result, outcome_name, reason) = match outcome {
-        Ok(exit) => {
+        Ok((exit, context)) => {
             let text = String::from_utf8_lossy(&stdout).into_owned();
             if exit == crate::cli_output::ExitCode::Success {
+                (config.after_success)(&argv, &context);
                 (tool_result(&text, false), "success", None)
             } else {
                 let diagnostic = String::from_utf8_lossy(&stderr).into_owned();

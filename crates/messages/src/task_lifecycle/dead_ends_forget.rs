@@ -48,9 +48,14 @@ fn sourced_lines(
     }
     let source = format!("report:{task_id}");
     for report in reports {
-        for line in report.split('\n') {
+        let scan = wefton_contracts::directive_lines::fence_scan_of(report);
+        for (idx, line) in report.split('\n').enumerate() {
             let line = line.trim();
-            if line.starts_with("NOT DONE:") || line.starts_with("BLOCKERS:") {
+            if !scan.hidden[idx]
+                && report_field(line).is_some_and(|(head, _)| {
+                    head.eq_ignore_ascii_case("NOT DONE") || head.eq_ignore_ascii_case("BLOCKERS")
+                })
+            {
                 lines.push((line.to_string(), source.clone(), "unverified"));
             }
         }

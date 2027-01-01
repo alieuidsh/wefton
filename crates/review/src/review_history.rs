@@ -232,12 +232,12 @@ fn git(
     history: &ReviewHistory,
     cwd: &Path,
     args: &[&str],
-    allow_failure: bool,
+    allow_difference: bool,
     whose: &wefton_foundation::git_repo::GitRepo,
 ) -> Res<(i32, Vec<u8>)> {
     let mut env = ChildEnvironment::new();
     wefton_contracts::child_env::git_message_locale(&mut env);
-    git_with(history, cwd, &env, args, allow_failure, whose)
+    git_with(history, cwd, &env, args, allow_difference, whose)
 }
 
 fn git_with(
@@ -245,7 +245,7 @@ fn git_with(
     cwd: &Path,
     env: &ChildEnvironment,
     args: &[&str],
-    allow_failure: bool,
+    allow_difference: bool,
     whose: &wefton_foundation::git_repo::GitRepo,
 ) -> Res<(i32, Vec<u8>)> {
     let mut argv = vec!["-C".to_string(), cwd.to_string_lossy().into_owned()];
@@ -293,7 +293,7 @@ fn git_with(
     let code = outcome
         .exit_code
         .ok_or_else(|| fail(ErrorCode::IoError, "git exit unavailable"))?;
-    if code != 0 && !allow_failure {
+    if code != 0 && !(allow_difference && code == 1) {
         return Err(fail(ErrorCode::IoError, "git command failed"));
     }
     Ok((code, outcome.stdout))
@@ -317,6 +317,7 @@ fn reconstruct(
             "--shared",
             "--no-checkout",
             "--quiet",
+            "--",
             wt.as_ref(),
             dest.as_ref(),
         ],
@@ -424,9 +425,6 @@ fn reconstruct(
                             true,
                             &made,
                         )?;
-                        if code > 1 {
-                            return Err(fail(ErrorCode::IoError, "git command failed"));
-                        }
                         let has_untracked = trust.repo().untracked_present(
                             history.process.git_runner(),
                             history.filesystem.as_ref(),
@@ -542,9 +540,6 @@ fn reconstruct(
                         true,
                         &made,
                     )?;
-                    if code > 1 {
-                        return Err(fail(ErrorCode::IoError, "git command failed"));
-                    }
                     let wanted = |name: &[u8]| {
                         under_review.iter().any(|root| {
                             name == root.as_slice()
@@ -679,6 +674,7 @@ mod proc_leak_thin_tests {
     }
 
     struct Mock {
+        code: i32,
         wait_none: bool,
         unconfirmed: bool,
         seen: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
@@ -728,7 +724,7 @@ mod proc_leak_thin_tests {
                 None
             } else {
                 Some(wefton_execution_ports::process::ChildExit {
-                    exit_code: Some(0),
+                    exit_code: Some(self.code),
                     signal: None,
                 })
             })
@@ -848,6 +844,7 @@ mod proc_leak_thin_tests {
     fn git_timeout_and_unconfirmed_are_surfaced() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let timeout = history(Mock {
+            code: 0,
             wait_none: true,
             unconfirmed: false,
             seen: seen.clone(),
@@ -856,6 +853,7 @@ mod proc_leak_thin_tests {
         let error = git(&timeout, Path::new("/tmp"), &["status"], false, &fresh).unwrap_err();
         assert_eq!(error.message, "git output deadline exceeded");
         let unconfirmed = history(Mock {
+            code: 0,
             wait_none: false,
             unconfirmed: true,
             seen,
@@ -865,11 +863,33 @@ mod proc_leak_thin_tests {
         assert_eq!(error.message, "git cleanup unconfirmed");
     }
 
+    #[test]
+    fn only_git_diff_exit_one_is_a_difference() {
+        let made = wefton_foundation::git_repo::GitRepo::wefton_made();
+        for code in [-1, 0, 1, 2] {
+            let history = history(Mock {
+                code,
+                wait_none: false,
+                unconfirmed: false,
+                seen: Default::default(),
+            });
+            let result = git(
+                &history,
+                Path::new("/tmp"),
+                &["diff", "--quiet"],
+                true,
+                &made,
+            );
+            assert_eq!(result.is_ok(), matches!(code, 0 | 1));
+        }
+    }
+
     /// Table row: the history's git commands go through the one function.
     #[test]
     fn review_git_argv_of_history_git() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let history = history(Mock {
+            code: 0,
             wait_none: false,
             unconfirmed: false,
             seen: seen.clone(),

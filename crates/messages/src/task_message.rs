@@ -499,11 +499,14 @@ pub fn leader_words_waiting(
             .into(),
         });
     };
+    if rows.is_empty() {
+        return Ok(rows);
+    }
     // Words the holder's assignment already carried are heard, as in
     // `unheard_words`: after a hand-over the new seat's settled
     // assignment names them, while the orphaned originals stay QUEUED
     // on the old seat. Counting those would wedge the task forever.
-    let heard = carried_by_settled_requests(store, project, task_id)?;
+    let heard = carried_by_settled_requests(store, project, task_id, &rows)?;
     let mut waiting = Vec::new();
     let mut live: BTreeMap<String, bool> = BTreeMap::new();
     for row in rows {
@@ -539,8 +542,12 @@ fn carried_by_settled_requests(
     store: &dyn StorePort,
     project: &str,
     task_id: &str,
+    candidates: &[StoredRecord],
 ) -> Result<BTreeSet<String>, WeftonError> {
     use wefton_state_ports::store::Bounded;
+    // Old acknowledgements of unrelated words must not consume the
+    // match budget for the current queue.
+    let ids: BTreeSet<_> = candidates.iter().map(|row| row.id.as_str()).collect();
     let rows = store.list_bounded(
         "messages",
         &|row| {
@@ -548,6 +555,7 @@ fn carried_by_settled_requests(
                 && string(&row.fields, "task_id") == Some(task_id)
                 && string(&row.fields, "delivery_state") == Some("ACKNOWLEDGED")
                 && stamped_worker_request(row)
+                && carried_ids(&row.fields).iter().any(|id| ids.contains(id))
         },
         512,
         100_000,
@@ -567,7 +575,12 @@ fn carried_by_settled_requests(
     };
     let mut heard = BTreeSet::new();
     for row in rows {
-        heard.extend(carried_ids(&row.fields).into_iter().map(str::to_owned));
+        heard.extend(
+            carried_ids(&row.fields)
+                .into_iter()
+                .filter(|id| ids.contains(id))
+                .map(str::to_owned),
+        );
     }
     Ok(heard)
 }

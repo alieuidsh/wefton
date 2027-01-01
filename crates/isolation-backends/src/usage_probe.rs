@@ -86,9 +86,29 @@ pub(crate) fn prepare(runtime: &str, data_dir: &Path) -> Result<ProbeLogin, Weft
     lock.try_lock()
         .map_err(|_| refused("usage_probe_running"))?;
 
-    // Check permissions before touching the holder.
+    // Check permissions before touching the holder. A concurrent
+    // renewal replaces the file mid-check, so a bad first look is
+    // judged only under the shared vendor lock, after a fresh open
+    // and stat — and the probe never waits: a held lock means a
+    // renewal is running, not bad permissions. Lock
+    // order is usage lock, then vendor lock; the guard drops before
+    // the probe takes any further lock (one process never holds two
+    // flocks on one file).
     if crate::login_holder::check_rights(data_dir, &canonical).is_err() {
-        return Err(refused(crate::login_holder::BAD_RIGHTS));
+        let _recheck = match crate::login_holder::lock_holder(
+            data_dir,
+            &canonical,
+            false,
+            std::time::Duration::ZERO,
+            crate::login_holder::LockCaller::Probe,
+        ) {
+            Ok(guard) => guard,
+            Err(_) => return Err(refused("usage_probe_sign_in_running")),
+        };
+        if crate::login_holder::check_rights(data_dir, &canonical).is_err() {
+            return Err(refused(crate::login_holder::BAD_RIGHTS));
+        }
+        drop(_recheck);
     }
 
     // Outside renewal before probing for Codex only; non-blocking so a probe never waits.

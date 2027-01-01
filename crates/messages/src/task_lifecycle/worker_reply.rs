@@ -277,15 +277,53 @@ fn names_row(description: &str, label: &str) -> bool {
     })
 }
 
-fn blocker_first(reply: &str) -> bool {
+/// A tab in the first four columns reaches the first Markdown tab stop.
+pub(super) fn indented_code(line: &str) -> bool {
+    line.starts_with("    ") || line.trim_start_matches(' ').starts_with('\t')
+}
+
+fn field_start(line: &str) -> &str {
+    let mut line = line.trim_start_matches(['#', '-', '+', '*', '•', ' ', '\t']);
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0
+        && let Some(rest) = line[digits..].strip_prefix(['.', ')'])
+    {
+        line = rest.trim_start();
+    }
+    line
+}
+
+/// A field separator can be a colon or a spaced dash. Keep hyphens
+/// inside ordinary words and paths, and stop at the first separator.
+pub fn report_field(line: &str) -> Option<(&str, &str)> {
+    let line = field_start(line);
+    let separator = line
+        .match_indices([':', '：', '-', '–', '—'])
+        .find(|(at, mark)| {
+            matches!(*mark, ":" | "：")
+                || (line[..*at].ends_with(char::is_whitespace)
+                    && (*at + mark.len() == line.len()
+                        || line[*at + mark.len()..].starts_with(char::is_whitespace)))
+        });
+    if let Some((at, mark)) = separator {
+        return Some((typography(&line[..at]), &line[at + mark.len()..]));
+    }
+    // A section heading can stand alone above its list of items.
+    let head = typography(line);
+    ["NOT DONE", "BLOCKERS", "BLOCKER"]
+        .iter()
+        .any(|name| head.eq_ignore_ascii_case(name))
+        .then_some((head, ""))
+}
+
+pub(super) fn blocker_first(reply: &str) -> bool {
     reply
         .lines()
         .find(|line| !line.trim().is_empty())
         .is_some_and(|line| {
-            !line.trim_start().starts_with('>')
-                && report_line_text(line)
-                    .split_once([':', '：'])
-                    .is_some_and(|(head, _)| typography(head).eq_ignore_ascii_case("BLOCKER"))
+            !indented_code(line)
+                && !line.trim_start().starts_with('>')
+                && report_field(line).is_some_and(|(head, _)| head.eq_ignore_ascii_case("BLOCKER"))
         })
 }
 
@@ -353,16 +391,13 @@ pub fn reply_question_kind(reply: &str) -> Option<(ReplyQuestion, String)> {
     let scan = wefton_contracts::directive_lines::fence_scan_of(reply);
     for (idx, line) in reply.split('\n').enumerate() {
         let trimmed = line.strip_suffix('\r').unwrap_or(line).trim();
-        if scan.hidden[idx] || trimmed.is_empty() || trimmed.starts_with('>') {
+        if scan.hidden[idx] || indented_code(line) || trimmed.is_empty() || trimmed.starts_with('>')
+        {
             continue;
         }
-        if report_line_text(trimmed)
-            .split_once([':', '：'])
-            .is_some_and(|(head, _)| {
-                let head = typography(head);
-                head.eq_ignore_ascii_case("QUESTION") || head.eq_ignore_ascii_case("BLOCKER")
-            })
-        {
+        if report_field(trimmed).is_some_and(|(head, _)| {
+            head.eq_ignore_ascii_case("QUESTION") || head.eq_ignore_ascii_case("BLOCKER")
+        }) {
             return Some((ReplyQuestion::Explicit, trimmed.to_string()));
         }
     }
@@ -373,9 +408,12 @@ pub fn reply_question_kind(reply: &str) -> Option<(ReplyQuestion, String)> {
         .rev()
         .find(|(_, line)| !line.strip_suffix('\r').unwrap_or(line).trim().is_empty())
         .and_then(|(idx, line)| {
-            let line = line.strip_suffix('\r').unwrap_or(line).trim();
-            (!scan.hidden[idx] && line.ends_with('?') && !line.starts_with('>'))
-                .then(|| (ReplyQuestion::BareQuestion, line.to_string()))
+            let trimmed = line.trim();
+            (!scan.hidden[idx]
+                && !indented_code(line)
+                && trimmed.ends_with('?')
+                && !trimmed.starts_with('>'))
+            .then(|| (ReplyQuestion::BareQuestion, trimmed.to_string()))
         })
 }
 
@@ -467,7 +505,7 @@ pub(super) fn scope_report(reply: &str, task_id: &str) -> Option<String> {
     let scan = wefton_contracts::directive_lines::fence_scan_of(reply);
     let mut parts = String::new();
     for (line, hidden) in reply.lines().zip(scan.hidden) {
-        if hidden || line.starts_with("    ") || line.starts_with('\t') {
+        if hidden || indented_code(line) {
             continue;
         }
         let Some(part) = line.trim().strip_prefix("SPLIT:").map(str::trim) else {
@@ -620,6 +658,9 @@ fn later_tip(reply: &str, line: &str) -> Option<String> {
     let mut fenced = false;
     let mut found: Option<String> = None;
     for rest in reply[after_line(reply, line)..].lines().skip(1) {
+        if indented_code(rest) {
+            continue;
+        }
         let text = rest.trim_start();
         if text.starts_with("```") || text.starts_with("~~~") {
             fenced = !fenced;
@@ -677,18 +718,19 @@ pub fn claims_nothing_to_commit(reply: &str) -> bool {
         if scan.hidden[idx] || trimmed.is_empty() || trimmed.starts_with('>') {
             continue;
         }
+        if indented_code(line) {
+            // Indentation can also mark an item of an unfinished-work
+            // field. Never hide that item and accept the report as done.
+            if open_field && !nothing(trimmed) {
+                return false;
+            }
+            continue;
+        }
         // A heading, a list mark or bold type does not change what a field says.
         let unbold = trimmed.replace("**", "");
-        let mut plain = unbold.trim_start_matches(['#', '-', '*', '•', ' ']);
-        let digits = plain.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0
-            && let Some(rest) = plain[digits..].strip_prefix(['.', ')'])
-        {
-            plain = rest.trim_start();
-        }
-        let field_pair = plain
-            .split_once([':', '：'])
-            .map(|(head, value)| (typography(head).to_ascii_uppercase(), value));
+        let plain = field_start(&unbold);
+        let field_pair =
+            report_field(&unbold).map(|(head, value)| (head.to_ascii_uppercase(), value));
         let head = field_pair.as_ref().map(|(head, _)| head.as_str());
         if matches!(head, Some("QUESTION" | "BLOCKER" | "PARTIAL"))
             || typography(plain).eq_ignore_ascii_case("PARTIAL")
@@ -1049,6 +1091,46 @@ mod real_reply_tests {
     }
 
     #[test]
+    fn indented_examples_do_not_supply_an_answer_or_worker_directive() {
+        for indent in ["    ", "\t", "  \t"] {
+            assert!(!claims_nothing_to_commit(&format!(
+                "Width is 7.\n\n{indent}Nothing to commit\nTASK_REPORT: COMPLETE"
+            )));
+            assert!(!claims_nothing_to_commit(&format!(
+                "Nothing to commit\n\n{indent}sample answer\nTASK_REPORT: COMPLETE"
+            )));
+            assert!(!claims_nothing_to_commit(&format!(
+                "Width is 7.\nNOT DONE:\n{indent}missing check\nNothing to commit\nTASK_REPORT: COMPLETE"
+            )));
+            assert_eq!(
+                tip_of(&format!("TASK_REPORT: COMPLETE fixed\n\n{indent}tip=<tip>")),
+                None
+            );
+            for example in [
+                "QUESTION: which file?",
+                "BLOCKER: missing file",
+                "Which file?",
+                "SPLIT: sample",
+                "TASK_REPORT: PARTIAL",
+            ] {
+                assert_eq!(
+                    classify_worker_reply(
+                        &format!("{indent}{example}"),
+                        TASK,
+                        None,
+                        ReportScope::strict()
+                    ),
+                    WorkerReply::NotReport,
+                    "{indent:?} {example}"
+                );
+            }
+        }
+        assert!(claims_nothing_to_commit(
+            "Width is 7.\n   Nothing to commit\nTASK_REPORT: COMPLETE"
+        ));
+    }
+
+    #[test]
     fn claims_nothing_to_commit_requires_agreed_line_answer_and_clean_fields() {
         for yes in [
             "The default width is 7.\nNothing to commit\nTASK_REPORT task_1: COMPLETE",
@@ -1165,12 +1247,21 @@ mod real_reply_tests {
             "- **question:** which file?",
             "`BLOCKER:` no access",
             "*not done:* still open",
+            "NOT DONE - still open: see tests",
+            "### Not done\n- docs",
+            "NOT DONE -\n- tests",
+            "**Blockers** — missing files",
+            "Question – which file?",
+            "1. partial - still checking",
         ] {
             let reply = format!(
                 "The width is 7.\n{field}\n`Nothing to commit`\nTASK_REPORT {TASK}: COMPLETE"
             );
             assert!(!claims_nothing_to_commit(&reply), "{reply}");
         }
+        assert!(claims_nothing_to_commit(&format!(
+            "The default is 7.\nNOT DONE - none\nNothing to commit\nTASK_REPORT {TASK}: COMPLETE"
+        )));
         let reply = format!("TASK_REPORT {TASK}: **complete** `TIP={TIP}`.");
         assert!(
             matches!(classify_worker_reply(&reply, TASK, None, ReportScope::strict()), WorkerReply::Complete { tip, .. } if tip == TIP)

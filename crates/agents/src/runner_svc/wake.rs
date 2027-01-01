@@ -162,13 +162,30 @@ pub fn is_turn_request(record: &StoredRecord) -> bool {
     actionable_message(record, None, true).is_some()
 }
 
+fn pending_delivery(record: &StoredRecord, typed: bool) -> bool {
+    let delivery = record.fields.get("delivery_state").and_then(json_str);
+    delivery == Some("QUEUED") || (typed && delivery == Some("ROUTED"))
+}
+
+// Only a complete scan with no pending deliveries lets us skip the per-seat
+// searches. Stop on the first match and keep the normal path at the scan cap.
+fn queue_empty(
+    store: &dyn wefton_state_ports::store::StorePort,
+    typed: bool,
+) -> Result<bool, WeftonError> {
+    use wefton_state_ports::store::Bounded;
+    Ok(matches!(
+        store.list_bounded(COLL_MESSAGES, &|row| pending_delivery(row, typed), 0, MESSAGE_SCAN_LIMIT)?,
+        Bounded::Complete(rows) if rows.is_empty()
+    ))
+}
+
 fn actionable_message(
     record: &StoredRecord,
     consuming_id: Option<&str>,
     typed: bool,
 ) -> Option<Candidate> {
-    let delivery = record.fields.get("delivery_state").and_then(json_str);
-    if delivery != Some("QUEUED") && !(typed && delivery == Some("ROUTED")) {
+    if !pending_delivery(record, typed) {
         return None;
     }
     let from = text_field(record, "from")?;
@@ -317,6 +334,19 @@ pub(super) fn load_waiting(runner: &RunnerService, project_id: &str) -> Vec<Wait
     read_waiting_rows(RecordReader::Store(runner._state.store()), project_id).unwrap_or_default()
 }
 
+const MESSAGE_SCAN_LIMIT: usize = 100_000;
+const MISSING_RECIPIENT_LIMIT: usize = 2_000;
+
+fn message_scan_limit() -> WeftonError {
+    WeftonError {
+        code: ErrorCode::LimitExceeded,
+        message: format!(
+            "Runner reached the scan limit of {MESSAGE_SCAN_LIMIT} messages. Run wefton maintenance to archive eligible old messages, then retry. / 執行器最多可掃描 {MESSAGE_SCAN_LIMIT} 則訊息。請執行 wefton maintenance 封存符合條件的舊訊息後重試。"
+        ),
+        details: Default::default(),
+    }
+}
+
 /// Derive missing recipients from queued messages each time status is read.
 pub(super) fn missing_recipient_waiting(
     runner: &RunnerService,
@@ -324,7 +354,7 @@ pub(super) fn missing_recipient_waiting(
     actor: &str,
 ) -> Result<Vec<WaitingAgent>, WeftonError> {
     let store = runner._state.store();
-    let wefton_state_ports::store::Bounded::Complete(messages) = store.list_bounded(
+    let wefton_state_ports::store::Bounded::Complete(mut messages) = store.list_bounded(
         COLL_MESSAGES,
         &|row| {
             text_field(row, "project_id").as_deref() == Some(project_id)
@@ -332,47 +362,65 @@ pub(super) fn missing_recipient_waiting(
                 && text_field(row, "to")
                     .is_some_and(|to| !to.starts_with("human:") && !to.starts_with("system:"))
         },
-        100_000,
-        100_000,
+        MESSAGE_SCAN_LIMIT,
+        MESSAGE_SCAN_LIMIT,
     )?
     else {
-        return Err(WeftonError {
-            code: ErrorCode::LimitExceeded,
-            message: "Runner message scan reached its limit / 執行器訊息掃描達到上限".into(),
-            details: Default::default(),
-        });
+        return Err(message_scan_limit());
     };
-    let mut waiting = Vec::new();
-    for message in messages {
-        let Some(to) = text_field(&message, "to") else {
+    // Storage order need not be queue order. Give the oldest messages
+    // actionable withdrawal commands even when the display is full.
+    messages.sort_by_cached_key(|message| u64_field(message, "seq", u64::MAX));
+    let mut waiting = Vec::<WaitingAgent>::new();
+    // One lookup per recipient in this bounded scan, one withdrawal per message.
+    let mut recipients = BTreeMap::new();
+    for message in &messages {
+        let Some(JsonValue::String(to)) = message.fields.get("to") else {
             continue;
         };
-        if to.starts_with("human:")
-            || to.starts_with("system:")
-            || store.get(COLL_AGENTS, &to)?.is_some()
-        {
+        let present = match recipients.entry(to.as_str()) {
+            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                *entry.insert(store.get(COLL_AGENTS, to)?.is_some())
+            }
+        };
+        if present {
             continue;
         }
-        if waiting.len() == 2_000 {
-            return Err(WeftonError {
-                code: ErrorCode::LimitExceeded,
-                message: "Runner message scan reached its limit / 執行器訊息掃描達到上限".into(),
-                details: Default::default(),
-            });
+        if waiting.len() == MISSING_RECIPIENT_LIMIT {
+            if let Some(error) = waiting.first_mut().and_then(|row| row.error.as_mut()) {
+                error.push_str(&format!(
+                    " (Showing the oldest {MISSING_RECIPIENT_LIMIT} messages to missing agents, with more remaining. Check status again after withdrawing messages. / 僅顯示收件代理不存在的前 {MISSING_RECIPIENT_LIMIT} 則訊息，仍有更多。撤回後請再查看狀態。)"
+                ));
+            }
+            break;
         }
-        if message.id.len() > 128 || message.id.chars().any(char::is_control) {
-            return Err(WeftonError {
-                code: ErrorCode::IntegrityFailure,
-                message: "Queued message has an invalid identifier / 佇列中的訊息識別碼無效".into(),
-                details: Default::default(),
-            });
-        }
-        let agent = wefton_contracts::outside_text::OutsideText::new(&to).plain_for_person(
+        let agent = wefton_contracts::outside_text::OutsideText::new(to).plain_for_person(
             &wefton_foundation::redact::held_value_registry(),
             wefton_contracts::outside_text::PersonStyle::OneLine,
             128,
         );
-        let sender = text_field(&message, "from").unwrap_or_default();
+        let mut row = WaitingAgent {
+            until: None,
+            agent_id: agent,
+            runtime: None,
+            oldest_seq: u64_field(message, "seq", u64::MAX),
+            reason: WaitingReason::AgentMissing,
+            error: None,
+            refused_ms: 0,
+        };
+        if message.id.is_empty()
+            || message.id.len() > 128
+            || message.id.chars().any(char::is_control)
+        {
+            row.error = Some(format!(
+                "Queued message #{} has an invalid identifier / 佇列中的第 {} 號訊息識別碼無效",
+                row.oldest_seq, row.oldest_seq,
+            ));
+            waiting.push(row);
+            continue;
+        }
+        let sender = text_field(message, "from").unwrap_or_default();
         let who = if actor.starts_with("human:") || actor == format!("agent:{sender}") {
             actor
         } else {
@@ -391,17 +439,12 @@ pub(super) fn missing_recipient_waiting(
             words.extend(["--data-dir".into(), path.into()]);
         }
         let command = wefton_foundation::next_command::command(&words);
-        waiting.push(WaitingAgent {
-            until: None,
-            agent_id: agent,
-            runtime: None,
-            oldest_seq: u64_field(&message, "seq", u64::MAX),
-            reason: WaitingReason::AgentMissing,
-            error: Some(format!("message {} has no recipient; a human can withdraw it: {command} / 訊息 {} 找不到收件代理；使用者可用上述命令撤回", message.id, message.id)),
-            refused_ms: 0,
-        });
+        row.error = Some(format!(
+            "message {} has no recipient; a human can withdraw it: {command} / 訊息 {} 找不到收件代理；使用者可用上述命令撤回",
+            message.id, message.id
+        ));
+        waiting.push(row);
     }
-    waiting.sort_by_key(|row| row.oldest_seq);
     Ok(waiting)
 }
 
@@ -411,6 +454,7 @@ pub(super) fn sign_in_waiting(
     holds: &[RunnerHold],
 ) -> Result<Vec<WaitingAgent>, WeftonError> {
     let store = runner._state.store();
+    let catalog = super::HoldCatalog::new();
     let mut waiting = BTreeMap::<String, WaitingAgent>::new();
     for message in store.list(COLL_MESSAGES, &|row| {
         text_field(row, "project_id").as_deref() == Some(project_id)
@@ -439,7 +483,7 @@ pub(super) fn sign_in_waiting(
         let Some(command) = wefton_contracts::runtime_list::aliases::login_command(&runtime) else {
             continue;
         };
-        if super::seat_hold(runner, project_id, &agent, holds)?
+        if super::seat_hold(runner, project_id, &agent, holds, &catalog)?
             .is_none_or(|hold| hold.class != "auth")
         {
             continue;
@@ -486,6 +530,12 @@ pub(super) fn has_servable_queued_work(
     } else {
         Vec::new()
     };
+    // Read only if a seat could serve work. The final handover still uses
+    // its transaction's reader for all checks.
+    let empty = std::cell::LazyCell::new(|| match store {
+        RecordReader::Store(db) if agents.len() > 1 => queue_empty(db, runner.typed_liveness),
+        _ => Ok(false),
+    });
     for agent in &agents {
         if agent_retired(agent) || bool_field(agent, "paused") {
             continue;
@@ -510,6 +560,9 @@ pub(super) fn has_servable_queued_work(
             .is_some()
         {
             return Ok(true);
+        }
+        if (*empty).clone()? {
+            continue;
         }
         for message in store.list(COLL_MESSAGES, &|record| {
             text_field(record, "to").as_deref() == Some(agent.id.as_str())
@@ -853,39 +906,27 @@ fn oldest_candidate(
     let reviewer_seat = text_field(agent, "role").as_deref() == Some("reviewer");
     let mut oldest: Option<Candidate> = None;
     let mut held: Option<Candidate> = None;
-    let wefton_state_ports::store::Bounded::Complete(messages) = store.list_bounded(
-        COLL_MESSAGES,
-        &|record| {
-            let state = record.fields.get("delivery_state").and_then(json_str);
-            text_field(record, "to").as_deref() == Some(agent.id.as_str())
-                && (state == Some("QUEUED") || (typed_liveness && state == Some("ROUTED")))
-        },
-        2_000,
-        100_000,
-    )?
-    else {
-        return Err(WeftonError {
-            code: ErrorCode::LimitExceeded,
-            message: "Runner message scan reached its limit / 執行器訊息掃描達到上限".into(),
-            details: Default::default(),
-        });
+    const BATCH: usize = 2_000;
+    let queued = |record: &StoredRecord| {
+        record.fields.get("to").and_then(json_str) == Some(agent.id.as_str())
+            && pending_delivery(record, typed_liveness)
     };
-    for message in messages {
-        let Some(found) = actionable_message(&message, consuming.as_deref(), typed_liveness) else {
-            continue;
+    let mut consider = |message: &StoredRecord| -> Result<(), WeftonError> {
+        let Some(found) = actionable_message(message, consuming.as_deref(), typed_liveness) else {
+            return Ok(());
         };
-        if !message_dependencies(machine, RecordReader::Store(store), &message)?.can_start() {
-            continue;
+        if !message_dependencies(machine, RecordReader::Store(store), message)?.can_start() {
+            return Ok(());
         }
-        if reviewer_seat && !child_reason::starts_reviewer_turn(&message) {
-            continue;
+        if reviewer_seat && !child_reason::starts_reviewer_turn(message) {
+            return Ok(());
         }
         #[cfg(feature = "stall-zero-b")]
         if typed_liveness
             && found.dispatch_id.is_some()
             && dispatch::bound_queue_row(RecordReader::Store(store), project_id, &found)?.is_none()
         {
-            continue;
+            return Ok(());
         }
         if reviewer_seat
             && matches!(
@@ -893,19 +934,43 @@ fn oldest_candidate(
                 review::Run::Refused | review::Run::Settled
             )
         {
-            continue;
+            return Ok(());
         }
-        let choice =
-            if wefton_state_ports::stall_zero::model_request_hold(agent, &message).is_some() {
-                &mut held
-            } else {
-                &mut oldest
-            };
+        let choice = if wefton_state_ports::stall_zero::model_request_hold(agent, message).is_some()
+        {
+            &mut held
+        } else {
+            &mut oldest
+        };
         if choice.as_ref().is_none_or(|best| found.seq < best.seq) {
             *choice = Some(found);
         }
+        Ok(())
+    };
+    use wefton_state_ports::store::Bounded;
+    match store.list_bounded(COLL_MESSAGES, &queued, BATCH, MESSAGE_SCAN_LIMIT)? {
+        Bounded::Complete(messages) => {
+            messages.iter().try_for_each(consider)?;
+            return Ok(oldest.or(held));
+        }
+        Bounded::Exceeded { matches_seen, .. } if matches_seen > BATCH => {
+            // A deep queue can still be drained. Compare sequence numbers
+            // across pages since storage ids are not in delivery order.
+            let mut after = String::new();
+            for _ in 0..MESSAGE_SCAN_LIMIT / BATCH {
+                let page = store.list_page(COLL_MESSAGES, &after, BATCH)?;
+                page.iter()
+                    .filter(|row| queued(row))
+                    .try_for_each(&mut consider)?;
+                if page.len() < BATCH {
+                    return Ok(oldest.or(held));
+                }
+                after.clone_from(&page[BATCH - 1].id);
+            }
+        }
+        Bounded::Exceeded { .. } => {}
     }
-    Ok(oldest.or(held))
+    Err(message_scan_limit())
 }
 
 fn notify_identity_only_waiting(
@@ -929,6 +994,59 @@ pub(super) fn missing_folder(
             .filter(|path| !path.is_empty() && !std::path::Path::new(path).is_dir())
             .map(|path| format!("project folder {path} is missing")),
     )
+}
+
+// A session started by hand may have a run reservation (ask, review)
+// or just an active route. Recovery has already settled abandoned routes.
+// Scan each collection once per project, including when many seats are idle.
+fn foreground_seats(
+    store: &dyn wefton_state_ports::store::StorePort,
+    project: &str,
+) -> Result<std::collections::BTreeSet<String>, WeftonError> {
+    use wefton_feature_ports::required_checks::string;
+    use wefton_messages::tasks_messages::route_owner::{ROUTE_TURN, owns_active_route};
+    use wefton_state_ports::store::Bounded;
+    let mut seats = std::collections::BTreeSet::new();
+    for collection in [COLL_RUNS, "message-route-runs"] {
+        let Bounded::Complete(rows) = store.list_bounded(
+            collection,
+            &|row| {
+                let status = string(&row.fields, "status");
+                if collection == COLL_RUNS {
+                    string(&row.fields, "projectId") == Some(project)
+                        && matches!(status, Some("running" | "starting"))
+                } else {
+                    status == Some("running")
+                }
+            },
+            4_096,
+            100_000,
+        )?
+        else {
+            return Err(err(
+                ErrorCode::LimitExceeded,
+                "Runner turn scan reached its limit / 執行器回合掃描達到上限",
+                BTreeMap::new(),
+            ));
+        };
+        for row in rows {
+            if collection == COLL_RUNS {
+                if let Some(agent) = text_field(&row, "agentId") {
+                    seats.insert(agent);
+                }
+            } else if let Some(id) = string(&row.fields, "message_id")
+                && let Some(run) = string(&row.fields, "run_id")
+                && let Some(message) = store.get(COLL_MESSAGES, id)?
+                && string(&message.fields, "project_id") == Some(project)
+                && string(&message.fields, ROUTE_TURN) == Some(row.id.as_str())
+                && owns_active_route(&message, run)
+                && let Some(agent) = text_field(&message, "to")
+            {
+                seats.insert(agent);
+            }
+        }
+    }
+    Ok(seats)
 }
 
 pub(super) fn wake_round(
@@ -976,6 +1094,14 @@ pub(super) fn wake_round(
     };
     let mut candidates: Vec<(Candidate, StoredRecord)> = Vec::new();
     let mut passed_over: Vec<WaitingAgent> = Vec::new();
+    // Model reconciliation can change work during this loop. Keep the
+    // original reads in that case. A dispatch obligation needs no message.
+    let scan_messages = !agents.is_empty()
+        && (agents.iter().any(|agent| {
+            agent
+                .fields
+                .contains_key(wefton_state_ports::stall_zero::MODEL_RETIREMENT_HOLD)
+        }) || !queue_empty(store, runner.typed_liveness)?);
     for agent in &agents {
         // Identity-only roles (the user's own agent) are never launched; the
         // same rule function that refuses the launch decides here too. No
@@ -983,7 +1109,7 @@ pub(super) fn wake_round(
         // gets its own waiting notice below instead of only the oldest.
         let identity_only = text_field(agent, "role")
             .is_some_and(|role| wefton_isolation_rules::iso_policy::role_never_runs(&role));
-        let mut oldest = if identity_only {
+        let mut oldest = if identity_only || !scan_messages {
             None
         } else {
             oldest_candidate(
@@ -1031,7 +1157,7 @@ pub(super) fn wake_round(
         } else {
             agent
         };
-        if identity_only {
+        if identity_only && scan_messages {
             let consuming = agent_consuming_message(agent);
             let reviewer_seat = text_field(agent, "role").as_deref() == Some("reviewer");
             for message in store.list(COLL_MESSAGES, &|record| {
@@ -1078,7 +1204,8 @@ pub(super) fn wake_round(
         {
             oldest = Some(obligation);
         }
-        if !identity_only
+        if scan_messages
+            && !identity_only
             && !agent_retired(agent)
             && let Some(row) = held::held(
                 store,
@@ -1104,8 +1231,20 @@ pub(super) fn wake_round(
         .map(|row| (row.agent_id.clone(), row))
         .collect();
     let mut order = order::StartOrder::load(runner, project_id, &candidates, &could_not_start)?;
+    // A free seat can acquire ordinary work after a sample was assigned.
+    // Start delivery work first and keep optional requests off the wait board.
+    let mut sampled = std::collections::BTreeSet::new();
+    for (candidate, agent) in &candidates {
+        if text_field(agent, "role").as_deref() == Some("reviewer")
+            && let Some(message) = store.get(COLL_MESSAGES, &candidate.message_id)?
+            && !wefton_feature_ports::task_wait::delivery_message(store, &message)?
+        {
+            sampled.insert((candidate.agent_id.clone(), candidate.seq));
+        }
+    }
     candidates.sort_by_key(|(candidate, _)| {
         (
+            sampled.contains(&(candidate.agent_id.clone(), candidate.seq)),
             order.priority(&candidate.agent_id),
             candidate.seq,
             candidate.agent_id.clone(),
@@ -1113,7 +1252,6 @@ pub(super) fn wake_round(
     });
     let max_concurrent = wake.max_concurrent.max(1);
     let max_starts = wake.max_starts_per_round;
-    let mut running = live.len() as u64;
     let mut started = 0u64;
     let mut waiting: Vec<WaitingAgent> = Vec::new();
     let mut done: Vec<std::sync::mpsc::Receiver<()>> = Vec::new();
@@ -1141,7 +1279,6 @@ pub(super) fn wake_round(
         match resolution {
             uncertain::Resolution::Absent => {}
             uncertain::Resolution::Hold => {
-                running += 1;
                 reserved.insert(candidate.agent_id);
             }
             uncertain::Resolution::Adopted(handle) => {
@@ -1204,8 +1341,17 @@ pub(super) fn wake_round(
             }
         };
         if !cleaned {
-            running += 1;
             reserved.insert(agent);
+        }
+    }
+    // A reservation and its starting row hold one place together. An
+    // adopted child is already included in `started` for this round.
+    let mut running = live.len() as u64 + reserved.len() as u64;
+    if !candidates.is_empty() {
+        for agent in foreground_seats(store, project_id)? {
+            if !reserved.contains(&agent) && live_agents.insert(agent) {
+                running += 1;
+            }
         }
     }
     // Check runtime capacity when there is a candidate to start. Alive
@@ -1233,6 +1379,7 @@ pub(super) fn wake_round(
             }
         }
     }
+    let catalog = super::HoldCatalog::new();
     for (mut candidate, agent) in candidates {
         let agent_id = agent.id.clone();
         candidate.runtime = text_field(&agent, "runtimePluginId");
@@ -1342,7 +1489,7 @@ pub(super) fn wake_round(
             ));
             continue;
         }
-        if let Some(hold) = super::seat_hold(runner, project_id, &agent, &holds)? {
+        if let Some(hold) = super::seat_hold(runner, project_id, &agent, &holds, &catalog)? {
             if hold.class == "auth" {
                 let command = wefton_contracts::runtime_list::aliases::login_command(&hold.pool)
                     .unwrap_or("sign in to the runtime");
@@ -1411,10 +1558,19 @@ pub(super) fn wake_round(
             waiting.push(skip(WaitingReason::LowMemory, Some(short)));
             continue;
         }
-        if let Some(short) = disk_short(runner, &wake, project_id) {
-            let _ = notify_disk_short(runner, project_id, &wake, &short);
-            waiting.push(skip(WaitingReason::LowDisk, Some(short)));
-            continue;
+        match disk_read(runner, &wake, project_id) {
+            DiskRead::Short(short) => {
+                let _ = notify_disk_short(runner, project_id, &wake, &short);
+                waiting.push(skip(WaitingReason::LowDisk, Some(short)));
+                continue;
+            }
+            DiskRead::PolicyUnavailable => {
+                waiting.push(skip(WaitingReason::NextRound, Some(
+                    "Cannot read the project disk limits. The work stays queued while the runner retries. / 無法讀取專案磁碟限制，請檢查專案限制。執行器會重試。".into()
+                )));
+                continue;
+            }
+            DiskRead::Healthy | DiskRead::Unknown => {}
         }
         if let Err(error) = order.attempt(runner, project_id, &agent_id) {
             first_error.get_or_insert(error);
@@ -1449,6 +1605,7 @@ pub(super) fn wake_round(
     }
 
     held::add_to(&mut waiting, passed_over);
+    waiting.retain(|r| !sampled.contains(&(r.agent_id.clone(), r.oldest_seq)));
     write_waiting_rows(store, project_id, &waiting, &previous)?;
     if wait_children {
         let elapsed = runner._clock.elapsed_origin();
@@ -1546,12 +1703,52 @@ fn settle_stored_failures(
     }
     forget_answered_notices(store, project_id)?;
     forget_cured_disk_short(store, runner, project_id, wake)?;
-    for record in store.list(COLL_WAKE_PAUSES, &in_project)? {
+    let pauses = store.list(COLL_WAKE_PAUSES, &in_project)?;
+    let now = now_ms(runner, project_id)?;
+    for mut record in pauses {
         let tries = u64_field(&record, "tries", 0);
         let cause = text_field(&record, "cause").unwrap_or_default();
-        let until = u64_field(&record, "retry_after_ms", 0);
-        // A short wait (an agent busy for a moment) is not worth a notice.
+        let deadline = u64_field(&record, "retry_after_ms", 0);
         let signature = text_field(&record, "signature");
+        let agent = text_field(&record, "agent_id").unwrap_or_default();
+        let changed = changed_signature(
+            runner._state.as_ref(),
+            project_id,
+            &agent,
+            signature.as_deref(),
+        );
+        // After a clock rollback even a fresh runner can tell when more
+        // than the entire scheduled pause remains. Persist the correction
+        // once so the deadline cannot move forward on every round.
+        let until = if changed.is_some() {
+            now
+        } else {
+            deadline.min(now.saturating_add(watch::not_sent_pause_ms(&cause, tries)))
+        };
+        if changed.is_some() || until < deadline {
+            // Keep the episode (tries, cause) when a change rearms the wait.
+            record = store
+                .update(
+                    COLL_WAKE_PAUSES,
+                    &record.id,
+                    Some(record.version),
+                    &mut |current| {
+                        current.fields.insert(
+                            "retry_after_ms".into(),
+                            JsonValue::Number(JsonNumber::Unsigned(until)),
+                        );
+                        if let Some(signature_now) = &changed {
+                            current.fields.insert(
+                                "signature".into(),
+                                JsonValue::String(signature_now.clone()),
+                            );
+                        }
+                        Ok(None)
+                    },
+                )?
+                .value;
+        }
+        // A short wait (an agent busy for a moment) is not worth a notice.
         if (tries >= NOT_SENT_NOTICE_AFTER
             || signature.is_some()
             || child_reason::filesystem_refusal(&cause))
@@ -1566,35 +1763,7 @@ fn settle_stored_failures(
         {
             first_error.get_or_insert(error);
         }
-        let agent = text_field(&record, "agent_id").unwrap_or_default();
-        let changed = changed_signature(
-            runner._state.as_ref(),
-            project_id,
-            &agent,
-            signature.as_deref(),
-        );
-        if let Some(signature_now) = &changed {
-            // A changed wait re-arms: the old retry time and
-            // signature belong to the old world, but the episode
-            // (tries, cause) stays, so a retry that fails again
-            // keeps its backoff instead of restarting it.
-            store.update(
-                COLL_WAKE_PAUSES,
-                &record.id,
-                Some(record.version),
-                &mut |current| {
-                    current.fields.insert(
-                        "retry_after_ms".into(),
-                        JsonValue::Number(JsonNumber::Unsigned(now)),
-                    );
-                    current
-                        .fields
-                        .insert("signature".into(), JsonValue::String(signature_now.clone()));
-                    Ok(None)
-                },
-            )?;
-        }
-        if until > now && changed.is_none() {
+        if until > now {
             let display = if tries >= NOT_SENT_NOTICE_AFTER && signature.is_none() {
                 watch::retry_words(&cause, until)
             } else {
@@ -1726,6 +1895,12 @@ fn notify_not_sent(
     waits: bool,
 ) -> Result<(), WeftonError> {
     let agent_id = text_field(record, "agent_id").unwrap_or_default();
+    let store = runner._state.store();
+    if let Some(message) = store.get(COLL_MESSAGES, &record.id)?
+        && !wefton_feature_ports::task_wait::delivery_message(store, &message)?
+    {
+        return Ok(());
+    }
     let mut notice = not_started_notice(
         &agent_id,
         &record.id,
@@ -1760,23 +1935,25 @@ fn notify_not_sent(
     )
 }
 
-/// What the disk check proved: short (with the reason), healthy, or
-/// unknown (the check failed or the numbers make no sense). Unknown never
-/// clears a shortage: only a proven-healthy disk cures one.
+/// Only a proven-healthy disk clears a shortage. An unavailable policy
+/// defers starts, while an unknown disk reading alone still allows them.
 enum DiskRead {
+    PolicyUnavailable,
     Short(String),
     Healthy,
     Unknown,
 }
 
 fn disk_read(runner: &RunnerService, wake: &WakeConfig, project_id: &str) -> DiskRead {
+    let Some(limits) = project_retention_limits(runner._state.as_ref(), project_id) else {
+        return DiskRead::PolicyUnavailable;
+    };
     let Ok((total, free)) = runner._state.filesystem().disk_space(&wake.data_dir) else {
         return DiskRead::Unknown;
     };
     if total == 0 || free > total {
         return DiskRead::Unknown;
     }
-    let limits = project_retention_limits(runner._state.as_ref(), project_id);
     let level = wefton_policy_rules::disk_guard::disk_level(total, free, &limits);
     if matches!(
         level,
@@ -1784,6 +1961,12 @@ fn disk_read(runner: &RunnerService, wake: &WakeConfig, project_id: &str) -> Dis
             | wefton_policy_rules::disk_guard::DiskLevel::Floor
     ) {
         start_disk_cleaning(runner, project_id);
+    } else {
+        // Only a confirmed recovery above the warning threshold ends
+        // this cleaning episode. Unknown readings returned early.
+        runner
+            .disk_clean_started
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
     if matches!(level, wefton_policy_rules::disk_guard::DiskLevel::Floor) {
         DiskRead::Short(wefton_policy_rules::disk_guard::disk_message(
@@ -1798,32 +1981,24 @@ fn disk_read(runner: &RunnerService, wake: &WakeConfig, project_id: &str) -> Dis
     }
 }
 
-/// Why no agent may start now, or `None` when the disk allows it.
-/// Floor waits; warn starts the existing cleaning once and still allows a start.
-/// An unreadable disk reads as unknown and does not block a start here;
-/// it only refuses to cure a standing shortage below.
-fn disk_short(runner: &RunnerService, wake: &WakeConfig, project_id: &str) -> Option<String> {
-    match disk_read(runner, wake, project_id) {
-        DiskRead::Short(reason) => Some(reason),
-        DiskRead::Healthy | DiskRead::Unknown => None,
-    }
-}
-
+/// An absent override uses defaults. A read error or invalid override must
+/// not authorize a launch or clear a previous shortage.
 fn project_retention_limits(
     state: &dyn wefton_state_ports::store::StatePorts,
     project_id: &str,
-) -> JsonValue {
-    let limits = state
-        .root_store()
-        .get("projects", project_id)
-        .ok()
-        .flatten()
-        .and_then(|row| match row.fields.get("policy") {
-            Some(JsonValue::Object(policy)) => policy.get("limits").cloned(),
-            _ => None,
-        })
-        .unwrap_or_else(|| JsonValue::Object(BTreeMap::new()));
-    wefton_policy_rules::policy_limits::retention_limits_of(&limits).unwrap_or(limits)
+) -> Option<JsonValue> {
+    let project = state.root_store().get("projects", project_id).ok()?;
+    let limits = match project.as_ref().and_then(|row| row.fields.get("policy")) {
+        Some(JsonValue::Object(policy)) => policy.get("limits"),
+        None | Some(JsonValue::Null) => None,
+        _ => return None,
+    };
+    let defaults = JsonValue::Object(BTreeMap::new());
+    let limits = match limits {
+        None | Some(JsonValue::Null) => &defaults,
+        Some(value) => value,
+    };
+    wefton_policy_rules::policy_limits::retention_limits_of(limits).ok()
 }
 
 fn start_disk_cleaning(runner: &RunnerService, project_id: &str) {

@@ -240,6 +240,7 @@ pub fn status_with_quota_and_sessions_root(
     Ok(json.to_string())
 }
 
+// gitrepo-reviewed: code_index_status
 fn code_index_status(data_dir: &Path, projects: &dyn ProjectService) -> serde_json::Value {
     let Ok(list) = projects.projects() else {
         return serde_json::Value::Null;
@@ -473,6 +474,7 @@ pub(crate) fn vendor_seat_agents(data_dir: &Path) -> Vec<serde_json::Value> {
         let Ok(store) = open_store(data_dir, data_dir.join("projects").join(&project.id)) else {
             continue;
         };
+        let _seat_reads = store.hold_read_connection();
         for row in store.list("agents", &|_| true).unwrap_or_default() {
             let field = |name: &str| match row.fields.get(name) {
                 Some(JsonValue::String(seen)) => Some(seen.clone()),
@@ -481,7 +483,13 @@ pub(crate) fn vendor_seat_agents(data_dir: &Path) -> Vec<serde_json::Value> {
             let retired =
                 field("status").is_some_and(|status| status.eq_ignore_ascii_case("retired"));
             let runtime = field("runtimePluginId").unwrap_or_default();
-            if retired || runs_on_own_key(&runtime) {
+            if retired
+                || runs_on_own_key(&runtime)
+                || !wefton_agents::agent_registry::has_seat_runtime(
+                    &runtime,
+                    field("role").is_some_and(|r| r.eq_ignore_ascii_case("leader")),
+                )
+            {
                 continue;
             }
             use wefton_feature_ports::launch_judge::{SeatAccount, seat_pool_of};
@@ -1349,10 +1357,10 @@ pub(crate) fn none_sentence(
     let command = set_command(project, "checks.json", actor, data);
     (
         format!(
-            "no tests found for {project}: only a reviewer looks at the work, unless a task says what to run. Describe your checks in checks.json (see docs/checks.md), then run: {command}"
+            "no project checks configured for {project}: only a reviewer looks at the work, unless a task says what to run. Describe your checks in checks.json (see docs/checks.md), then run: {command}"
         ),
         format!(
-            "專案 {project} 找不到測試：除非任務指定要執行的指令，否則只有審查者會檢視成果。請在 checks.json 中定義檢查（見 docs/checks.zh-TW.md），然後執行：{command}"
+            "專案 {project} 未設定專案檢查：除非任務指定要執行的指令，否則只有審查者會檢視成果。請在 checks.json 中定義檢查（見 docs/checks.zh-TW.md），然後執行：{command}"
         ),
         command,
     )
@@ -1485,60 +1493,64 @@ pub(crate) fn inject_task_tiers(
 ) -> String {
     use wefton_contracts::dispatch_directives::DEFAULT_TASK_TIER;
     use wefton_foundation::core_error::JsonValue;
-    use wefton_state_ports::store::Bounded;
 
     let mut tasks = Vec::new();
     let mut answer_no_change = Vec::new();
     let mut truncated = projects.len() > 50;
     for project in projects.iter().take(50) {
         let Ok(store) = state.project_store(project) else {
+            truncated = true;
             continue;
         };
-        let result = store.list_bounded("tasks", &|row| {
-            matches!(row.fields.get("state"), Some(JsonValue::String(s))
-                if matches!(s.as_str(), "PENDING" | "READY" | "ASSIGNED" | "IN_PROGRESS" | "REPORTED" | "VERIFIED"))
-        }, 200 - tasks.len(), 2_000);
-        match result {
-            Ok(Bounded::Complete(rows)) => {
-                tasks.extend(rows.into_iter().map(|row| {
-                    let tier = match row.fields.get("tier") {
-                        Some(JsonValue::String(tier)) => tier,
-                        _ => DEFAULT_TASK_TIER,
-                    };
-                    let mut item =
-                        serde_json::json!({"project":project, "taskId":row.id, "tier":tier});
-                    if row.fields.get("answerNoChange") == Some(&JsonValue::Bool(true)) {
-                        item["answerNoChange"] = serde_json::json!(true);
+        // Keep the rows already seen when either list fills. A bounded
+        // all-or-nothing query loses every match on the first excess row.
+        let mut after = String::new();
+        const PAGE: usize = 200;
+        const PAGES: usize = 2_000 / PAGE;
+        for page in 1..=PAGES {
+            let Ok(rows) = store.list_page("tasks", &after, PAGE) else {
+                truncated = true;
+                break;
+            };
+            for row in &rows {
+                if !wefton_feature_ports::task_wait::delivery_task(row) {
+                    continue;
+                }
+                let Some(JsonValue::String(state)) = row.fields.get("state") else {
+                    continue;
+                };
+                let answer = row.fields.get("answerNoChange") == Some(&JsonValue::Bool(true));
+                let (list, limit) = match state.as_str() {
+                    "DONE" if answer => (&mut answer_no_change, 20),
+                    "PENDING" | "READY" | "ASSIGNED" | "IN_PROGRESS" | "REPORTED" | "VERIFIED" => {
+                        (&mut tasks, 200)
                     }
-                    item
-                }));
-            }
-            _ => truncated = true,
-        }
-        if answer_no_change.len() < 20
-            && let Ok(Bounded::Complete(rows)) = store.list_bounded(
-                "tasks",
-                &|row| {
-                    row.fields.get("state") == Some(&JsonValue::String("DONE".into()))
-                        && row.fields.get("answerNoChange") == Some(&JsonValue::Bool(true))
-                },
-                20 - answer_no_change.len(),
-                2_000,
-            )
-        {
-            answer_no_change.extend(rows.into_iter().map(|row| {
+                    _ => continue,
+                };
+                if list.len() == limit {
+                    truncated = true;
+                    continue;
+                }
                 let tier = match row.fields.get("tier") {
                     Some(JsonValue::String(tier)) => tier,
                     _ => DEFAULT_TASK_TIER,
                 };
-                serde_json::json!({
-                    "project": project,
-                    "taskId": row.id,
-                    "state": "DONE",
-                    "tier": tier,
-                    "answerNoChange": true,
-                })
-            }));
+                let mut item = serde_json::json!({"project":project, "taskId":row.id, "tier":tier});
+                if answer {
+                    item["answerNoChange"] = serde_json::json!(true);
+                }
+                if state == "DONE" {
+                    item["state"] = serde_json::json!("DONE");
+                }
+                list.push(item);
+            }
+            if rows.len() < PAGE {
+                break;
+            }
+            after.clone_from(&rows[PAGE - 1].id);
+            if page == PAGES {
+                truncated = true;
+            }
         }
     }
     let Some(rest) = report.strip_prefix('{') else {
@@ -1632,7 +1644,7 @@ pub(crate) fn inject_runner_waiting_with(
             continue;
         }
         let Ok(Bounded::Complete(tasks)) = store.list_bounded("tasks", &|row| {
-            matches!(row.fields.get("projectId"), Some(JsonValue::String(project)) if project == &id)
+            wefton_feature_ports::task_wait::delivery_task(row) && matches!(row.fields.get("projectId"), Some(JsonValue::String(project)) if project == &id)
                 && matches!(row.fields.get("state"), Some(JsonValue::String(state)) if matches!(state.as_str(), "PENDING" | "READY" | "ASSIGNED" | "IN_PROGRESS" | "REPORTED" | "VERIFIED"))
         }, 4096, 65536) else { continue; };
         // A project with nothing waiting is not reported: there is nothing to

@@ -808,6 +808,7 @@ fn artifact_ordered_evidence() {
     let expected = wefton_review::verify_exec::CheckRunEvidence {
         name: "lint".into(),
         argv: vec!["node".into(), "one".into()],
+        hidden: None,
         exit_code: Some(0),
         timed_out: false,
         duration_ms: 42,

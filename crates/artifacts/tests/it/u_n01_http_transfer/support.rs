@@ -89,7 +89,7 @@ fn fragmented_request_headers_are_read_completely() {
             Ok(n)
         }
     }
-    let request = b"GET /artifact HTTP/1.1\r\nUser-Agent: wefton/0.1.0\r\nRange: bytes=2-\r\n\r\n";
+    let request = b"GET /artifact HTTP/1.1\r\nUser-Agent: wefton/0.1.1\r\nRange: bytes=2-\r\n\r\n";
     let result = read_request(&mut Fragmented(request)).unwrap();
     assert_eq!(result, request);
     assert_eq!(range_start(&result), Some(2));
@@ -381,7 +381,7 @@ fn pmg43_header_read_budget() {
     }
     for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
         let prefix = b"GET /artifact HTTP/1.1\r\nHost: localhost\r\n";
-        let suffix = b"User-Agent: wefton/0.1.0\r\n\r\n";
+        let suffix = b"User-Agent: wefton/0.1.1\r\n\r\n";
         let mut input = prefix
             .as_slice()
             .chain(TimeoutOnce(Some(kind)))

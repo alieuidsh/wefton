@@ -48,7 +48,7 @@ Give the AI coordinating the work (the lead) your project ID. Ask it to work in 
 
 > Run `wefton guide` and follow the built-in instructions. Ask me before starting other AIs. Fix the birthday field so it accepts 2024-02-29 and rejects 2023-02-29. Keep the date format. Add and run tests for both cases. Use standard review and wait for me to approve the result before merging.
 
-[Your lead takes it from here](features.md#give-the-lead-a-task). It writes the brief, lines up a worker and reviewer and sends the task once. If the job is too big, the worker asks the lead once how to split it up and suggests a plan.
+[Your lead takes it from here](features.md#give-the-lead-a-task). It writes the brief, lines up a worker and reviewer and sends the task once. The worker handles ordered work in steps, committing each, and continues automatically after naming any remaining work. It asks to split only when parts need different people, conflict, or cannot meet the brief’s limit, and never repeats an answered question.
 
 If things go quiet, ask the lead whether the task is queued, waiting for your answer or finished. Don't send it again. The Linux runner can keep working after you close the terminal. Shutting down WSL stops it.
 

@@ -11,6 +11,9 @@ fn shop() -> Run {
             assert "uncommitted" in turn and "draft.txt" in turn
             assert open("draft.txt").read(256) == "keep this draft"
             git("stash", "push", "--include-untracked", "--", "draft.txt")
+        elif "needs manual replay" in turn:
+            assert git("rev-parse", "HEAD") in turn
+            assert len(git("rev-list", "--parents", "-1", "HEAD").split()) == 3
         else:
             assert "conflict" in turn and "price.py" in turn
             assert "writer edit" in open("price.py").read(256)
@@ -189,25 +192,98 @@ fn real_iso_batchlead_conflicting_replay() {
     fourth_run(false, Some(Obstacle::Conflict));
 }
 
+#[test]
+fn real_iso_ordinary_return_preserves_dirty_seat() {
+    ordinary_return(false);
+}
+
+#[test]
+fn real_iso_ordinary_return_hands_merge_back_to_writer() {
+    ordinary_return(true);
+}
+
+fn ordinary_return(merge: bool) {
+    let mut run = shop();
+    let (actor, writers, _) = setup_workers(&mut run, 1, 1);
+    let task = create_and_ask(
+        &run,
+        &actor,
+        &writers[0],
+        "TIER: T2\nGOAL: SHOP-RECEIPT change receipt.py.\nENTRIES: receipt.py\nCHECKS: the file is committed.\nLIMITS: change only receipt.py.\nREPORT: what changed and the commit id.\n",
+    );
+    run.passed(&task);
+    let seat = PathBuf::from(run.field("agents", &writers[0], "worktree").unwrap());
+    let git = |path: &Path, args: &[&str]| {
+        local_git(
+            path,
+            &[
+                &["-c", "user.name=t", "-c", "user.email=t@example.invalid"][..],
+                args,
+            ]
+            .concat(),
+        )
+    };
+    if merge {
+        // A side branch with the report commit, merged into a new
+        // first-parent commit on the worker's assigned branch.
+        let report = git(&seat, &["rev-parse", "HEAD"]);
+        git(&seat, &["reset", "--hard", "HEAD^"]);
+        git(&seat, &["commit", "--allow-empty", "-m", "first parent"]);
+        git(&seat, &["merge", "--no-ff", "-m", "merge receipt", &report]);
+    } else {
+        fs::write(seat.join("draft.txt"), "keep this draft").unwrap();
+    }
+    fs::write(run.sample.join("price.py"), "def subtotal(): return 3\n").unwrap();
+    fs::write(run.sample.join("coupons.py"), "discount = 1\n").unwrap();
+    git(&run.sample, &["add", "price.py", "coupons.py"]);
+    git(&run.sample, &["commit", "-m", "new main"]);
+    run.typed(&[
+        "task",
+        "return",
+        &task,
+        "--project",
+        PROJECT,
+        "--actor",
+        &actor,
+        "--reason",
+        "SHOP-RENAME receipt needs total test",
+    ]);
+    run.until(&task, "state", "REPORTED");
+    run.passed(&task);
+    assert_eq!(
+        git(&seat, &["show", "HEAD:receipt.py"]),
+        "from price import subtotal"
+    );
+    if !merge {
+        assert_eq!(
+            git(&seat, &["show", "stash^3:draft.txt"]),
+            "keep this draft"
+        );
+    }
+}
+
 fn fourth_run(crash: bool, obstacle: Option<Obstacle>) {
     let mut run = shop();
     let base = local_git(&run.sample, &["rev-parse", "main"]);
     let (actor, writers, _) = setup_workers(&mut run, 1, 3);
     let ask = |index: usize, goal: &str, path: &str| {
-        let task = create_and_ask(
+        create_and_ask(
             &run,
             &actor,
             &writers[index],
             &format!(
                 "TIER: T2\nGOAL: SHOP-{goal} change {path}.\nENTRIES: {path}\nCHECKS: the file is committed.\nLIMITS: change only {path}.\nREPORT: what changed and the commit id.\n"
             ),
-        );
-        run.passed(&task);
-        task
+        )
     };
+    // These two writers work on separate seats and unrelated files.
+    // Both reviews must land before the receipt that breaks the batch.
     let a = ask(0, "COUPONS", "coupons.py");
     let c = ask(2, "RENAME", "price.py");
+    run.passed(&a);
+    run.passed(&c);
     let b = ask(1, "RECEIPT", "receipt.py");
+    run.passed(&b);
     let screen =
         |words: &[&str]| run.typed(&[words, &["--project", PROJECT, "--actor", &actor]].concat());
     let inbox = screen(&["inbox"]);

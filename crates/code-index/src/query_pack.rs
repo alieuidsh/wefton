@@ -331,7 +331,7 @@ pub(crate) fn pack_page_envelope(
         .contains(&crate::query_complete::Gap::LiteralSearch);
     let add_notice = |value: &mut Value, has_next: bool, compact: bool| {
         if literal && byte_budget < NOTICE_BUDGET {
-            value["notice"] = json!("No definitions, text search instead");
+            value["notice"] = json!("No definitions, text search instead / 無定義，改查文字");
         } else if byte_budget >= NOTICE_BUDGET
             && let Some(text) = notice(
                 &meta.gaps,
@@ -430,7 +430,7 @@ pub(crate) fn pack_page_envelope(
             "next_cursor": next_cursor,
         });
         if literal {
-            value["notice"] = json!("No definitions, text search instead");
+            value["notice"] = json!("No definitions, text search instead / 無定義，改查文字");
         }
         if !meta.omitted.is_empty() {
             value["omitted"] = json!(meta.omitted);
@@ -653,7 +653,7 @@ impl crate::query::FindResponse {
         let noun = if many { "callers" } else { "caller" };
         let mut concise = json!({
             "ok":true,"index":"ready","partial":false,"data":data,
-            "notice":format!("All {count} indexed {noun} in scope")
+            "notice":format!("All {count} indexed {noun} in scope / 範圍內已索引的呼叫者共 {count} 個")
         });
         if let Some(omitted) = page.get("omitted") {
             concise["omitted"] = omitted.clone();

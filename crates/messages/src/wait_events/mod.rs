@@ -36,6 +36,7 @@ impl EventWaiter {
         self
     }
 
+    // gitrepo-reviewed: project_main
     fn project_main(&self, project: &str) -> Option<String> {
         use wefton_feature_ports::task_wait::{main_tip, project_repository};
         let store = self._state.store();

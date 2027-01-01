@@ -317,7 +317,7 @@ fn verify_copied_worker(
         && spawn_leader(lifecycle, &request.project_id, &agents)?.as_deref() == leader
         && !agents.iter().any(|agent| {
             matches!((&request.name, &agent.name), (Some(requested), Some(existing))
-                if requested.eq_ignore_ascii_case(existing))
+                if same_seat_name(requested, existing))
         });
     if !valid {
         if record.created {
@@ -591,6 +591,7 @@ pub(super) fn spawn(
         .and_then(|a| a.worktree.clone())
         .or_else(|| request.worktree.clone());
     validate_refs(&request.refs, &agents, worktree.as_deref())?;
+    let mut warnings = Vec::new();
     let (runtime, model_id, effort, options, note) = if request.role == AgentRole::Leader {
         // The leader is the person's own agent (or the person at the keyboard):
         // wefton starts no program for its seat, so no runtime is needed and
@@ -697,7 +698,7 @@ pub(super) fn spawn(
         } else {
             request.model.clone()
         };
-        let (model_id, effort) = model(
+        let checked = model(
             lifecycle,
             &runtime,
             &request.role,
@@ -707,14 +708,19 @@ pub(super) fn spawn(
             // of one that is still to be made.
             existing.map(|agent| agent.id.as_str()),
         )?;
-        (runtime, model_id, effort, options, note)
+        warnings.extend(checked.not_checked);
+        (runtime, checked.model, checked.effort, options, note)
     };
     if let Some(existing) = existing {
         if existing.status == AgentStatus::Retired || existing.role != request.role {
             return Err(error(ErrorCode::Conflict, "batch_config_conflict", "existing agent has different configuration or is retired"));
         }
         if matches!(request.role, AgentRole::Worker) && !request.no_create_worktree && worktree.is_none() {
-            worktree = Some(root_worktree(lifecycle, &request.project_id, request.name.as_deref().unwrap_or_default())?);
+            worktree = match existing.worktree.as_deref() {
+                Some(path) if std::path::Path::new(path).file_name().and_then(|n| n.to_str())
+                    .is_some_and(|leaf| wefton_foundation::core_path_key::fresh_worktree_for(leaf, &existing.id)) => Some(path.into()),
+                _ => Some(root_worktree(lifecycle, &request.project_id, request.name.as_deref().unwrap_or_default())?),
+            };
         }
         if existing.status != AgentStatus::Retired
             && existing.role == request.role && existing.runtime_plugin_id == runtime
@@ -723,7 +729,7 @@ pub(super) fn spawn(
             && existing.worktree_of == source.map(|agent| agent.id.clone())
             && existing.purpose == request.purpose && existing.refs == request.refs
             && existing.options == options {
-            return Ok((SpawnResult { agent: existing.clone(), note: None, warnings: Vec::new(), worktree: None }, true));
+            return Ok((SpawnResult { agent: existing.clone(), note: None, warnings, worktree: None }, true));
         }
         return Err(error(ErrorCode::Conflict, "batch_config_conflict", "existing agent has different configuration or is retired"));
     }
@@ -859,7 +865,7 @@ pub(super) fn spawn(
         SpawnResult {
             agent,
             note,
-            warnings: vec![],
+            warnings,
             worktree: made,
         },
         false,

@@ -544,6 +544,38 @@ mod live {
     mod rt04_effort;
 
     #[test]
+    fn acp_transport_reports_tool_label_output_and_cancellation_in_order() {
+        use wefton_contracts::turn_contract::TurnEventKind;
+        use wefton_execution_ports::transport::TransportPort;
+        let _lock = subprocess_lock();
+        let (_graph, adapter, id) = adapter("tool_progress");
+        let mut facts = Vec::new();
+        adapter
+            .send_turn(&turn(&id), &mut |event| match event.event {
+                TurnEventKind::Progress {
+                    detail: JsonValue::Object(fields),
+                } if fields.get("activity_id") == Some(&string("build")) => {
+                    if fields.get("kind") == Some(&string("tool_label")) {
+                        assert_eq!(fields.get("label"), Some(&string("execute")));
+                    }
+                    facts.push(fields["kind"].clone());
+                }
+                TurnEventKind::ToolStart { activity_id } if activity_id == "build" => {
+                    facts.push(string("start"))
+                }
+                TurnEventKind::ToolEnd { activity_id } if activity_id == "build" => {
+                    facts.push(string("end"))
+                }
+                _ => {}
+            })
+            .unwrap();
+        assert_eq!(
+            facts,
+            ["tool_label", "start", "tool_output", "end"].map(string)
+        );
+    }
+
+    #[test]
     fn acp_transport_streams_text_and_completes() {
         let _lock = subprocess_lock();
         use wefton_execution_ports::transport::TransportPort;

@@ -588,6 +588,24 @@ impl CompiledRedList {
         data_dir: Option<&Path>,
         env_overrides: Option<&BTreeMap<String, String>>,
     ) -> Result<Arc<Self>, WeftonError> {
+        Self::compile_inner(homes, data_dir, env_overrides, true)
+    }
+
+    /// Compile the built-in catalogue alone, without `<data_dir>/red-list.txt`.
+    pub fn compile_catalogue(
+        homes: &[String],
+        data_dir: Option<&Path>,
+        env_overrides: Option<&BTreeMap<String, String>>,
+    ) -> Result<Arc<Self>, WeftonError> {
+        Self::compile_inner(homes, data_dir, env_overrides, false)
+    }
+
+    fn compile_inner(
+        homes: &[String],
+        data_dir: Option<&Path>,
+        env_overrides: Option<&BTreeMap<String, String>>,
+        load_ext: bool,
+    ) -> Result<Arc<Self>, WeftonError> {
         let env_lookup = |key: &str| -> Option<String> {
             if let Some(map) = env_overrides
                 && let Some(v) = map.get(key)
@@ -604,10 +622,14 @@ impl CompiledRedList {
             Some(dir) => launch_data_text(dir),
             None => resolved_data.to_string_lossy().replace('\\', "/"),
         };
-        let ext_text = data_dir
-            .map(|_| extension(&resolved_data))
-            .transpose()?
-            .unwrap_or_default();
+        let ext_text = if load_ext {
+            data_dir
+                .map(|_| extension(&resolved_data))
+                .transpose()?
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let drives = crate::wsl::host_windows_drives();
         Self::compile_rules(
             PathStyle::NATIVE,

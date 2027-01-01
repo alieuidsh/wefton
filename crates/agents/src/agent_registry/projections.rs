@@ -35,16 +35,27 @@ fn project(registry: &AgentRegistry, id: &str) -> Result<(), WeftonError> {
     }
     require_project(registry, id)
 }
-fn project_rows(
+pub(super) fn project_rows(
     registry: &AgentRegistry,
     project_id: &str,
 ) -> Result<Vec<StoredRecord>, WeftonError> {
-    registry
-        ._state
-        .project_store(project_id)?
-        .list(AGENTS_COLLECTION, &|r| {
-            string(r, "projectId") == Some(project_id)
-        })
+    let wefton_state_ports::store::Bounded::Complete(mut rows) =
+        registry._state.project_store(project_id)?.list_bounded(
+            AGENTS_COLLECTION,
+            &|r| string(r, "projectId") == Some(project_id),
+            65_536,
+            65_536,
+        )?
+    else {
+        return Err(coded_error(
+            ErrorCode::LimitExceeded,
+            "Too many agents to resolve seat paths / 席位過多".into(),
+            Some("agent_scan_limit"),
+            &[],
+        ));
+    };
+    resolve_worktrees(&mut rows);
+    Ok(rows)
 }
 fn spread(record: &StoredRecord) -> Fields {
     let mut values = record.fields.clone();

@@ -275,13 +275,34 @@ fn setup_texts_zh_tw() {
     assert_eq!(keys, vec!["ok", "steps"]);
     let mut step_keys: Vec<&String> = json["steps"][0].as_object().unwrap().keys().collect();
     step_keys.sort();
-    assert_eq!(step_keys, vec!["detail", "ok", "step"]);
+    assert_eq!(step_keys, vec!["detail", "elapsed_ms", "ok", "step"]);
     assert_eq!(json["steps"][0]["step"], "data_dir");
+    assert!(
+        json["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|step| step["elapsed_ms"].as_u64().is_some())
+    );
     let (_, english) = run(&mut repo_machine(), &FlowOptions::default(), Language::En);
     assert!(
         english.lines().all(|line| line.starts_with("[setup]")),
         "{english}"
     );
+}
+
+#[test]
+fn machine_report_includes_elapsed_milliseconds() {
+    let report = FlowReport {
+        steps: vec![
+            ("sandbox", StepState::AlreadyDone),
+            ("project", StepState::NotRun),
+        ],
+        elapsed_ms: vec![37, 0],
+    };
+    let json = report.to_json();
+    assert_eq!(json["steps"][0]["elapsed_ms"], 37);
+    assert_eq!(json["steps"][1]["elapsed_ms"], 0);
 }
 
 fn failed_report(step: &'static str, detail: &str) -> FlowReport {
@@ -290,6 +311,7 @@ fn failed_report(step: &'static str, detail: &str) -> FlowReport {
 
 fn failed_with(step: &'static str, fault: SetupFault, detail: &str) -> FlowReport {
     FlowReport {
+        elapsed_ms: vec![0; STEP_ORDER.len()],
         steps: STEP_ORDER
             .iter()
             .map(|name| {
@@ -306,6 +328,7 @@ fn failed_with(step: &'static str, fault: SetupFault, detail: &str) -> FlowRepor
 #[test]
 fn finish_line_finished_names_guide() {
     let report = FlowReport {
+        elapsed_ms: vec![0; STEP_ORDER.len()],
         steps: STEP_ORDER
             .iter()
             .map(|name| (*name, StepState::AlreadyDone))
@@ -469,6 +492,16 @@ fn vendor_statuses_name_the_login_gate_checked_not_signed_in() {
     let agy = statuses.iter().find(|v| v.runtime == "google.agy").unwrap();
     assert_eq!(agy.status, "checked_not_signed_in");
     assert_eq!(agy.command.as_deref(), Some("wefton login agy"));
+    let advice = vendor_statuses_with_presence(
+        Some(&front),
+        &|_| false,
+        None,
+        None,
+        Some(std::path::Path::new("folder\n")),
+    );
+    let agy = advice.iter().find(|v| v.runtime == "google.agy").unwrap();
+    let zh = agy.line(&Language::ZhTw);
+    assert!(zh.contains("請重新命名") && !zh.contains("Rename"), "{zh}");
 }
 
 #[test]

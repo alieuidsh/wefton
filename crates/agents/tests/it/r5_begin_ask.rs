@@ -822,6 +822,35 @@ fn seed_named_task(rig: &crate::dispatch_rig::Rig, assignee: &str, state: &str) 
 }
 
 #[test]
+fn bundled_ask_rechecks_a_concurrent_reservation_before_reporting_reuse() {
+    let rig = rig();
+    seed_named_task(&rig, WORKER, "ASSIGNED");
+    let mut request = ask(WORKER, "check this", "req-bundled");
+    request.task = Some("task-1".into());
+    request.task_assign = true;
+    request.task_tier = Some("T2".into());
+    let winner = begin_ask(&rig.dispatch, &request).unwrap();
+    let runs = rows(&rig, "runs");
+    let tasks = rows(&rig, "tasks");
+    // The initial lookup misses the winner, but its insert wins before ours.
+    let race = || {
+        *rig.ports.store.miss_once.lock().unwrap() = Some(("runs".into(), runs[0].id.clone()));
+    };
+    race();
+    assert_eq!(begin_ask(&rig.dispatch, &request).unwrap(), winner);
+    race();
+    request.text.push_str(" instead");
+    let error = begin_ask(&rig.dispatch, &request).unwrap_err();
+    assert_eq!(
+        error.details["reason"],
+        JsonValue::String("request_id_reused".into())
+    );
+    assert_eq!(rows(&rig, "runs"), runs);
+    assert_eq!(rows(&rig, "tasks"), tasks);
+    assert_eq!(rig.sender.attempts(), 1);
+}
+
+#[test]
 fn ask_to_non_assignee_is_a_plain_question() {
     for state in ["ASSIGNED", "IN_PROGRESS", "REPORTED"] {
         let rig = rig();

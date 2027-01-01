@@ -41,6 +41,28 @@ fn now() -> std::time::SystemTime {
     std::time::SystemTime::now()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn sweep_without_a_cutoff_keeps_files_and_whole_folders() {
+    let temp = tempfile::tempdir().unwrap();
+    let branch = temp.path().join("tmp");
+    std::fs::create_dir_all(branch.join("run")).unwrap();
+    std::fs::write(branch.join("file"), b"a").unwrap();
+    std::fs::write(branch.join("run/child"), b"b").unwrap();
+    let root = wefton_foundation::retention_dir::RetentionDir::open(temp.path()).unwrap();
+    let rules = SweepRules {
+        allow: &|_, _| true,
+        older_than: None,
+        live: &|_| false,
+    };
+    for dry_run in [true, false] {
+        let counts = sweep_pinned(&root, &["tmp"], &rules, dry_run);
+        assert_eq!((counts.removed, counts.kept, counts.failed), (0, 2, 0));
+        assert!(branch.join("file").is_file());
+        assert!(branch.join("run/child").is_file());
+    }
+}
+
 #[test]
 fn read_pack_roundtrip() {
     let temp = tempfile::tempdir().unwrap();
@@ -219,6 +241,7 @@ fn read_pack_unreadable_entry_has_unreadable_kind() {
         if std::fs::File::open(&path).is_ok() {
             // A privileged runner still opens permission-less files; nothing to prove here.
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            eprintln!("SKIP: privileged user bypasses file permissions");
             return;
         }
     }

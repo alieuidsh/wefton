@@ -1225,11 +1225,11 @@ mod tests {
     }
 
     fn masker() -> RelayMasking {
-        RelayMasking::new(&[
-            MASK_KEY.as_bytes().to_vec(),
-            mask_form(1).into_bytes(),
-            mask_form(2).into_bytes(),
-        ])
+        let forms: Vec<_> = wefton_gateway::routes::key_forms(MASK_KEY)
+            .into_iter()
+            .map(String::into_bytes)
+            .collect();
+        RelayMasking::new(&forms)
     }
 
     #[test]
@@ -1261,7 +1261,13 @@ mod tests {
 
     #[test]
     fn relay_masking_masks_a_key_split_at_every_byte() {
-        for form in [MASK_KEY.to_owned(), mask_form(1), mask_form(2)] {
+        let forms = wefton_gateway::routes::key_forms(MASK_KEY);
+        assert_eq!(
+            forms.len(),
+            5,
+            "plain, JSON, padded and URL-safe base64, URL"
+        );
+        for form in forms {
             let text = format!("ab{form}cd");
             let bytes = text.as_bytes();
             let whole = masker().mask_bytes(bytes);

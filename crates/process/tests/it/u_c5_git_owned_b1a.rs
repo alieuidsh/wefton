@@ -251,6 +251,7 @@ mod isolated {
     #[test]
     fn synthetic_git_child_case() {
         let Ok(mode) = std::env::var("B1A_MODE") else {
+            eprintln!("SKIP: only runs as a child of its parent test");
             return;
         };
         let root = PathBuf::from(std::env::var_os("B1A_ROOT").expect("root"));

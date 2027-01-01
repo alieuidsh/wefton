@@ -235,6 +235,7 @@ fn recover_sentences(
 pub(super) fn poll_more_turns(
     coordinator: &SessionCoordinator,
     request: &wefton_feature_ports::sessions::SessionHostRequest,
+    first: &mut wefton_feature_ports::sessions::SessionHostOutcome,
 ) -> Result<(), WeftonError> {
     let (Some(max_hops), Some(project_id)) = (request.max_hops, request.project.clone()) else {
         return Ok(());
@@ -335,7 +336,8 @@ pub(super) fn poll_more_turns(
         };
         hops += 1;
         match outcome {
-            Ok(_) => {
+            Ok(hop) => {
+                first.notices.extend(hop.notices);
                 close_unless_followup(coordinator, &project_id, &agent_id)?;
             }
             Err(error)

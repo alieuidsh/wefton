@@ -79,6 +79,7 @@ fn judged_lint_evidence(exit_code: i32) -> CheckRunEvidence {
     CheckRunEvidence {
         name: "lint".to_string(),
         argv: vec!["npx".to_string(), "eslint".to_string(), ".".to_string()],
+        hidden: None,
         exit_code: Some(exit_code),
         timed_out: false,
         duration_ms: 1,

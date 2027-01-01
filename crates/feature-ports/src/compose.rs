@@ -467,6 +467,16 @@ impl crate::projects::ProjectService for ServiceHandles {
     ) -> Result<crate::projects::ProjectRecord, wefton_foundation::core_error::WeftonError> {
         slot_get!(self, Projects)?.get_project(project_id)
     }
+    fn verified_git_folder(
+        &self,
+        project_id: &str,
+    ) -> Option<wefton_foundation::git_repo::VerifiedGitFolder> {
+        let (bound, _guard) = compose_admission::admit(self, ServiceSlot::Projects).ok()?;
+        let BoundService::Projects(projects) = bound else {
+            return None;
+        };
+        projects.verified_git_folder(project_id)
+    }
     fn effective_project_limits(
         &self,
         project_id: &str,
@@ -543,11 +553,10 @@ impl crate::usage::UsageService for ServiceHandles {
         &self,
         project_id: &str,
         agent_id: Option<&str>,
-        runtime: &str,
-        model: Option<&str>,
+        pool: &wefton_contracts::model_ids::SeatPool,
         now: std::time::SystemTime,
     ) -> Result<Option<crate::usage::QuotaHold>, wefton_foundation::core_error::WeftonError> {
-        slot_get!(self, Usage)?.quota_peek(project_id, agent_id, runtime, model, now)
+        slot_get!(self, Usage)?.quota_peek(project_id, agent_id, pool, now)
     }
     fn fresh_quota_exhausted(
         &self,

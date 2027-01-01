@@ -98,6 +98,23 @@ pub(crate) fn assign_refused_for_current_state(
     recorded == refusal_state_key(&task.fields, loop_status, reason)
 }
 
+// A reused request does not commit a new assignment. Clear any prior
+// refusal on that path too, without rewriting a clean task on every retry.
+fn clear_reused_refusal(store: &dyn StorePort, task: &mut StoredRecord) -> Result<(), WeftonError> {
+    if task.fields.contains_key("reviewAssignRefusedState")
+        || task.fields.contains_key("reviewAssignRefusedAt")
+    {
+        *task = store
+            .update("tasks", &task.id, Some(task.version), &mut |row| {
+                row.fields.remove("reviewAssignRefusedState");
+                row.fields.remove("reviewAssignRefusedAt");
+                Ok(Some(row.clone()))
+            })?
+            .value;
+    }
+    Ok(())
+}
+
 pub(super) fn assign_inner(
     coordinator: &ReviewCoordinator,
     request: &AssignRequest,
@@ -279,7 +296,21 @@ pub(super) fn assign_inner(
             .is_some_and(|runtime| signed_out(coordinator, runtime))
     };
     let original = repair_reviewer(coordinator, store, &current)?;
-    let keep = request.override_diversity
+    let sampled = current.fields.contains_key("sampleReview");
+    if sampled
+        && (gone(&requested)
+            || !request.exact_reviewer
+            || string(&current.fields, "reviewRequestMessageId").is_some()
+            || string(&requested.fields, "status") != Some("IDLE")
+            || held_seats(coordinator, &project)?(&requested))
+    {
+        return Err(err_with_reason(
+            ErrorCode::Conflict,
+            "Independent review unavailable / 無法進行獨立審查",
+            "reviewer_invalid",
+        ));
+    }
+    let keep = sampled || request.override_diversity
         // `off` keeps main's Keep: the requested seat sticks, whatever
         // its vendor; the table is not asked. (Without a requested
         // seat the table still decides: line 5 over any seat.)
@@ -299,17 +330,26 @@ pub(super) fn assign_inner(
     // can start, any vendor, like main's fallback; with none the
     // requested seat sticks and its start names the sign-in.
     let off_fallback = if policy.mode == DiversityMode::Keep && gone(&requested) {
-        let mut idle: Vec<StoredRecord> = store
-            .list("agents", &|row| {
+        let wefton_state_ports::store::Bounded::Complete(idle) = store.list_bounded(
+            "agents",
+            &|row| {
                 string(&row.fields, "projectId") == Some(project.as_str())
                     && string(&row.fields, "role") == Some("reviewer")
                     && string(&row.fields, "status") == Some("IDLE")
-            })?
-            .into_iter()
-            .filter(|row| !gone(row))
-            .collect();
-        idle.sort_by(|left, right| left.id.cmp(&right.id));
-        idle.into_iter().next()
+            },
+            100_000,
+            100_001,
+        )?
+        else {
+            return Err(err_with_reason(
+                ErrorCode::InvalidInput,
+                "Too many agents",
+                "review_agents_over_limit",
+            ));
+        };
+        idle.into_iter()
+            .filter(|row| authors.iter().all(|author| author.id != row.id) && !gone(row))
+            .min_by(|left, right| left.id.cmp(&right.id))
     } else {
         None
     };
@@ -568,14 +608,15 @@ pub(super) fn assign_inner(
     // a non-cross reviewer is always announced below.
     // A same-vendor assignment without an override says why no other
     // vendor could serve: the answer, the record and the notice.
-    let fallback = independence != Independence::Cross && !overridden;
+    let fallback = !sampled && independence != Independence::Cross && !overridden;
     let fallback_breakdown = fallback
         .then(|| vendor_fallback_breakdown(store, &project, &against, &policy, &reviewer))
         .transpose()?;
     if let Some(breakdown) = &fallback_breakdown {
         notices.push(format!("review.same_vendor_fallback: {breakdown}"));
     }
-    let fresh_conversation = policy.fresh_conversation(&against, &reviewer, independence);
+    let fresh_conversation =
+        sampled || policy.fresh_conversation(&against, &reviewer, independence);
     let context = fresh_conversation.then_some("fresh");
     let warnings: Vec<_> = policy.warning(&worker, &reviewer).into_iter().collect();
     let same = string(&current.fields, "reviewerAgentId") == Some(reviewer.id.as_str())
@@ -605,7 +646,12 @@ pub(super) fn assign_inner(
         )
     })?;
     let whose = super::super::seat_repo_for(coordinator, &project, cwd);
-    let tip = match wefton_feature_ports::review_freshness::repair_tip(&current.fields) {
+    let pinned = if sampled {
+        string(&current.fields, "tip")
+    } else {
+        wefton_feature_ports::review_freshness::repair_tip(&current.fields)
+    };
+    let tip = match pinned {
         Some(tip) => tip.to_owned(),
         None => coordinator
             .copies
@@ -702,24 +748,100 @@ pub(super) fn assign_inner(
     } else {
         None
     };
-    let tell_seat = |task: &StoredRecord, sender: &StoredRecord| -> Result<(), WeftonError> {
+    let fallback_leader =
+        (string(&sender.fields, "role") == Some("leader")).then(|| sender.id.clone());
+    let tell_seat = |task: &StoredRecord| -> Result<(), WeftonError> {
         if let Some(vendor) = &additional_seat {
             let leader = coordinator.agents.current_leader(&project)?;
-            let to = leader.as_deref().or_else(|| {
-                (string(&sender.fields, "role") == Some("leader")).then_some(sender.id.as_str())
-            });
-            if let Some(to) = to {
+            if let Some(to) = leader.as_deref().or(fallback_leader.as_deref()) {
                 tell_additional_seat(coordinator, store, task, ("system:wefton", to), vendor)?;
             }
         }
         Ok(())
+    };
+    // The extra seat is advice. A notice failure must not stop the request
+    // or report failure after delivery. A queued retry uses the same key.
+    let advise = |task: &StoredRecord, notices: &mut Vec<String>| {
+        if tell_seat(task).is_err() {
+            notices.push("The review is queued, but the additional reviewer seat notice could not be sent. / 審查已排入佇列，但未能送出增設審查席位的通知。".into());
+        }
     };
     let queued = pending
         .map(|id| store.get("messages", id))
         .transpose()?
         .flatten()
         .is_some();
+    let assignment_data = |id: &str| {
+        [
+            ("reviewerAgentId".into(), text(&reviewer.id)),
+            ("independence".into(), text(independence.as_str())),
+            ("contextPolicy".into(), nullable(context)),
+            ("requestMessageId".into(), text(id)),
+            ("reportRevision".into(), number(revision)),
+            (
+                "reviewer".into(),
+                JsonValue::Object(
+                    [
+                        ("id".into(), text(&reviewer.id)),
+                        (
+                            "vendor".into(),
+                            nullable(
+                                policy
+                                    .vendor(&reviewer)
+                                    .label()
+                                    .map(|label| label.into_string())
+                                    .as_deref(),
+                            ),
+                        ),
+                        (
+                            "runtime".into(),
+                            nullable(string(&reviewer.fields, "runtimePluginId")),
+                        ),
+                        (
+                            "model".into(),
+                            nullable(selection(&reviewer, "model").as_deref()),
+                        ),
+                    ]
+                    .into(),
+                ),
+            ),
+        ]
+    };
+    // A policy change can leave a valid queued copy whose reviewer now
+    // needs an explicit override to record. Keep the request and the
+    // reviewer's work, and commit the decision with its audit once.
+    let grant_override = pending.filter(|_| {
+        scope_part.is_none()
+            && overridden
+            && current.fields.get("reviewDiversityOverride") != Some(&JsonValue::Bool(true))
+    });
+    if let Some(id) = grant_override.filter(|_| current_policy) {
+        let mut updated = current.clone();
+        updated.fields.remove(SEAT_WAIT);
+        updated
+            .fields
+            .insert("reviewDiversityOverride".into(), JsonValue::Bool(true));
+        updated
+            .fields
+            .insert("reviewSameVendorFallback".into(), JsonValue::Bool(false));
+        updated
+            .fields
+            .insert("updatedAt".into(), task_timestamp(coordinator.clock.now())?);
+        let audit = obligation(
+            &request.actor,
+            "review.diversity_override",
+            &project,
+            &current.id,
+            id,
+            assignment_data(id).into(),
+        )?;
+        store.commit_audited_at_head(&[replace(updated)], &[audit])?;
+    }
     if queued && current_policy {
+        if grant_override.is_some() {
+            current = task(store, &project, &request.task_id)?;
+        }
+        clear_reused_refusal(store, &mut current)?;
         wefton_feature_ports::review_freshness::reconcile(
             store,
             &mut current,
@@ -728,7 +850,7 @@ pub(super) fn assign_inner(
         )?;
         evidence.stamp(&mut current.fields);
         project_guard.release()?;
-        tell_seat(&current, &sender)?;
+        advise(&current, &mut notices);
         return Ok(AssignOutcome {
             task: assigned_view(&current, &data_dir)?,
             review_request: None,
@@ -791,12 +913,16 @@ pub(super) fn assign_inner(
     )
     .map_err(super::start_failed)?;
     let mut updated = task(store, &project, &request.task_id)?;
+    if pending.is_some() && !created {
+        clear_reused_refusal(store, &mut updated)?;
+    }
     evidence.stamp(&mut updated.fields);
     updated.fields.remove(SEAT_WAIT);
-    updated.fields.remove("reviewAssignRefusedState");
 
     let changed_files = prepared.changed_files.clone();
     if pending.is_none() || created {
+        updated.fields.remove("reviewAssignRefusedState");
+        updated.fields.remove("reviewAssignRefusedAt");
         instructions.update_task(&mut updated);
         prepared.update_task(&mut updated, &instructions.projection, &copy, fingerprint);
         updated.fields.extend([
@@ -827,40 +953,7 @@ pub(super) fn assign_inner(
             &mut rotation,
             &request_id,
         );
-        let data = [
-            ("reviewerAgentId".into(), text(&reviewer.id)),
-            ("independence".into(), text(independence.as_str())),
-            ("contextPolicy".into(), nullable(context)),
-            ("requestMessageId".into(), text(&request_id)),
-            ("reportRevision".into(), number(copy.report_revision)),
-            (
-                "reviewer".into(),
-                JsonValue::Object(
-                    [
-                        ("id".into(), text(&reviewer.id)),
-                        (
-                            "vendor".into(),
-                            nullable(
-                                policy
-                                    .vendor(&reviewer)
-                                    .label()
-                                    .map(|label| label.into_string())
-                                    .as_deref(),
-                            ),
-                        ),
-                        (
-                            "runtime".into(),
-                            nullable(string(&reviewer.fields, "runtimePluginId")),
-                        ),
-                        (
-                            "model".into(),
-                            nullable(selection(&reviewer, "model").as_deref()),
-                        ),
-                    ]
-                    .into(),
-                ),
-            ),
-        ];
+        let data = assignment_data(&request_id);
         let mut audits =
             wefton_feature_ports::review_freshness::observe(&mut updated, &request.actor, &tip)?;
         if pending.is_none() {
@@ -876,7 +969,7 @@ pub(super) fn assign_inner(
         if created {
             audits.push(copy_obligation(&project, &current.id, &copy)?);
         }
-        if pending.is_none() && overridden {
+        if (pending.is_none() && overridden) || grant_override.is_some() {
             audits.push(obligation(
                 &request.actor,
                 "review.diversity_override",
@@ -1036,8 +1129,8 @@ pub(super) fn assign_inner(
         }
     }
     project_guard.release()?;
-    tell_seat(&current, &sender)?;
     if queued {
+        advise(&current, &mut notices);
         // A changed list replaces the projection, never the queued turn.
         return Ok(AssignOutcome {
             task: assigned_view(&updated, &data_dir)?,
@@ -1207,6 +1300,15 @@ pub(super) fn assign_inner(
     // The reviewer hears the same sentence the record and the leader
     // carry, one per file the list kept back.
     if let Some(JsonValue::String(message)) = envelope.body.get_mut("text") {
+        if let Some(line) = updated
+            .fields
+            .get(wefton_contracts::review_wait::OMITTED_FILES_FIELD)
+            .and_then(wefton_contracts::review_wait::HiddenFact::from_json)
+            .map(|fact| wefton_contracts::review_wait::hidden_notice_for_reviewer(&fact))
+        {
+            message.push('\n');
+            message.push_str(&line);
+        }
         for sentence in wefton_contracts::review_wait::unreviewed_sentences(&updated.fields) {
             message.push('\n');
             message.push_str(&sentence);
@@ -1270,9 +1372,10 @@ pub(super) fn assign_inner(
         scope_part.as_deref(),
         &envelope,
     )?;
+    advise(&current, &mut notices);
     // The leader hears of a wait once. The assignment stands whether
     // or not the notice could be sent.
-    if waiting_notice.is_some() || strangers.is_some() {
+    if !sampled && (waiting_notice.is_some() || strangers.is_some()) {
         let leader = coordinator.agents.current_leader(&project)?;
         let to = leader.as_deref().unwrap_or(&assigner.id);
         let from = if worker.id == to {
@@ -1373,9 +1476,15 @@ pub(crate) fn finish_projection(
             .get("projects", project)?
             .and_then(|row| row.fields.get("policy").cloned())
             .unwrap_or(JsonValue::Null);
+        // Assignment and launch must both see first-round instructions.
+        let empty = Fields::new();
         let history = super::super::converge::earlier(
             |id| store.get(crate::review::ledger::REVIEW_RECORDS_COLLECTION, id),
-            &current.fields,
+            if current.fields.contains_key("second_look_of") {
+                &empty
+            } else {
+                &current.fields
+            },
         )
         .map_err(super::start_failed)?;
         let prior_tip = history.prior_tip().map(str::to_owned);

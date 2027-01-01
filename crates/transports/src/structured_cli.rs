@@ -486,7 +486,7 @@ struct Summary {
     usage: Option<JsonValue>,
 }
 
-pub(crate) fn lines_of(stdout: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn lines_of(stdout: &str) -> impl DoubleEndedIterator<Item = &str> {
     stdout
         .split('\n')
         .map(str::trim)
@@ -651,18 +651,21 @@ fn summarize_pi(stdout: &str) -> Summary {
 }
 
 fn parse_json_object(stdout: &str) -> (Option<Record>, String) {
-    if let Some(record) = parse_record(stdout.trim()) {
+    json_answer(stdout, parse_record)
+}
+
+/// Use the same envelope for reply extraction and vendor diagnostics.
+/// A whole object may span lines. With a banner, the last object line wins.
+pub(crate) fn json_answer<T>(
+    stdout: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> (Option<T>, String) {
+    if let Some(record) = parse(stdout.trim()) {
         return (Some(record), String::new());
     }
-    let lines: Vec<&str> = lines_of(stdout).collect();
-    let found = lines.iter().rev().find_map(|line| parse_record(line));
-    (
-        found,
-        lines
-            .last()
-            .map(|line| line.to_string())
-            .unwrap_or_default(),
-    )
+    let mut lines = lines_of(stdout).rev().peekable();
+    let last = lines.peek().copied().unwrap_or_default().to_owned();
+    (lines.find_map(parse), last)
 }
 
 fn failed(

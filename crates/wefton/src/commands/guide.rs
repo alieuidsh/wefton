@@ -5,7 +5,7 @@ use std::io::Write;
 use wefton_cli::cli_output::ExitCode;
 use wefton_feature_ports::commands::{
     GlobalContext,
-    guide::{FIRST_RUN_ZH, page},
+    guide::{FIRST_RUN_ZH, PAGES, page},
 };
 use wefton_foundation::core_error::WeftonError;
 
@@ -21,9 +21,10 @@ fn guide(
     let traditional = wefton_cli::ui_text::lang() == wefton_cli::cli_output::Language::ZhTw
         && wefton_cli::sandbox_role::answer().evidence.is_none();
     let unknown = || {
-        crate::n01_commands::shared::usage(
-            "Unknown guide topic. Run wefton guide to list topics. / 未知的指南主題。請執行 wefton guide 查看主題。",
-        )
+        let topics = PAGES.iter().map(|p| p.topic).collect::<Vec<_>>().join(", ");
+        crate::n01_commands::shared::usage(&format!(
+            "Unknown guide topic. Replace batch in `wefton guide batch` with one of these topics. / 未知的指南主題。請將 `wefton guide batch` 中的 batch 換成下列主題之一。 {topics}"
+        ))
     };
     let text = match flags.words.as_slice() {
         [] if traditional => FIRST_RUN_ZH,
@@ -40,7 +41,7 @@ fn guide(
     };
     if (flags.words.is_empty() || flags.words == ["review"] || flags.words == ["ledger"])
         && let Some(project) = crate::context_defaults::optional_project(None, context)
-        && let Some(command) =
+        && let Some((command, batch)) =
             crate::leader_queue::Advice::new(&project, &context.data_dir, context.actor.as_deref())
                 .guide_command()
     {
@@ -56,22 +57,15 @@ fn guide(
         };
         writeln!(out, "{label}: `{command}`\n").map_err(io_failure)?;
         for line in text.lines() {
-            if (line.contains("wefton review promote --task")
-                || line.contains("wefton review integrate")
-                || line.contains("wefton review bisect"))
-                && (command.contains("review integrate")
-                    || command.contains("--batch")
-                    || command.contains("integration:"))
+            if line.contains("wefton review assign")
+                || (batch
+                    && (line.contains("wefton review promote --task")
+                        || line.contains("wefton review integrate")
+                        || line.contains("wefton review bisect")))
             {
                 continue;
             }
-            if line.contains("wefton review assign") {
-                if let Some((_, rest)) = line.split_once(". Never ask") {
-                    writeln!(out, "- Never ask{rest}").map_err(io_failure)?;
-                }
-            } else {
-                writeln!(out, "{line}").map_err(io_failure)?;
-            }
+            writeln!(out, "{line}").map_err(io_failure)?;
         }
     } else {
         write!(out, "{text}").map_err(io_failure)?;

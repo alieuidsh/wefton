@@ -155,7 +155,25 @@ fn agy_signed_out(line: &str) -> Option<()> {
 /// - `run ended with Failed: API error 429 [request_id=...]: Subscription quota exhausted. Your usage window resets at 2026-12-28T00:00:00Z. (rate_limit_error)`
 /// - `agent loop failed: model failed: API error 429 [request_id=...]: Subscription quota exhausted. Your usage window resets at ...`
 fn muse_quota_exhausted(line: &str) -> bool {
-    line.contains("API error 429") && line.contains("Subscription quota exhausted")
+    // Logs and failed terminal text can quote a previous diagnostic.
+    // Only a vendor error at the start of the line can pause the account.
+    let message = line
+        .strip_prefix("run ended with Failed: ")
+        .or_else(|| line.strip_prefix("agent loop failed: model failed: "))
+        .unwrap_or(line);
+    let Some(rest) = message.strip_prefix("API error 429") else {
+        return false;
+    };
+    let rest = if let Some(request) = rest.strip_prefix(" [request_id=") {
+        let Some((_, after)) = request.split_once(']') else {
+            return false;
+        };
+        after
+    } else {
+        rest
+    };
+    rest.strip_prefix(": Subscription quota exhausted")
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', ' ']))
 }
 
 /// Real Google Antigravity exhaustion lines (g20-sec-eng.log, g34-eng.log):

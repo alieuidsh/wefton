@@ -98,12 +98,10 @@ fn bm25(asked: &[String], docs: &[Vec<String>]) -> Vec<f64> {
 }
 
 fn name_boost(name: &str, asked: &[String]) -> f64 {
-    let lowered = name.to_lowercase();
-    let said = !asked.is_empty()
-        && !lowered.is_empty()
-        && lowered
-            .split('-')
-            .all(|part| asked.iter().any(|token| token == part));
+    // Use the same words on both sides. Otherwise the discarded "to"
+    // makes it impossible to match the whole name "pdf-to-text".
+    let parts = tokenize(name);
+    let said = !parts.is_empty() && parts.iter().all(|part| asked.contains(part));
     if said { NAME_BOOST } else { 0.0 }
 }
 
@@ -131,6 +129,17 @@ mod tests {
         assert_eq!(rank(&skills, "take the pdf tables out"), [2, 1, 3]);
         assert!(rank(&skills, "").is_empty() && rank(&[], "pdf").is_empty());
         assert!(rank(&skills, "unrelated words").is_empty());
+    }
+
+    #[test]
+    fn skill_name_with_a_stop_word_can_match_in_full() {
+        let skills = [
+            ("pdf", "Handles pdf and images"),
+            ("pdf-to-text", "Converts reports"),
+        ];
+        assert_eq!(rank(&skills, "PDF-to-text"), [1, 0]);
+        assert_eq!(rank(&skills, "please use pdf to text"), [1, 0]);
+        assert!(rank(&[("how-to", "instructions")], "please read").is_empty());
     }
 
     #[test]

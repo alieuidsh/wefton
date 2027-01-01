@@ -169,6 +169,14 @@ class AutoDenyTest(unittest.TestCase):
         p = {'os':'linux','arch':'x86_64','download':{'url':url,'size':7},'executable':{'sha256':'a'*64}}
         floor = {'clis':[{'runtime_id':'xai.grok','versions':[{'version':version,'platforms':[p]}]}]}
         pipeline.validate_deny([{'runtime_id':'xai.grok','version':version}], floor)
+        for selector in ('xai.grok', f'xai.grok@{version}'):
+            with self.subTest(selector=selector):
+                denied = 'b' * 64
+                entries = [pipeline.parse_deny(selector + '#' + denied)]
+                pipeline.validate_deny(entries, floor)
+                self.assertFalse(pipeline.deny_blocks(entries, 'xai.grok', version,
+                                                      p['executable']['sha256']))
+                self.assertTrue(pipeline.deny_blocks(entries, 'xai.grok', version, denied))
         old = first_sight(floor, floor, 1_700_000_000)
         self.assertEqual(observe_and_decide(floor, floor, lambda _:404, old, 1_700_000_000 + 12 * 3600),
                          [{'runtime_id':'xai.grok','version':version}])

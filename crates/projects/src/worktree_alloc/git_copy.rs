@@ -94,6 +94,7 @@ pub fn register_private_git_copy(
 }
 
 #[cfg(windows)]
+// gitrepo-reviewed: prepare_windows
 fn prepare_windows(
     alloc: &WorktreeAlloc,
     state: &dyn wefton_state_ports::store::StatePorts,

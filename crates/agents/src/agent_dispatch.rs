@@ -1,6 +1,6 @@
 mod actor_gate;
 mod begin;
-pub use begin::check_transfer_idle;
+pub use begin::{check_first_turn_request, check_transfer_idle};
 mod finalize;
 mod run;
 mod sender;

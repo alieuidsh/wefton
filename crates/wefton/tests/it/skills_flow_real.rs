@@ -64,6 +64,58 @@ fn notices(fx: &Fixture, kind: &str) -> Vec<String> {
 }
 
 #[test]
+fn real_iso_first_task_skips_changed_skills_before_saving_the_limit() {
+    let fx = fixture(
+        "skillpick",
+        serde_json::json!({"kind":"set_config_option", "key":"model"}),
+        serde_json::json!({
+            "apply":{"kind":"set_config_option", "key":"reasoning_effort"},
+            "levels":["medium"]
+        }),
+        &["medium"],
+        &["--show-skills"],
+    );
+    fx.run(&[
+        "project",
+        "limits",
+        "set",
+        "skills.link_top_k=1",
+        "--project",
+        PROJECT,
+    ]);
+    for name in ["alpha", "beta", "gamma"] {
+        let path = skill(&fx.dir, name, "Write a reply");
+        fx.run(&["skill", "add", path.to_str().unwrap(), "--project", PROJECT]);
+    }
+    std::fs::write(fx.dir.join("skills/alpha/scripts/run.sh"), "changed").unwrap();
+    let worker = spawn_ok(&fx, "demo", "unverified.skillpick", "m-a", Some("medium"));
+    let first = seen(&fx, &agent_of(&worker), &run_of(&worker));
+    assert_eq!(
+        first["files"],
+        serde_json::json!(["beta/SKILL.md", "beta/scripts/run.sh"]),
+        "{first}"
+    );
+    assert_eq!(first["others"], serde_json::json!(["gamma"]));
+    assert_eq!(notices(&fx, "skill_changed").len(), 1);
+    let mut services = g15::compose(&fx.data);
+    let choice = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap()
+        .get("task-skill-choices", &task_of(&worker))
+        .unwrap()
+        .unwrap();
+    g15::close(&mut services);
+    use wefton_foundation::core_error::JsonValue;
+    assert_eq!(
+        choice.fields["worker"],
+        JsonValue::Array(vec![JsonValue::String("beta".into())])
+    );
+}
+
+#[test]
 fn real_iso_skills_from_the_command_to_the_seat() {
     let fx = fixture(
         "skillseat",
@@ -247,6 +299,51 @@ fn real_iso_skills_from_the_command_to_the_seat() {
     );
     // Nothing was written into the project's folder.
     assert!(!fx.dir.join("repo/.agents").exists());
+}
+
+#[test]
+fn skill_commands_refuse_unremovable_names_and_route_by_the_full_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::create_dir(&repo).unwrap();
+    g15::seed_project_state(&data, &repo, 1000);
+    let call = |args: &[&str]| {
+        let mut cmd = wefton_testkit::wefton_command_from(env!("CARGO_BIN_EXE_wefton"));
+        cmd.args(["skill"])
+            .args(args)
+            .args(["--project", PROJECT, "--json", "--data-dir"])
+            .arg(&data);
+        super::harness::ext::run_command_timeout(&mut cmd, std::time::Duration::from_secs(60))
+            .unwrap()
+    };
+    let add = |name, description| {
+        let path = skill(temp.path(), name, description);
+        call(&["add", path.to_str().unwrap(), "--actor", "human:tester"])
+    };
+    for name in ["--sort", "-h"] {
+        let result = add(name, "Sort lists");
+        assert!(!result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("skill_format_invalid_name"),
+            "{result:?}"
+        );
+    }
+    for (name, purpose) in [
+        ("pdf", "Handles pdf and images"),
+        ("pdf-to-text", "Converts reports"),
+    ] {
+        let result = add(name, purpose);
+        assert!(result.status.success(), "{result:?}");
+    }
+    let route = |limit| call(&["route", "--task", "PDF-to-text", "--top", limit]);
+    let result = route("1");
+    assert!(result.status.success(), "{result:?}");
+    let page: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(page["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(page["matches"][0]["skill"]["name"], "pdf-to-text");
+    assert!(!route("").status.success());
 }
 
 #[test]

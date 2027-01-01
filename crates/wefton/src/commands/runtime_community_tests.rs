@@ -25,6 +25,18 @@ mod tests {
     }
 
     #[test]
+    fn community_version_failure_localizes_missing_exit_code() {
+        for stderr in ["", "cause"] {
+            let error = super::version_probe_failure(None, stderr.as_bytes());
+            assert!(error.message.contains("exit unknown"), "{error:?}");
+            assert!(error.message.contains("結束碼 不明"), "{error:?}");
+            assert!(!error.details.contains_key("exit_code"));
+            let numbered = super::version_probe_failure(Some(7), stderr.as_bytes());
+            assert!(numbered.message.contains("結束碼 7"), "{numbered:?}");
+        }
+    }
+
+    #[test]
     fn stderr_tail_strips_ansi_escapes() {
         let tail = super::probe_stderr_tail("\x1b[31mboom\x1b[0m\n".as_bytes());
         assert_eq!(tail, "boom");

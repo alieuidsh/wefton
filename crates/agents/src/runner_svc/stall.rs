@@ -137,6 +137,10 @@ pub fn stall_kill_by_runtime(
     for agent in agents {
         if let Some(runtime) = field_str(&agent, "runtimePluginId")
             && !runtime.is_empty()
+            && crate::agent_registry::has_seat_runtime(
+                &runtime,
+                field_str(&agent, "role").is_some_and(|r| r.eq_ignore_ascii_case("leader")),
+            )
         {
             by_runtime.insert(runtime, minutes);
         }

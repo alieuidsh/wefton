@@ -398,6 +398,12 @@ fn text(code: &str) -> Text {
             "Run where the kernel allows sealed memory files (memfd with sealing): not inside a container that blocks them. Then rerun `wefton setup`.",
             "請在核心允許密封記憶體檔（memfd 加 sealing）的環境執行：不要在封鎖此功能的容器內。然後重新執行 `wefton setup`。",
         ),
+        "sandbox_core_dump_guard_off" => (
+            "The host forbids core dumps (hard limit 0), so the sandbox keeps 0/0 and cannot arm its 1-byte no-dump guard: when the kernel pipes crashes to a program, a sandboxed crash still reaches that program.",
+            "主機禁止核心轉儲（硬限制為 0），沙盒只能維持 0/0，無法啟用 1 位元組的防轉儲保護：當核心將當機資訊導向某個程式時，沙盒內的當機仍會送達該程式。",
+            "Nothing to repair in wefton: only a higher hard core limit, set by the machine owner, lets the sandbox arm its guard. Rerun `wefton doctor` after the change.",
+            "wefton 無需修復：只有機器擁有人調高核心轉儲的硬限制，沙盒才能啟用保護。變更後請重新執行 `wefton doctor`。",
+        ),
         "pointer" => (
             "The data folder pointer file is broken.",
             "資料資料夾指標檔已損毀。",
@@ -983,6 +989,7 @@ mod tests {
             "bwrap_missing",
             "sandbox_namespace_denied",
             "sandbox_apparmor_profile_missing",
+            "sandbox_core_dump_guard_off",
             "sandbox_launch_failed",
             "sandbox_probe_timeout",
             "sandbox_probe_garbled",
@@ -1037,6 +1044,7 @@ mod tests {
             "bwrap_missing",
             "sandbox_namespace_denied",
             "sandbox_apparmor_profile_missing",
+            "sandbox_core_dump_guard_off",
             "sandbox_launch_failed",
             "sandbox_probe_timeout",
             "sandbox_probe_garbled",

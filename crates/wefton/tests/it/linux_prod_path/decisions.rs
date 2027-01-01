@@ -124,6 +124,7 @@ fn real_iso_a_dispatch_and_a_verdict_said_by_command_count() {
     }
     let said = run.rows("messages").join("\n");
     assert!(!said.contains("the stand-in failed"), "{}", run.picture());
+    assert!(!said.contains("reply_delivery_failed"), "{}", run.picture());
 }
 
 /// A question said by command reaches the leader, though the text reports the

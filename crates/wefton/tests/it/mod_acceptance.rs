@@ -274,6 +274,30 @@ fn mod_check_reports_ok_and_refusals() {
 }
 
 #[test]
+fn mod_minimum_uses_semver_precedence_without_build_metadata() {
+    let fixture = Fixture::new();
+    let folder = fixture.dir.path().join("custom");
+    write_mod(&folder, "custom", "", STYLE_MARK);
+    let path = folder.to_str().unwrap();
+    let version = wefton_mods::wefton_version().split('+').next().unwrap();
+    let set_min = |min: &str| {
+        fs::write(
+            folder.join("mod.toml"),
+            manifest("custom", "").replace("0.1.0", min),
+        )
+        .unwrap();
+    };
+    set_min(&format!("{version}+local.6"));
+    fixture.stdout("mod", &["check", path]);
+    fixture.stdout(
+        "mod",
+        &["use", path, "--project", PROJECT, "--actor", "human:me"],
+    );
+    set_min("99.0.0+local.6");
+    fixture.refused("mod", &["check", path], "mod_wefton_too_old");
+}
+
+#[test]
 fn mod_check_and_use_refuse_unlaunchable_roles_before_installing() {
     let fixture = Fixture::new();
     let folder = fixture.dir.path().join("custom");
@@ -858,6 +882,121 @@ fn rights_claims_in_mod_text_change_nothing() {
     );
     assert!(!result.status.success(), "{result:?}");
     assert_eq!(fixture.policy(PROJECT)["mod"]["id"], "mine");
+}
+
+#[test]
+fn mod_details_keep_core_rules_outside_closing_fences() {
+    let fixture = Fixture::new();
+    let folder = fixture.dir.path().join("custom");
+    write_mod(&folder, "custom", "", STYLE_MARK);
+    for page in ["shared", "worker"] {
+        fs::write(
+            folder.join(format!("details/{page}.md")),
+            "```text\nexample\n```",
+        )
+        .unwrap();
+    }
+    fixture.stdout(
+        "mod",
+        &[
+            "use",
+            folder.to_str().unwrap(),
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:me",
+        ],
+    );
+    let page = fixture.stdout(
+        "context",
+        &["show", "--role", "worker", "--project", PROJECT],
+    );
+    for part in ["shared", "worker"] {
+        let core = wefton_mods::core::details_core(part).unwrap();
+        assert!(page.contains(&format!("example\n```\n{core}")), "{part}");
+    }
+}
+
+#[test]
+fn mod_details_json_pages_recover_all_escaped_text() {
+    let fixture = Fixture::new();
+    let folder = fixture.dir.path().join("long");
+    write_mod(&folder, "long", "", STYLE_MARK);
+    let style = format!("{}結尾\n", "\"\\".repeat(5000));
+    fs::write(folder.join("details/shared.md"), &style).unwrap();
+    fixture.stdout(
+        "mod",
+        &[
+            "use",
+            folder.to_str().unwrap(),
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:me",
+        ],
+    );
+    let mut body = String::new();
+    for _ in 0..10 {
+        let result = fixture.stdout(
+            "context",
+            &[
+                "show",
+                "--role",
+                "worker",
+                "--project",
+                PROJECT,
+                "--offset",
+                &body.len().to_string(),
+                "--json",
+            ],
+        );
+        assert!(result.len() <= 8192);
+        let page: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(page["offset"], body.len());
+        let text = page["text"].as_str().unwrap();
+        let Some(next) = page["nextOffset"].as_u64() else {
+            body.push_str(text);
+            assert_eq!(page["totalBytes"], body.len());
+            assert!(body.starts_with(&style));
+            assert!(body.ends_with(wefton_mods::core::details_core("worker").unwrap()));
+            return;
+        };
+        let n = next as usize - body.len();
+        assert!(n > 0);
+        body.push_str(&text[..n]);
+    }
+    panic!("role pages did not finish");
+}
+
+#[test]
+fn role_pages_respect_the_requested_limit_including_hints_and_json() {
+    let fixture = Fixture::new();
+    for scoped in [false, true] {
+        let mut args = vec!["show", "--role", "worker", "--max-bytes", "1024"];
+        if scoped {
+            args.extend(["--project", PROJECT]);
+        }
+        let plain = fixture.stdout("context", &args);
+        assert!(plain.len() <= 1024 && plain.contains("--max-bytes 1024"));
+        args.push("--json");
+        let json = fixture.stdout("context", &args);
+        assert!(json.len() <= 1024);
+        let page: Value = serde_json::from_str(&json).unwrap();
+        assert!(page["nextOffset"].as_u64().unwrap() > 0);
+        assert!(
+            page["nextPageHint"]
+                .as_str()
+                .unwrap()
+                .contains("--max-bytes 1024")
+        );
+    }
+    for limit in ["0", "abc", "1"] {
+        let result = fixture.run(
+            "context",
+            &["show", "--role", "worker", "--max-bytes", limit],
+        );
+        assert!(!result.status.success(), "{limit}");
+    }
 }
 
 #[test]

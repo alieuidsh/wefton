@@ -243,6 +243,43 @@ fn reserve_survives_positive_read_until_above_boundary() {
 }
 
 #[test]
+fn seat_preview_checks_the_ledger_with_multiple_vendor_accounts() {
+    use wefton_feature_ports::sessions::SeatStartStatus;
+    use wefton_usage::vendor_accounts::{self, VendorAccount};
+    let h = PaceHarness::new("seat-ledger");
+    let store = h.set.state_inputs().unwrap().state.store();
+    for (order, label) in [(1, "first"), (2, "second")] {
+        vendor_accounts::register(
+            store,
+            &VendorAccount {
+                vendor: CODEX.into(),
+                label: label.into(),
+                login_ref: "fixture".into(),
+                order,
+            },
+            &mut || Ok(()),
+        )
+        .unwrap();
+    }
+    seed_window(&h, CODEX, "weekly", 100.0, 1);
+    let reads = h.invocation_count();
+    let seat = h.set.handles().check_seat_start(PROJECT, WORKER).unwrap();
+    assert!(
+        matches!(&seat, SeatStartStatus::Cannot { code, ends_at: Some(_), .. } if code == "turn_quota_held"),
+        "{seat:?}"
+    );
+    assert_eq!(h.invocation_count(), reads);
+    assert!(h.reservations().is_empty());
+    assert!(runtime_holds::peek_all(store, 0).unwrap().is_empty());
+    assert!(
+        store
+            .list_page("runtime-failover-selection", "", 1)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn fallback_matches_vendor_account_pool() {
     use wefton_usage::vendor_accounts::{self, VendorAccount};
     let h = PaceHarness::new("account");
@@ -328,7 +365,13 @@ fn seed_window(h: &PaceHarness, runtime: &str, window: &str, used: f64, age: u64
         experimental: false,
         model_scope: None,
     }]);
-    let read = read_parse::normalize_read(&binding, &[window.to_owned()], &outcome);
+    let mut read = read_parse::normalize_read(&binding, &[window.to_owned()], &outcome);
+    if runtime == CODEX && window == "weekly" && age == 1 {
+        // The omitted-window fixture needs a partial answer. A complete
+        // query explicitly retires the earlier five-hour window.
+        read.completeness = wefton_contracts::usage_records::ReadingCompleteness::Partial;
+        read.missing.push("five_hour".into());
+    }
     let state = h.set.state_inputs().unwrap().state.clone();
     wefton_usage::read_state::record_read(
         &wefton_usage::read_state::read_state(state),
@@ -785,7 +828,12 @@ fn real_iso_quotahold_codex_measured_windows_keep_separate_deadlines() {
         let wait = h
             .set
             .handles()
-            .quota_peek(PROJECT, Some(WORKER), CODEX, Some(model), SystemTime::now())
+            .quota_peek(
+                PROJECT,
+                Some(WORKER),
+                &wefton_contracts::model_ids::SeatPool::new(CODEX, None, Some(model), None),
+                SystemTime::now(),
+            )
             .unwrap()
             .expect("the seat is still covered");
         assert_eq!(
@@ -845,8 +893,8 @@ fn real_iso_quotahold_fresh_read_rechecks_the_failed_seat_scope() {
 fn real_iso_quotahold_probe_releases_only_the_allowance_with_room() {
     use wefton_contracts::model_ids::SeatPool;
     for (account, side, remaining) in [
-        (97, 94, "default"),
-        (94, 97, TERRA),
+        (97, 94, ""),
+        (94, 97, ""),
         (100, 94, "default"),
         (94, 100, TERRA),
     ] {
@@ -882,7 +930,96 @@ fn real_iso_quotahold_probe_releases_only_the_allowance_with_room() {
             .unwrap();
         assert_eq!(answer.is_some(), account == 100 || side == 100);
         let holds = runtime_holds::peek_all(store, 0).unwrap();
+        if remaining.is_empty() {
+            assert!(holds.is_empty(), "{account} {side} {holds:?}");
+            continue;
+        }
         assert_eq!(holds.len(), 1, "{account} {side} {holds:?}");
         assert_eq!(holds[0].quota_group(), remaining);
     }
+}
+
+#[test]
+fn real_iso_holdfix_new_plan_retires_missing_model_and_old_window() {
+    let h = PaceHarness::new("changed-plan");
+    let state = &h.set.state_inputs().unwrap().state;
+    let store = state.store();
+    let handles = h.set.handles();
+    let binding = handles
+        .bindings(PROJECT)
+        .unwrap()
+        .into_iter()
+        .find(|b| b.agent_id.as_deref() == Some(WORKER))
+        .unwrap();
+    let reads = wefton_usage::read_state::read_state(state.clone());
+    let at = UNIX_EPOCH + Duration::from_secs(h.base_epoch_secs as u64 - 10);
+    codex_allowances(&h, 100, 100);
+    let seat = wefton_contracts::model_ids::SeatPool::new(CODEX, None, Some(TERRA), None);
+    handles
+        .fresh_quota_exhausted(PROJECT, Some(WORKER), &seat, None, at)
+        .unwrap()
+        .unwrap();
+    let snapshot = reads.snapshot(&binding).unwrap();
+    wefton_sessions::runtime_pool_holds::record_probe(store, &snapshot, at, &mut || Ok(()))
+        .unwrap();
+    assert_eq!(runtime_holds::peek_all(store, 0).unwrap().len(), 2);
+    let hold = runtime_holds::peek_all(store, 0).unwrap().remove(0);
+    let hint = wefton_usage::quota_note::for_hold(
+        state.as_ref(),
+        PROJECT,
+        &hold,
+        at + Duration::from_secs(9),
+    )
+    .unwrap();
+    for part in [
+        "openai.codex",
+        "five_hour",
+        "9s ago",
+        "9 秒前",
+        "30 minutes",
+        "30 分鐘",
+        "wefton usage",
+        "--runtime",
+    ] {
+        assert!(hint.contains(part), "{hint}");
+    }
+    h.write_usage_source("healthy", 2.0, 7200);
+    let s = status(&h);
+    assert_eq!(row(&s, CODEX, "weekly")["held"], false);
+    assert!(runtime_holds::peek_all(store, 0).unwrap().is_empty());
+    let after = reads.snapshot(&binding).unwrap();
+    assert_eq!(after.last_good_readings.len(), 2);
+    assert!(
+        after
+            .last_good_readings
+            .iter()
+            .all(|r| r.used_percent == Some(2.0))
+    );
+    assert!(
+        handles
+            .quota_before_turn(PROJECT, ACTOR, &seat, false, SystemTime::now())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn real_iso_holdfix_old_exhaustion_cannot_create_a_hold_or_release_one() {
+    let h = PaceHarness::new("old-reading");
+    seed_window(&h, CODEX, "weekly", 100.0, 3700);
+    let peek = || {
+        h.set
+            .handles()
+            .quota_peek(
+                PROJECT,
+                Some(WORKER),
+                &wefton_contracts::model_ids::SeatPool::new(CODEX, None, None, None),
+                SystemTime::now(),
+            )
+            .unwrap()
+    };
+    assert!(peek().is_none());
+    set_hold(&h, CODEX, "default", HoldKind::Quota { reset_at: None });
+    seed_window(&h, CODEX, "weekly", 1.0, 3650);
+    assert!(peek().is_some());
 }

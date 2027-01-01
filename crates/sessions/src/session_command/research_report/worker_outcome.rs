@@ -173,6 +173,22 @@ fn join_reason(reason: &str) -> bool {
     )
 }
 
+// The Windows host cannot verify an unchanged seat. An answer without
+// a commit must go back to the leader as partial work.
+fn missing_windows_commit(
+    task_id: &str,
+    seat: Option<&str>,
+    complete: &str,
+    partial: &str,
+) -> String {
+    let at = seat.map_or_else(String::new, |seat| {
+        format!("-C {} ", wefton_foundation::next_command::quote(seat))
+    });
+    format!(
+        "Your last turn ended with COMPLETE for {task_id} but no commit was found (worker_complete_tip_missing). Do not redo the task. Commit the work and put the SHA from `git {at}rev-parse HEAD` after tip=. End your reply with `{complete}` on its own line. If no change is needed or you cannot finish, give your answer and end with `{partial}` instead.\n你上一回合對 {task_id} 回報 COMPLETE 但找不到提交。不要重做任務。請提交成果並將 `git {at}rev-parse HEAD` 的 SHA 寫在 tip= 之後，最後一行單獨寫 `{complete}`。若不需修改或無法完成，請附上答案，最後一行改寫 `{partial}`。"
+    )
+}
+
 fn completion_text(
     task_id: &str,
     reason: &str,
@@ -198,23 +214,11 @@ fn completion_text(
         );
     }
     if reason == "worker_complete_tip_missing" {
-        let seat = seat.map(wefton_foundation::next_command::quote);
-        let (commit_step, commit_step_zh) = if cfg!(windows) {
-            let at = seat
-                .as_deref()
-                .map_or(String::new(), |seat| format!("-C {seat} "));
-            (
-                format!("commit the work and put the SHA from `git {at}rev-parse HEAD` after tip="),
-                format!("提交成果並將 `git {at}rev-parse HEAD` 的 SHA 寫在 tip= 之後"),
-            )
-        } else {
-            (
-                "commit the work on your assigned branch and leave the worktree clean".to_string(),
-                "在指派的分支提交成果並保持工作區乾淨".to_string(),
-            )
-        };
+        if cfg!(windows) {
+            return missing_windows_commit(task_id, seat, &complete, &partial);
+        }
         return format!(
-            "Your last turn ended with COMPLETE for {task_id} but no commit was found ({reason}). Do not redo the task: either {commit_step}, or, if nothing had to change, say exactly 'Nothing to commit' on a line of its own and give the answer, then write this line, on its own line, as the last line of your reply: `{complete}`. If you cannot finish, write `{partial}` instead.\n你上一回合對 {task_id} 回報 COMPLETE 但找不到提交（{reason}）。不要重做任務：請{commit_step_zh}；若不需修改，請另起一行原樣寫出 'Nothing to commit'（該行不寫別的）並附上答案，然後把這一行單獨寫在回覆的最後一行：`{complete}`。若無法完成，改寫 `{partial}`。"
+            "Your last turn ended with COMPLETE for {task_id} but no commit was found ({reason}). Do not redo the task: either commit the work on your assigned branch and leave the worktree clean, or, if nothing had to change, say exactly 'Nothing to commit' on a line of its own and give the answer, then write this line, on its own line, as the last line of your reply: `{complete}`. If you cannot finish, write `{partial}` instead.\n你上一回合對 {task_id} 回報 COMPLETE 但找不到提交（{reason}）。不要重做任務：請在指派的分支提交成果並保持工作區乾淨；若不需修改，請另起一行原樣寫出 'Nothing to commit'（該行不寫別的）並附上答案，然後把這一行單獨寫在回覆的最後一行：`{complete}`。若無法完成，改寫 `{partial}`。"
         );
     }
     let mut text = format!(
@@ -305,7 +309,7 @@ fn join_completion_text(task: &StoredRecord, reason: &str) -> String {
     };
     let redo = join_redo(reviewed, target);
     format!(
-        "Your reported merge for {} was refused ({reason}). Redo it with `{redo}`, resolve the conflicting files by hand, run the CHECKS, then write this line, on its own line, as the last line of your reply: `{complete}`.",
+        "Your reported merge for {} was refused ({reason}). / 合併遭拒絕。請用下列指令重新合併，手動解決衝突並執行 CHECKS，再將回報單獨寫在回覆的最後一行。\nRedo it with `{redo}`, resolve the conflicting files by hand, run the CHECKS, then write this line, on its own line, as the last line of your reply: `{complete}`.",
         task.id
     )
 }
@@ -514,7 +518,7 @@ fn ensure_join_escalation(
     // The wait view caps each message at 300 characters: the command stays
     // next to the reason so longer advice never obscures it.
     let message = format!(
-        "No report ({reason}) / 未登記報告：工作者的合併遭拒絕，請檢查任務並重新合併。下一步：{command}。 The worker's join merge for {} was refused {} times; the last two refusals were asked again with the redo command and still report a merge that is not the join that was asked for.{running}\nNext {command}\nRedo it with `{redo}`, resolve by hand, run the CHECKS, then report with `{complete}`.",
+        "No report ({reason}) / 未登記報告：工作者的合併遭拒絕，請檢查任務並重新合併。下一步：{command}。請用下列指令重新合併，手動解決衝突並執行 CHECKS，再回報結果。 The worker's join merge for {} was refused {} times; the last two refusals were asked again with the redo command and still report a merge that is not the join that was asked for.{running}\nNext {command}\nRedo it with `{redo}`, resolve by hand, run the CHECKS, then report with `{complete}`.",
         task.id,
         index + 1,
     );
@@ -1184,10 +1188,11 @@ fn blocker_text(reply: &str) -> OutsideText {
         if trimmed.starts_with('>') {
             continue;
         }
-        if ["QUESTION:", "BLOCKER:", "BLOCKERS:", "NOT DONE:"]
-            .iter()
-            .any(|prefix| trimmed.starts_with(prefix))
-        {
+        if wefton_messages::task_lifecycle::report_field(trimmed).is_some_and(|(head, _)| {
+            ["QUESTION", "BLOCKER", "BLOCKERS", "NOT DONE"]
+                .iter()
+                .any(|name| head.eq_ignore_ascii_case(name))
+        }) {
             collecting = true;
             selected.push(trimmed);
         } else if collecting && (trimmed.starts_with('-') || trimmed.starts_with('*')) {
@@ -1606,6 +1611,15 @@ pub(super) fn record(
                 {
                     Some("worktree_dirty".to_string())
                 }
+                // Only after the commit and answer checks fail: a report with
+                // a real tip may quote a question without asking for help.
+                _ if matches!(
+                    wefton_messages::task_lifecycle::reply_question_kind(reply),
+                    Some((wefton_messages::task_lifecycle::ReplyQuestion::Explicit, _))
+                ) =>
+                {
+                    Some("worker_reply_blocker".to_string())
+                }
                 _ => Some("worker_complete_tip_missing".to_string()),
             }
         }
@@ -2012,6 +2026,16 @@ mod join_askable_tests {
     }
 
     #[test]
+    fn windows_missing_tip_offers_only_a_commit_or_partial_report() {
+        let text =
+            super::missing_windows_commit("t1", Some("seat"), "COMPLETE tip=<sha>", "PARTIAL");
+        assert!(text.contains("git -C seat rev-parse HEAD"), "{text}");
+        assert!(text.contains("If no change is needed") && text.contains("PARTIAL"));
+        assert!(!text.contains("Nothing to commit"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
     fn the_answer_only_words_are_asked_for_on_their_own_line() {
         // The host accepts them only so: a worker that does what it is told
         // must pass.
@@ -2108,9 +2132,9 @@ mod join_askable_tests {
         let tip_missing = completion_text("task_1", "worker_complete_tip_missing", seat, &[]);
         assert!(
             tip_missing.contains("Do not redo the task")
-                && tip_missing.contains("Nothing to commit")
+                && tip_missing.contains("Nothing to commit") != cfg!(windows)
                 && tip_missing.contains("PARTIAL <what is left>"),
-            "missing commit re-ask must ask only for commit or 'Nothing to commit': {tip_missing}"
+            "missing commit re-ask must offer only supported choices: {tip_missing}"
         );
     }
 }

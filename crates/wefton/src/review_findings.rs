@@ -25,7 +25,13 @@ pub(super) fn read(path: Option<&str>, reviewer: &str) -> Result<Vec<Finding>, W
         .enumerate()
         .map(|(index, item)| {
             let obj = item.as_object().ok_or_else(invalid)?;
-            let required = |name: &str| obj.get(name).and_then(|v| v.as_str()).ok_or_else(invalid);
+            let required = |name: &str| obj.get(name).and_then(|v| v.as_str()).ok_or_else(|| {
+                WeftonError {
+                    code: ErrorCode::InvalidInput,
+                    message: format!("Finding field `{name}` is required / 審查意見必須提供 `{name}` 欄位"),
+                    details: [("reason".into(), JsonValue::String(format!("invalid_finding_{name}")))].into(),
+                }
+            });
             let class = required("class")?;
             let severity = required("severity")?;
             if !matches!(severity, "blocking" | "non-blocking") {
@@ -117,6 +123,16 @@ pub(super) fn read(path: Option<&str>, reviewer: &str) -> Result<Vec<Finding>, W
 
 #[cfg(test)]
 mod redaction_tests {
+    #[test]
+    fn missing_finding_field_is_named_for_whole_and_part_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("findings.json");
+        std::fs::write(&path, r#"[{"class":"other","severity":"non-blocking","fault":"unknown","text":"remark"}]"#).unwrap();
+        let error = super::read(path.to_str(), "reviewer").unwrap_err();
+        assert!(error.message.contains("`evidence`"));
+        assert!(wefton_feature_ports::review_intake_failure::is_data_error(&error));
+    }
+
     #[test]
     fn finding_text_and_evidence_are_masked() {
         let path =

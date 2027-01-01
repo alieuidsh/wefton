@@ -723,7 +723,7 @@ fn probescope_step06_cli_prints_field() {
         "stderr: {stderr}"
     );
     assert!(
-        !stderr.contains(install.root.to_str().unwrap()),
+        stderr.contains("fake-codex") && !stderr.contains(install.root.to_str().unwrap()),
         "no absolute path: {stderr}"
     );
 }
@@ -854,6 +854,32 @@ fn real_iso_second_run_uses_only_its_bound_request_in_a_reused_session() {
         }
     }
     step06::close(&mut install.set);
+}
+
+#[test]
+fn unassigned_review_part_cannot_match_an_empty_request() {
+    use wefton_review::review::parts::{PartEntry, PartsState, match_part};
+
+    let mut state = PartsState {
+        revision: 1,
+        parts: vec![PartEntry {
+            part: "p1".into(),
+            area: "core".into(),
+            reviewer: String::new(),
+            request: String::new(),
+            copy_dir: None,
+            copy: None,
+        }],
+        verdicts: Default::default(),
+    };
+    assert_eq!(match_part(&state, "", ""), None);
+    state.parts[0].reviewer = "reviewer".into();
+    assert_eq!(match_part(&state, "reviewer", ""), None);
+    state.parts[0].request = "request".into();
+    assert_eq!(
+        match_part(&state, "reviewer", "request").as_ref(),
+        state.parts.first()
+    );
 }
 
 #[cfg(target_os = "linux")]

@@ -100,6 +100,74 @@ fn rows(data: &Path) -> Vec<(i64, String, String, String)> {
         .collect()
 }
 #[test]
+fn library_find_page_numbers_survive_cross_references_and_the_candidate_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("docs");
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&root).unwrap();
+    let mut pages = vec![text("Winter field notes"); 109];
+    pages[0] = text("Foreword refers to PDF page 3");
+    pages[1].clear();
+    pages[2] = text("Daffodil field notes");
+    pages[53] = text("Appendix on mangoes");
+    pages[54] = text("Middle chapter on turnips");
+    let streams: Vec<_> = pages.iter().map(String::as_str).collect();
+    std::fs::write(root.join("book.pdf"), pdf(&streams)).unwrap();
+    let run = |args: &[&str]| {
+        let output = crate::harness::ext::wefton_command()
+            .current_dir(tmp.path())
+            .env("WEFTON_DATA_DIR", &data)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    run(&[
+        "library", "add", "--id", "docs", "--root", "docs", "--scope", "global",
+    ]);
+    run(&[
+        "library",
+        "index",
+        "docs",
+        "--no-embed",
+        "--max-model-turns",
+        "0",
+    ]);
+    for (query, page, word) in [
+        ("PDF page 3", "p.3", "Daffodil"),
+        ("PDF 第3頁", "p.3", "Daffodil"),
+        ("PDF page 54", "p.54", "mangoes"),
+        ("PDF 第 54 頁", "p.54", "mangoes"),
+        ("PDF第５４頁", "p.54", "mangoes"),
+        ("PDF middle page", "p.55", "turnips"),
+    ] {
+        let answer = run(&["library", "find", query, "--limit", "1"]);
+        let hit = &answer["results"][0];
+        let heading = hit["heading_path"].as_str().unwrap_or_default();
+        assert_eq!(heading.split(" > ").next(), Some(page), "{query}: {answer}");
+        assert!(hit["snippet"].as_str().unwrap().contains(word), "{answer}");
+    }
+    for query in ["PDF page 2", "PDF 第 110 頁"] {
+        let answer = run(&["library", "find", query]);
+        assert_eq!(
+            answer["results"],
+            serde_json::json!([]),
+            "{query}: {answer}"
+        );
+    }
+    let topic = run(&["library", "find", "Foreword refers to PDF page 3"]);
+    assert!(
+        topic["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["snippet"].as_str().unwrap().contains("Foreword")),
+        "{topic}"
+    );
+}
+
+#[test]
 fn pages_empty_incremental_and_delete() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("root");

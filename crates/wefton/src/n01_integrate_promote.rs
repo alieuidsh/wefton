@@ -17,6 +17,7 @@ pub(super) fn response(
     tip: &str,
     expected: &str,
     note: Option<&str>,
+    summary: &str,
 ) -> String {
     result_body(
         project,
@@ -26,6 +27,7 @@ pub(super) fn response(
                 .chain([
                     ("batch".into(), text(&queue::batch_id(batch))),
                     ("tip".into(), text(tip)),
+                    ("checkSummary".into(), text(summary)),
                     ("state".into(), text("promoted")),
                     (
                         "reason".into(),
@@ -78,17 +80,22 @@ pub(super) fn instruction_notes(
         .chain(resolved)
     {
         if let Some(task) = store.get("tasks", &id)? {
-            if let Some(note) = wefton_contracts::review_wait::instruction_note(&task.fields) {
-                said.push(format!("{id} {note}"));
-            }
-            // A knowing promotion still names what was not reviewed.
-            for sentence in wefton_contracts::review_wait::unreviewed_sentences(&task.fields) {
-                said.push(format!("{id} {sentence}"));
-            }
+            said.extend(member_instruction_notes(&task));
         }
     }
     Ok(said)
 }
+
+pub(in super::super) fn member_instruction_notes(
+    task: &StoredRecord,
+) -> impl Iterator<Item = String> {
+    use wefton_contracts::review_wait::{instruction_note, unreviewed_sentences};
+    instruction_note(&task.fields)
+        .into_iter()
+        .chain(unreviewed_sentences(&task.fields))
+        .map(move |note| format!("{} {note}", task.id))
+}
+
 /// The same for a command's answer, by the batch's name.
 pub(super) fn instruction_notes_for(
     state: &dyn StatePorts,
@@ -203,7 +210,8 @@ fn finalize(
             changed.as_deref(),
             super::unchecked::note_of(&current).as_deref(),
         );
-        let changes = closing_batch(state, p, store, &current, tip, expected, note.as_deref())?;
+        let (changes, summary) =
+            closing_batch(state, p, store, &current, tip, expected, note.as_deref())?;
         if let Some(note) = unreviewed {
             let key = format!("review.promote_unreviewed:{p}:{}", current.id);
             let key = format!(
@@ -221,6 +229,7 @@ fn finalize(
                 &JsonValue::Object(BTreeMap::from([
                     ("outboxKey".into(), text(&key)),
                     ("note".into(), text(&note)),
+                    ("checkSummary".into(), text(&summary)),
                 ])),
                 &wefton_foundation::redact::held_value_registry(),
             )?;
@@ -343,13 +352,14 @@ fn closing_batch(
     tip: &str,
     expected: &str,
     note: Option<&str>,
-) -> Result<Vec<AuditedChange>, WeftonError> {
+) -> Result<(Vec<AuditedChange>, String), WeftonError> {
     let mut changes = Vec::new();
     let Some(JsonValue::Object(bindings)) = b.fields.get("publishingMembers") else {
         return Err(reviewed_mismatch());
     };
     let record = super::unchecked::record_of(b);
     let mut promoted = Vec::new();
+    let mut summary = crate::check_summary::Promotion::default();
     for id in strings_field(b, "members") {
         let (Some(mut task), Some(row)) = (store.get("tasks", &id)?, store.get(queue::QUEUE, &id)?)
         else {
@@ -382,6 +392,7 @@ fn closing_batch(
                 JsonValue::Object(record.clone()),
             );
         }
+        summary.member(&task, tip);
         promoted.push(id.clone());
         changes.push(AuditedChange::Replace {
             collection: "tasks".into(),
@@ -420,12 +431,17 @@ fn closing_batch(
             record: owed,
         });
     }
+    let summary = if promoted.len() == bindings.len() && !promoted.is_empty() {
+        summary.finish(store, b, tip, None)
+    } else {
+        "check evidence unavailable".into()
+    };
     if let Some(key) = field(b, "promotionKey") {
         let mut row = store.get(IDEMPOTENCY, key)?.ok_or_else(reviewed_mismatch)?;
         if !row.fields.contains_key("response") {
             row.fields.insert(
                 "response".into(),
-                text(&response(p, &b.id, tip, expected, note)),
+                text(&response(p, &b.id, tip, expected, note, &summary)),
             );
             row.fields.insert("success".into(), JsonValue::Bool(true));
             changes.push(AuditedChange::Replace {
@@ -476,7 +492,7 @@ fn closing_batch(
                 },
                 agent: String::new(),
                 text: format!(
-                    "Task {0} / 任務 {0}: {1}",
+                    "Task {0} / 任務 {0}: {1}\n{summary}",
                     promoted.join(", "),
                     said.join(" ")
                 ),
@@ -498,7 +514,7 @@ fn closing_batch(
         collection: queue::BATCHES.into(),
         record: done,
     });
-    Ok(changes)
+    Ok((changes, summary))
 }
 
 pub(super) fn reconcile_project_promotions(

@@ -555,7 +555,7 @@ impl Rig {
             .iter()
             .filter(matches)
             .find(|row| live(row))
-            .or_else(|| rows.iter().filter(matches).next())
+            .or_else(|| rows.iter().find(matches))
             .unwrap_or_else(|| panic!("no TASK_ASSIGN for {task} to {seat}: {rows:?}"));
         let id = found.id.clone();
         close(&mut services);
@@ -1351,6 +1351,232 @@ fn real_iso_handwork_handover_dies_between_steps_then_rerun_finishes() {
             carried.get("commits"),
             Some(&number(2)),
             "record after {die_after}"
+        );
+    }
+}
+
+#[test]
+fn real_iso_hhand_first_assignment_retry_unblocks_ask() {
+    let rig = Rig::new("first");
+    let worker = rig.spawn_seat("first", &rig.runtime_echo);
+    let task = rig.create_task("first hand-over");
+    let hand = [
+        "task",
+        "hand-over",
+        &task,
+        "--project",
+        PROJECT,
+        "--agent",
+        &worker,
+    ];
+    let marked = rig.call_with_env(
+        &hand,
+        &[("WEFTON_HANDOVER_DIE_AFTER", "mark")],
+        Duration::from_secs(90),
+    );
+    assert_eq!(marked.status.code(), Some(97), "{marked:?}");
+    let interrupted = rig.call_with_env(
+        &hand,
+        &[("WEFTON_HANDOVER_DIE_AFTER", "move")],
+        Duration::from_secs(90),
+    );
+    assert_eq!(interrupted.status.code(), Some(97), "{interrupted:?}");
+    assert_eq!(task_field(&rig.data, &task, "assignee"), worker);
+    rig.run(&hand);
+    rig.ask(&worker, &task);
+    let JsonValue::Object(record) = rig.carried_work(&task) else {
+        panic!("missing first hand-over");
+    };
+    assert_eq!(record.get("state"), Some(&text("none")));
+    assert_eq!(record.get("to"), Some(&text(&worker)));
+}
+
+#[test]
+fn real_iso_hhand_interrupted_skip_does_not_require_carrying_oversized_work() {
+    let rig = Rig::new("skip");
+    let old = rig.spawn_seat("old", &rig.runtime_fail);
+    let new = rig.spawn_seat("new", &rig.runtime_echo);
+    let task = rig.create_task("explicitly skip oversized work");
+    rig.ask(&old, &task);
+    let file = rig.seat_worktree(&old).join("big.bin");
+    std::fs::write(&file, vec![b'x'; 9 * 1024 * 1024]).unwrap();
+    let interrupted = rig.call_with_env(
+        &[
+            "task",
+            "hand-over",
+            &task,
+            "--project",
+            PROJECT,
+            "--agent",
+            &new,
+            "--without-work",
+        ],
+        &[("WEFTON_HANDOVER_DIE_AFTER", "mark")],
+        Duration::from_secs(90),
+    );
+    assert_eq!(interrupted.status.code(), Some(97), "{interrupted:?}");
+    let inbox = rig.run(&["inbox", "--project", PROJECT]);
+    assert!(
+        inbox
+            .to_string()
+            .contains(&format!("--agent {new} --without-work")),
+        "{inbox}"
+    );
+    // The decision survives a plain re-run too.
+    rig.run(&[
+        "task",
+        "hand-over",
+        &task,
+        "--project",
+        PROJECT,
+        "--agent",
+        &new,
+    ]);
+    let JsonValue::Object(record) = rig.carried_work(&task) else {
+        panic!("missing skip");
+    };
+    assert_eq!(record.get("state"), Some(&text("skipped")));
+    assert!(file.is_file());
+    assert!(!rig.seat_worktree(&new).join("big.bin").exists());
+}
+
+#[test]
+fn real_iso_hhand_retirement_cannot_strand_an_unfinished_handover() {
+    let rig = Rig::new("retire");
+    let old = rig.spawn_seat("old", &rig.runtime_fail);
+    let new = rig.spawn_seat("new", &rig.runtime_echo);
+    let task = rig.create_task("interrupted hand-over");
+    rig.ask(&old, &task);
+    std::fs::write(rig.seat_worktree(&old).join("notes.txt"), "half work").unwrap();
+    let hand = [
+        "task",
+        "hand-over",
+        &task,
+        "--project",
+        PROJECT,
+        "--agent",
+        &new,
+    ];
+    let interrupted = rig.call_with_env(
+        &hand,
+        &[("WEFTON_HANDOVER_DIE_AFTER", "branch")],
+        Duration::from_secs(90),
+    );
+    assert_eq!(interrupted.status.code(), Some(97), "{interrupted:?}");
+    assert_eq!(task_field(&rig.data, &task, "assignee"), old);
+    let tip = git(&rig.seat_worktree(&new), &["rev-parse", "HEAD"]);
+    let retire = |seat: &str| {
+        rig.call(
+            &["agent", "retire", seat, "--keep-refs", "--project", PROJECT],
+            Duration::from_secs(90),
+        )
+    };
+    for seat in [&new, &old] {
+        let out = retire(seat);
+        assert!(!out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&format!("task hand-over {task} --agent {new}")),
+            "{stderr}"
+        );
+    }
+    rig.run(&hand);
+    assert!(retire(&old).status.success());
+    rig.ask(&new, &task);
+    let inbox = rig.run(&["inbox", "--project", PROJECT]);
+    let waiting: Vec<_> = inbox["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "request" && item["task"] == task)
+        .collect();
+    assert_eq!(waiting.len(), 1, "{inbox}");
+    assert!(
+        waiting[0]["text"].as_str().unwrap().contains(&new),
+        "{inbox}"
+    );
+    let shown = rig.call_plain(
+        &["task", "show", &task, "--project", PROJECT],
+        Duration::from_secs(90),
+    );
+    assert!(shown.status.success(), "{shown:?}");
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        !shown.contains("the seat retired") && shown.contains(&new),
+        "{shown}"
+    );
+    let dest = rig.seat_worktree(&new);
+    assert_eq!(git(&dest, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("notes.txt")).unwrap(),
+        "half work"
+    );
+}
+
+#[test]
+fn real_iso_hhand_retired_destination_can_be_replaced_before_the_move() {
+    let rig = Rig::new("reroute");
+    let old = rig.spawn_seat("old", &rig.runtime_fail);
+    let gone = rig.spawn_seat("gone", &rig.runtime_echo);
+    let live = rig.spawn_seat("live", &rig.runtime_echo);
+    let task = rig.create_task("replace retired destination");
+    rig.ask(&old, &task);
+    let original = rig.seat_worktree(&old);
+    let abandoned = rig.seat_worktree(&gone);
+    std::fs::write(original.join("notes.txt"), "half work").unwrap();
+    let interrupted = rig.call_with_env(
+        &[
+            "task",
+            "hand-over",
+            &task,
+            "--project",
+            PROJECT,
+            "--agent",
+            &gone,
+        ],
+        &[("WEFTON_HANDOVER_DIE_AFTER", "branch")],
+        Duration::from_secs(90),
+    );
+    assert_eq!(interrupted.status.code(), Some(97), "{interrupted:?}");
+    let tip = git(&abandoned, &["rev-parse", "HEAD"]);
+    // Retirement won before the destination was reserved.
+    let mut services = compose(&rig.data);
+    let store = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap();
+    store
+        .update("agents", &gone, None, &mut |row| {
+            row.fields.insert("status".into(), text("RETIRED"));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    close(&mut services);
+    let inbox = rig.run(&["inbox", "--project", PROJECT]);
+    assert!(
+        inbox
+            .to_string()
+            .contains(&format!("task hand-over {task} --agent {live}")),
+        "{inbox}"
+    );
+    rig.run(&[
+        "task",
+        "hand-over",
+        &task,
+        "--project",
+        PROJECT,
+        "--agent",
+        &live,
+    ]);
+    rig.ask(&live, &task);
+    assert_eq!(task_field(&rig.data, &task, "assignee"), live);
+    assert_eq!(git(&abandoned, &["rev-parse", "HEAD"]), tip);
+    for tree in [original, abandoned, rig.seat_worktree(&live)] {
+        assert_eq!(
+            std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
+            "half work"
         );
     }
 }
@@ -4207,7 +4433,7 @@ fn real_iso_handwork_r9_runner_must_not_undo_skip_twenty_times() {
             seat_b,
             "move landed (round {round})"
         );
-        let skip_words = vec![
+        let skip_words = [
             "task".to_string(),
             "hand-over".to_string(),
             task.clone(),

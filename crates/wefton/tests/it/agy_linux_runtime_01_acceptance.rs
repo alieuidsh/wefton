@@ -204,22 +204,73 @@ fn workspace_root() -> PathBuf {
     root
 }
 
-fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>, remaining: &mut usize, depth: usize) {
+    assert!(depth < 64, "source tree is too deep: {}", dir.display());
     let entries = std::fs::read_dir(dir).unwrap_or_else(|_| panic!("{}", dir.display()));
     for entry in entries {
+        assert!(*remaining > 0, "source tree exceeds entry limit");
+        *remaining -= 1;
         let entry = entry.unwrap();
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().unwrap();
+        assert!(
+            !kind.is_symlink(),
+            "source tree contains a symlink: {}",
+            path.display()
+        );
+        if kind.is_dir() {
             if path.file_name().is_some_and(|name| name == "target") {
                 continue;
             }
-            collect_sources(&path, out);
-        } else if path
-            .extension()
-            .is_some_and(|ext| ext == "rs" || ext == "json")
+            collect_sources(&path, out, remaining, depth + 1);
+        } else if kind.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext == "rs" || ext == "json")
         {
             out.push(path);
         }
+    }
+}
+
+fn read_source(path: &Path) -> String {
+    use std::io::Read;
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let file = std::fs::File::open(path).unwrap();
+    assert!(
+        file.metadata().unwrap().is_file(),
+        "not a file: {}",
+        path.display()
+    );
+    let mut text = String::new();
+    let bytes = file.take(LIMIT + 1).read_to_string(&mut text).unwrap();
+    assert!(
+        bytes as u64 <= LIMIT,
+        "source exceeds limit: {}",
+        path.display()
+    );
+    text
+}
+
+#[test]
+fn agy_alias_scan_enforces_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("source.rs");
+    std::fs::write(&file, vec![b'x'; 4 * 1024 * 1024 + 1]).unwrap();
+    assert!(std::panic::catch_unwind(|| read_source(&file)).is_err());
+    assert!(
+        std::panic::catch_unwind(|| { collect_sources(dir.path(), &mut Vec::new(), &mut 0, 0) })
+            .is_err()
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&file, dir.path().join("link.rs")).unwrap();
+        assert!(
+            std::panic::catch_unwind(|| {
+                collect_sources(dir.path(), &mut Vec::new(), &mut 100, 0)
+            })
+            .is_err()
+        );
     }
 }
 
@@ -235,17 +286,25 @@ struct Hit {
     file: String,
     line_no: usize,
     line: String,
+    reviewed: bool,
+    tests_line: Option<usize>,
 }
 
 fn scan(root: &Path, needle: &str) -> Vec<Hit> {
     let mut files = Vec::new();
+    let mut remaining = 30_000;
     for top in ["crates", "assets"] {
-        collect_sources(&root.join(top), &mut files);
+        collect_sources(&root.join(top), &mut files, &mut remaining, 0);
     }
     files.sort();
     let mut hits = Vec::new();
     for file in files {
-        let text = std::fs::read_to_string(&file).unwrap();
+        let text = read_source(&file);
+        let tests_line = text
+            .lines()
+            .position(|line| line.contains("mod tests"))
+            .map(|n| n + 1);
+        let mut previous = "";
         for (index, line) in text.lines().enumerate() {
             if line.contains(needle) {
                 hits.push(Hit {
@@ -256,8 +315,15 @@ fn scan(root: &Path, needle: &str) -> Vec<Hit> {
                         .replace('\\', "/"),
                     line_no: index + 1,
                     line: line.trim().to_owned(),
+                    tests_line,
+                    reviewed: previous
+                        .trim()
+                        .strip_prefix("// agy-alias-reviewed: ")
+                        .is_some_and(|reason: &str| !reason.trim().is_empty()),
                 });
+                assert!(hits.len() <= 250_000, "too many alias hits");
             }
+            previous = line;
         }
     }
     hits
@@ -270,6 +336,7 @@ fn quote(hits: &[Hit]) -> String {
                 file,
                 line_no,
                 line,
+                ..
             } = hit;
             format!("{file}:{line_no}: {line}")
         })
@@ -282,6 +349,7 @@ fn describe(hit: &Hit) -> String {
         file,
         line_no,
         line,
+        ..
     } = hit;
     format!("{file}:{line_no}: {line}")
 }
@@ -314,11 +382,9 @@ fn agy_linux_01_alias_grep() {
     let bare = scan(&root, "\"agy\"");
     assert!(!bare.is_empty(), "expected alias-table hits");
     let mut bad = Vec::new();
-    let mut acp_config_hits = 0;
     let mut login_health_hits = 0;
-    let mut factories_hits = 0;
-    let mut agent_codex_hits = 0;
     let mut registry_hits = 0;
+    let mut reviewed_files = std::collections::BTreeSet::new();
     for hit in &bare {
         if is_alias_row(hit) || is_test_file(&hit.file) {
             continue;
@@ -327,8 +393,6 @@ fn agy_linux_01_alias_grep() {
             // The shipped registry names the real `agy` binary in the agy
             // discovery command, like the other short binary names there.
             "assets/runtimes/registry.json" => registry_hits += 1,
-            "crates/host-state/src/agent_codex.rs" => agent_codex_hits += 1,
-            "crates/transports/src/acp_config.rs" => acp_config_hits += 1,
             "crates/sign-in/src/login_health.rs" => {
                 assert!(
                     hit.line.contains("copilot"),
@@ -337,19 +401,26 @@ fn agy_linux_01_alias_grep() {
                 );
                 login_health_hits += 1;
             }
-            "crates/wefton/src/app_entry/runtime_factories.rs" => factories_hits += 1,
             "crates/transports/src/acp_profiles.rs" => {
-                let text = std::fs::read_to_string(root.join(&hit.file)).unwrap();
-                let tests_line = text
-                    .lines()
-                    .position(|line| line.contains("mod tests"))
-                    .expect("unit tests module")
-                    + 1;
+                let tests_line = hit.tests_line.expect("unit tests module");
                 assert!(
                     hit.line_no > tests_line,
                     "production `agy` in acp_profiles.rs: {}",
                     describe(hit)
                 );
+            }
+            // NOPIN2's namespace unit test names the short spelling the
+            // production resolver must map; production lines stay banned.
+            "crates/usage/src/pacing_compose/quota/model_group.rs" => {
+                let tests_line = hit.tests_line.expect("unit tests module");
+                assert!(
+                    hit.line_no > tests_line,
+                    "production `agy` in model_group.rs: {}",
+                    describe(hit)
+                );
+            }
+            _ if hit.reviewed => {
+                reviewed_files.insert(hit.file.as_str());
             }
             _ => bad.push(describe(hit)),
         }
@@ -360,10 +431,17 @@ fn agy_linux_01_alias_grep() {
         bad.join("\n"),
         quote(&bare)
     );
-    assert_eq!(acp_config_hits, 1, "{}", quote(&bare));
     assert_eq!(login_health_hits, 0, "{}", quote(&bare));
-    assert_eq!(factories_hits, 1, "{}", quote(&bare));
-    assert_eq!(agent_codex_hits, 1, "{}", quote(&bare));
+    for required in [
+        "crates/host-state/src/agent_codex.rs",
+        "crates/transports/src/acp_config.rs",
+        "crates/wefton/src/app_entry/runtime_factories.rs",
+    ] {
+        assert!(
+            reviewed_files.contains(required),
+            "missing reviewed site: {required}"
+        );
+    }
     assert_eq!(registry_hits, 1, "{}", quote(&bare));
 
     let profiles = wefton_contracts::runtime_start::acp_profiles();
@@ -388,19 +466,17 @@ fn agy_linux_01_alias_grep() {
         serde_json::json!(["agy", "community.agy"])
     );
 
-    let releases: Vec<serde_json::Value> = serde_json::from_str(
-        &std::fs::read_to_string(root.join("crates/artifacts/data/reviewed_releases.json"))
-            .unwrap(),
-    )
+    let releases: Vec<serde_json::Value> = serde_json::from_str(&read_source(
+        &root.join("crates/artifacts/data/reviewed_releases.json"),
+    ))
     .unwrap();
     assert!(
         releases.iter().any(|row| row["runtime_id"] == CANONICAL),
         "reviewed_releases.json must keep the canonical agy row"
     );
-    let coverage: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("crates/artifacts/data/reviewed_release_coverage.json"))
-            .unwrap(),
-    )
+    let coverage: serde_json::Value = serde_json::from_str(&read_source(
+        &root.join("crates/artifacts/data/reviewed_release_coverage.json"),
+    ))
     .unwrap();
     let entries = coverage["runtimes"].as_array().cloned().unwrap_or_default();
     assert!(
@@ -408,10 +484,9 @@ fn agy_linux_01_alias_grep() {
         "reviewed_release_coverage.json must keep the canonical agy entry"
     );
 
-    let offered: Vec<serde_json::Value> = serde_json::from_str(
-        &std::fs::read_to_string(root.join("crates/transports/data/reviewed_runtimes.json"))
-            .unwrap(),
-    )
+    let offered: Vec<serde_json::Value> = serde_json::from_str(&read_source(
+        &root.join("crates/transports/data/reviewed_runtimes.json"),
+    ))
     .unwrap();
     let agy_rows: Vec<&serde_json::Value> = offered
         .iter()

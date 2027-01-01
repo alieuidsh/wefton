@@ -521,6 +521,7 @@ fn break_p1_converge_diff_argv_pins_replace_and_submodules() {
     assert_eq!(argv.len(), 2, "round 2 asks git twice: {argv:?}");
     for command in argv.iter() {
         assert_review_argv(command, "diff");
+        assert!(!command.iter().any(|arg| arg == "--text"));
     }
 }
 
@@ -672,4 +673,73 @@ fn copytruth_r2_excerpt_argv_goes_through_the_one_function() {
         assert_review_argv(command, family);
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+// gitrepo-reviewed: export_head_only_writes_the_committed_subfolder
+// COPYTRUTH export fixture passes its own temporary source folder
+// as the person's argument; no worktree content reaches it.
+fn export_head_only_writes_the_committed_subfolder() {
+    let (_base, data, work) = setup_git_tree(&[("sub/readme", "committed"), ("outside", "other")]);
+    let source = work.join("sub");
+    std::fs::write(source.join("readme"), "uncommitted").unwrap();
+    std::fs::write(source.join("draft"), "local").unwrap();
+    let destination = data.join("export");
+    std::fs::create_dir_all(&destination).unwrap();
+    let ports = real_ports(&data);
+    wefton_review::review_copy::archive_copy::export_head(
+        ports.filesystem(),
+        &wefton_process::worktree_git::GitRunAdapter,
+        &data,
+        &source,
+        &destination,
+        &wefton_foundation::git_repo::GitRepo::person_argument(&source),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(destination.join("readme")).unwrap(),
+        "committed"
+    );
+    for name in ["outside", ".git", "draft"] {
+        assert!(!destination.join(name).try_exists().unwrap());
+    }
+}
+
+#[test]
+fn worktree_excerpt_names_a_checked_out_submodule_without_deleting_it() {
+    let (base, data, work) = setup_tree(&[("plain", "base\n")]);
+    prepare_worktree(&work);
+    let head = git_head(&work);
+    git(
+        &work,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},sub"),
+        ],
+    );
+    commit_index(&work, "add gitlink");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let fs = wefton_host_state::fs_boundary::host_filesystem_adapter(&base).unwrap();
+    let runner = wefton_process::worktree_git::GitRunAdapter;
+    let repo =
+        wefton_review::review_repo::ScopedReviewRepo::create_with_git(&runner, &fs, &data, &work)
+            .unwrap();
+    let text = wefton_review::review_assign::changed_files::review_diff_text(
+        &runner,
+        &fs,
+        repo.repo(),
+        &work,
+        &wefton_foundation::git_repo::GitRepo::wefton_made(),
+        None,
+    )
+    .expect("worktree excerpt");
+    assert!(
+        text.contains("submodule, changed") && text.contains("\"sub\""),
+        "{text}"
+    );
+    assert!(!text.contains("deleted file mode"), "{text}");
 }

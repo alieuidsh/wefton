@@ -368,7 +368,7 @@ impl LinuxSweep<'_> {
         // everything below it. Below the top, liveness (a held lock or an
         // open run record) is what keeps an entry, never its own age — a
         // dead run's folder may hold freshly touched files.
-        if top && rules.older_than.is_some_and(|cutoff| entry.mtime > cutoff) {
+        if top && rules.older_than.is_none_or(|cutoff| entry.mtime > cutoff) {
             counts.kept += 1;
             return false;
         }

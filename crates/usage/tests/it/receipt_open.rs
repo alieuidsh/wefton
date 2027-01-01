@@ -243,3 +243,23 @@ fn shared_compaction_has_all_owners_even_before_the_host_writes_the_end() {
     );
     assert_eq!(source.snapshot("project").unwrap().contributions.len(), 1);
 }
+
+#[test]
+fn revisions_of_another_attempt_do_not_relabel_the_same_turn() {
+    use wefton_feature_ports::usage_reading::TokenSource;
+    let source = receipt_store(read_state_fakes::FakePorts::working());
+    let mut req = request();
+    req.turn_id = Some("same-turn".into());
+    let clock = ports::RecordingClock::default();
+    let _first = open_receipt(&source, &req, &clock).unwrap();
+    req.attempt_id = Some("other".into());
+    let second = open_receipt(&source, &req, &clock).unwrap();
+    let label = || {
+        let snapshot = source.snapshot("project").unwrap();
+        assert_eq!(snapshot.contributions.len(), 1);
+        snapshot.contributions[0].contribution_id.clone()
+    };
+    let before = label();
+    second.mark_degraded("missing").unwrap();
+    assert_eq!(label(), before);
+}

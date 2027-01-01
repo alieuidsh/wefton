@@ -32,7 +32,7 @@ fn initialized_policy(
 /// the command that replaces them. Trial outcomes arrive later, in the
 /// reopen rows (checks that still need a decision also appear in status);
 /// this line says only what detection found.
-fn found_hint(policy: &JsonValue, set: &str) -> Option<crate::app_entry::check_detect::ChecksHint> {
+fn found_hint(policy: &JsonValue) -> Option<crate::app_entry::check_detect::ChecksHint> {
     let mut names = std::collections::BTreeSet::new();
     if let JsonValue::Object(policy) = policy {
         for key in ["checks", "sandbox_checks"] {
@@ -61,11 +61,11 @@ fn found_hint(policy: &JsonValue, set: &str) -> Option<crate::app_entry::check_d
         reason: "checks_detected",
         message: wefton_cli::ui_text::pick(
             &format!(
-                "found your tests: {}; trial running; results appear on reopen; to change it: {set}",
+                "found your tests: {}; trial running; results appear on reopen",
                 cmds.join(", ")
             ),
             &format!(
-                "找到測試：{}，正在試跑。結果會顯示於下次開啟。若要變更，請執行 {set}",
+                "找到測試：{}，正在試跑。結果會顯示於下次開啟",
                 cmds.join(", ")
             ),
         )
@@ -264,6 +264,7 @@ pub(crate) fn open(
     };
     let terminal = crate::app_entry::readiness::terminal(flags.has("json") || context.json_output);
     let mut network_notice = None;
+    let mut resumed_copy = false;
     let opened_project = with_services(context, None, |set, handles| {
         let (state, execution) = inputs_of(set)?;
         // One word for one thing: the guide's seat name counts as the actor.
@@ -335,7 +336,7 @@ pub(crate) fn open(
         let pending = if let Some(project) = existing.as_ref() {
             let row = state.state.store().get("projects", &project.id)?;
             row.filter(|row| row.fields.get("openCopyPending") == Some(&JsonValue::Bool(true)))
-                .map(|_| project.clone())
+                .map(|row| (project.clone(), row))
         } else {
             None
         };
@@ -644,11 +645,37 @@ pub(crate) fn open(
                 pending_folder.and_then(|pending| pending.renewal),
             ));
         }
-        let resolved_main = crate::project_main::detect_at_open(
-            std::path::Path::new(&repo),
-            flags.value("main-branch"),
-            &env,
-        )?;
+        let (pending, prior) = pending.unzip();
+        let resolved_main = if let Some(row) = prior.as_ref() {
+            // A retry keeps the published mainRef and policy. Resolve that branch
+            // again before removing any unfinished copy, even if HEAD has moved.
+            let saved = crate::project_main::resolve_in_repo_with_repair(
+                row,
+                std::path::Path::new(&repo),
+                Some(&context.data_dir),
+            )?;
+            if let Some(want) = flags.value("main-branch")
+                && crate::project_main::normalize_new_main_ref(want)? != saved.reference
+            {
+                let branch = &saved.branch;
+                return Err(reopen_refusal(
+                    "project_copy_pending",
+                    format!(
+                        "The interrupted open selected '{branch}'. Retry without --main-branch to finish that copy."
+                    ),
+                    format!(
+                        "上次開啟中斷時已選擇分支 '{branch}'，請省略 --main-branch 重試以完成副本。"
+                    ),
+                ));
+            }
+            saved
+        } else {
+            crate::project_main::detect_at_open(
+                std::path::Path::new(&repo),
+                flags.value("main-branch"),
+                &env,
+            )?
+        };
         let name = match flags.value("name") {
             Some(value) => value.to_owned(),
             None => {
@@ -711,8 +738,11 @@ pub(crate) fn open(
                     format!("第一份專案副本建立中斷；請以預設副本路徑繼續：{command}。"),
                 ));
             }
-            let row = state.state.store().get("projects", &project.id)?;
-            let source = match row.as_ref().and_then(|row| row.fields.get("checksSource")) {
+            resumed_copy = true;
+            let source = match prior
+                .as_ref()
+                .and_then(|row| row.fields.get("checksSource"))
+            {
                 Some(JsonValue::String(source)) if source == "file" => "file",
                 Some(JsonValue::String(source)) if source == "detected" => "detected",
                 _ => "none",
@@ -759,14 +789,6 @@ pub(crate) fn open(
             main_ref: Some(resolved_main.reference.clone()),
             verified_git_folder: None,
         };
-        let prior = pending.as_ref().and_then(|project| {
-            state
-                .state
-                .store()
-                .get("projects", &project.id)
-                .ok()
-                .flatten()
-        });
         let repair = if let Some(row) = prior.as_ref() {
             crate::project_main::project_reopen_command(
                 row,
@@ -934,6 +956,15 @@ pub(crate) fn open(
         fields.push(("head", text(&copy.authority.expected_head)));
         fields.push(("evidenceDir", shown_path(&evidence.to_string_lossy())));
     }
+    if resumed_copy {
+        fields.push((
+            "warnings",
+            JsonValue::Array(vec![text(wefton_cli::ui_text::pick(
+                "The interrupted open resumed using the default worktree and evidence folders. If you chose other folders earlier, check them for partial copies.",
+                "中斷的開啟作業已使用預設工作樹和證據資料夾繼續。若先前指定了其他資料夾，請檢查其中是否有未完成的副本。",
+            ))]),
+        ));
+    }
     if let Some(paths) = &reused_paths {
         if let Some(path) = &paths.worktree {
             fields.push(("path", shown_path(path)));
@@ -973,7 +1004,7 @@ pub(crate) fn open(
         empty.then(|| crate::app_entry::check_detect::ChecksHint {
             reason: "checks_none_configured",
             message: if checks_source == "none" {
-                crate::app_entry::check_detect::no_tests()
+                crate::app_entry::check_detect::no_checks_configured()
             } else {
                 wefton_cli::ui_text::pick("No required project check.", "未設定專案必要檢查。")
                     .into()
@@ -983,14 +1014,18 @@ pub(crate) fn open(
     // A first open with detected checks names them once, in plain words
     // with the command that replaces them. A reopen carries the trial
     // rows instead and never repeats this line.
-    if opened.is_some() && checks_source == "detected" && checks_hint.is_none() {
-        checks_hint = found_hint(
-            &project.policy,
-            &set_checks_command(context, &project.id, &actor, "checks.json"),
-        );
+    if opened.is_some()
+        && checks_source == "detected"
+        && let Some(mut found) = found_hint(&project.policy)
+    {
+        if let Some(warning) = checks_hint {
+            found.reason = warning.reason;
+            found.message = format!("{} {}", warning.message.trim(), found.message);
+        }
+        checks_hint = Some(found);
     }
     if let Some(mut hint) = checks_hint {
-        if !matches!(hint.reason, "checks_source_unrecorded" | "checks_detected")
+        if hint.reason != "checks_source_unrecorded"
             && (empty || matches!(checks_source, "none" | "detected"))
         {
             let set = set_checks_command(context, &project.id, &actor, "checks.json");
@@ -1434,11 +1469,9 @@ pub(crate) fn move_repo(
                     format!("無法將專案 '{project_id}' 連結到 '{new_repo}'：沒有這個資料夾"),
                 )
             })?;
-        // Already linked: nothing to change, and widening nothing.
-        if std::path::Path::new(old_repo)
-            .canonicalize()
-            .is_ok_and(|old| old == new_repo)
-        {
+        // The old path may be a temporary symlink to the new checkout.
+        // Only a stored path already naming the destination can stay as is.
+        if std::path::Path::new(old_repo) == new_repo {
             return Ok((old_repo.to_owned(), old_repo.to_owned(), None));
         }
         let new_text = new_repo.to_str().ok_or_else(|| {
@@ -1467,6 +1500,26 @@ pub(crate) fn move_repo(
                 )
             })?;
         let stored = wefton_foundation::git_repo::VerifiedGitFolder::from_row(&row.fields);
+        // Two linked worktrees can share a Git folder. The destination checkout
+        // must still belong to only one project, just as on first open.
+        if let Some(other) = crate::app_entry::n01_project_defaults::existing_for_repo(
+            state.state.as_ref(),
+            &store,
+            new_text,
+        )? && other.id != project_id
+        {
+            return Err(reopen_refusal(
+                "project_move_repo_in_use",
+                format!(
+                    "Cannot move project '{project_id}' to '{new_text}'. Project '{}' already uses that checkout.",
+                    other.id
+                ),
+                format!(
+                    "無法將專案 '{project_id}' 搬移至 '{new_text}'，專案 '{}' 已在使用該工作樹。",
+                    other.id
+                ),
+            ));
+        }
         // The new path joins the approved roots like a first open, by
         // the top authority only; a later refusal takes it back.
         let (roots, added) = crate::app_entry::n01_project::widen_approved_root_for_move(
@@ -1491,6 +1544,14 @@ pub(crate) fn move_repo(
                 return Err(error);
             }
         };
+        if verified.path() == new_repo {
+            crate::app_entry::n01_project::forget_moved_root(
+                state.filesystem.as_ref(),
+                &context.data_dir,
+                added.as_deref(),
+            );
+            return Err(crate::project_main::worktree_required(&new_repo));
+        }
         // The move proof: the same git folder object, by device and
         // inode. A move keeps both; a copy is a different repository
         // and stays an open-as-new. An older row names no folder: the

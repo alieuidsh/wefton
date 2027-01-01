@@ -908,11 +908,29 @@ mod required {
         let reported = project.report_through_services(TASK);
         assert_eq!(reported["state"], "REPORTED");
         assert_eq!(reported["runnerEvidence"]["outcome"], "passed");
+        let tip = project.row(TASK)["tip"].as_str().unwrap().to_owned();
+        assert_eq!(reported["runnerEvidence"]["checkedCommit"], tip);
+        let shown = project.cli(&[
+            "task",
+            "show",
+            TASK,
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:operator",
+        ]);
+        let stdout = String::from_utf8(shown.stdout).unwrap();
+        assert!(
+            shown.status.success()
+                && stdout.contains(&format!(
+                    "Checks / 檢查: ran configured-check (sh ./check.sh) on {tip}"
+                )),
+            "{stdout}"
+        );
         assert_eq!(
             project.review(TASK, "PASS")["recorded_review"]["verdict"],
             "PASS"
         );
-        let tip = project.row(TASK)["tip"].as_str().unwrap().to_owned();
         let promoted = project.cli(&[
             "review",
             "promote",
@@ -945,6 +963,18 @@ mod required {
         if harness::sandbox_skip::skip_unmapped_root() {
             return;
         }
+        record_repair(true);
+    }
+
+    #[test]
+    fn real_iso_plain_record_delivers_rechecked_repair_without_confirmation() {
+        if harness::sandbox_skip::skip_unmapped_root() {
+            return;
+        }
+        record_repair(false);
+    }
+
+    fn record_repair(close: bool) {
         let mut project = CheckProject::new(
             &["sh", "./check.sh"],
             300,
@@ -952,6 +982,31 @@ mod required {
             true,
         );
         project.task(TASK, "full");
+        if !close {
+            let mut files = wefton_mods::builtin::embedded_files();
+            let manifest = String::from_utf8(files.remove("mod.toml").unwrap())
+                .unwrap()
+                .replace("id = \"builtin\"", "id = \"repair-test\"")
+                .replace("confirm_repair = true", "confirm_repair = false");
+            files.insert("mod.toml".into(), manifest.into_bytes());
+            let settings = wefton_mods::load_embedded(files).unwrap();
+            wefton_mods::install(
+                &wefton_host_state::mod_store::FileModStore,
+                project.prod.data_dir(),
+                &settings,
+                std::time::SystemTime::now(),
+                std::process::id(),
+            )
+            .unwrap();
+            project
+                .store()
+                .update("tasks", TASK, None, &mut |row| {
+                    row.fields
+                        .insert("mod".into(), settings.selection().to_json());
+                    Ok(Some(row.clone()))
+                })
+                .unwrap();
+        }
         let repo = project.private_worker_copy();
         project
             .store()
@@ -987,6 +1042,19 @@ mod required {
         let message = wire(&message);
         let copy = message["body"]["artifact"]["copyDir"].as_str().unwrap();
         fs::write(Path::new(copy).join("work.txt"), "worker line\n").unwrap();
+        if !close {
+            stdout(project.cli(&[
+                "leader",
+                "acquire",
+                "--project",
+                PROJECT,
+                "--agent",
+                LEADER,
+                "--actor",
+                "human:operator",
+            ]));
+            assert_eq!(project.deliveries(TASK), 0);
+        }
         let output = ext::wefton_command()
             .args([
                 "review",
@@ -1004,13 +1072,21 @@ mod required {
                 request,
                 "--summary",
                 "repaired spelling\nCHECK unit: exit 0",
-                "--close",
-                "--data-dir",
             ])
+            .args(close.then_some("--close"))
+            .arg("--data-dir")
             .arg(project.prod.data_dir())
             .env("WEFTON_ACTOR", "human:operator")
             .output()
             .unwrap();
+        if !close {
+            assert!(output.status.success(), "{output:?}");
+            let row = project.row(TASK);
+            assert!(row["checks"].to_string().contains("worker line"), "{row}");
+            assert_eq!(project.deliveries(TASK), 1, "{row}");
+            assert!(row["reportDeliveries"]["1"].is_object(), "{row}");
+            return;
+        }
         assert!(
             !output.status.success(),
             "a repair awaiting confirmation closed the task"
@@ -1146,6 +1222,19 @@ mod required {
         assert_eq!(project.deliveries(TASK_LIMIT), 0);
         refused(
             project.cli(&[
+                "review",
+                "verify",
+                "--task",
+                TASK_LIMIT,
+                "--project",
+                PROJECT,
+                "--actor",
+                "human:operator",
+            ]),
+            "required_checks_failed",
+        );
+        refused(
+            project.cli(&[
                 "task",
                 "close",
                 TASK_LIMIT,
@@ -1173,6 +1262,22 @@ mod required {
         ];
         let promotion_refused = project.run_handler(&promote).unwrap_err();
         assert!(promotion_refused.message.contains("Required checks failed"));
+        let verify = project.cli(&[
+            "review",
+            "verify",
+            "--task",
+            TASK_LIMIT,
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:operator",
+        ]);
+        assert!(
+            String::from_utf8_lossy(&verify.stderr).contains("必要檢查失敗"),
+            "{}",
+            String::from_utf8_lossy(&verify.stderr)
+        );
+        refused(verify, "required_checks_failed");
         let limited = project.messages(TASK_LIMIT, "rework_limit");
         assert_eq!(limited.len(), 1, "{limited:?}");
         assert_eq!(limited[0]["to"], LEADER);
@@ -1192,6 +1297,10 @@ mod required {
             "IN_PROGRESS"
         );
         let leader = format!("agent:{LEADER}");
+        refused(
+            project.cli(&["task", "waive-checks", TASK, "--actor", &leader]),
+            "說明豁免原因",
+        );
         for actor in [
             "human:operator",
             &format!("agent:{REVIEWER}"),
@@ -1429,6 +1538,33 @@ mod required {
     }
 
     #[test]
+    fn real_iso_optional_check_recovery_keeps_the_recorded_result() {
+        if harness::sandbox_skip::skip_unmapped_root() {
+            return;
+        }
+        let project = red_project(true);
+        project.task(TASK, "none");
+        let evidence = json!({"reportRevision":1, "outcome":"unavailable", "sourceHash":null});
+        project
+            .store()
+            .update("tasks", TASK, None, &mut |row| {
+                row.fields.extend(fields(json!({
+                    "state":"REPORTED", "reportRevision":1, "requiredCheckNames":[],
+                    "meta":{"checks":["configured-check"]}, "runnerEvidence":evidence,
+                    "checkRecoveryError":"check unavailable"
+                })));
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+
+        project.runner();
+        let row = project.row(TASK);
+        assert!(row.get("checkRecoveryError").is_none(), "{row}");
+        assert_eq!(row["runnerEvidence"], evidence);
+        assert!(row["checks"].is_null(), "{row}");
+    }
+
+    #[test]
     fn real_iso_required_check_notice_recovery_keeps_the_archived_notice() {
         if harness::sandbox_skip::skip_unmapped_root() {
             return;
@@ -1509,6 +1645,19 @@ exit 7
                 Ok(Some(row.clone()))
             })
             .unwrap();
+        let summary = git_repo::worker_report(&project.work, TASK, "finished again");
+        refused(
+            project.cli(&[
+                "task",
+                "report",
+                TASK,
+                "--actor",
+                &format!("agent:{WORKER}"),
+                "--summary",
+                &summary,
+            ]),
+            "退回通知仍在排隊",
+        );
         project
             .run_handler(&["runner", "run", "--once", "--project", PROJECT])
             .unwrap();

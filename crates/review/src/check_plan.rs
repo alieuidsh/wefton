@@ -16,7 +16,7 @@ pub const MANIFEST_VERSION: u64 = 1;
 pub const LINUX_HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const DEFAULT_CHECK_OUTPUT_CAP_BYTES: usize = 64 * 1024;
 pub const MAX_MANIFEST_STEPS: usize = 20;
-pub const RETIRED_STEP_TEXT: &str = "no longer part of wefton";
+pub const RETIRED_STEP_TEXT: &str = "no longer part of wefton / wefton 已移除此檢查步驟";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionProfile {
@@ -396,7 +396,7 @@ pub fn validate_step_argv(step_id: &str, argv: &[String]) -> Result<(), WeftonEr
         }
         if !matches!(
             subcommand,
-            Some("test" | "clippy" | "fmt" | "check" | "xtask")
+            Some("test" | "clippy" | "fmt" | "check" | "xtask" | "nextest")
         ) {
             return Err(WeftonError {
                 code: ErrorCode::InvalidInput,
@@ -474,6 +474,13 @@ fn default_evidence_requirements() -> Vec<String> {
 
 pub fn allowed_executables_for(argv: &[String]) -> Vec<String> {
     let mut allowed = sandbox_check_executables();
+    // `cargo nextest` runs the `cargo-nextest` binary beside cargo: where the
+    // host provides it system-wide, the sandbox binds it too.
+    if crate::verify_checks::host_check_tool_available("cargo-nextest")
+        && !allowed.iter().any(|item| item == "cargo-nextest")
+    {
+        allowed.push("cargo-nextest".into());
+    }
     if let Some(first) = argv.first() {
         let exe = first
             .rsplit(['/', '\\'])
@@ -482,8 +489,13 @@ pub fn allowed_executables_for(argv: &[String]) -> Vec<String> {
             .split('.')
             .next()
             .unwrap_or(first);
-        if exe == "cargo" && !allowed.iter().any(|item| item == "cargo") {
-            allowed.push("cargo".into());
+        // A stored cargo check runs where `checks set` accepted it: carry its capabilities.
+        if exe == "cargo" {
+            for tool in ["cargo", "cargo-clippy", "cargo-fmt"] {
+                if !allowed.iter().any(|item| item == tool) {
+                    allowed.push(tool.into());
+                }
+            }
         }
     }
     allowed
@@ -707,6 +719,12 @@ mod tests {
         assert_eq!(
             map.get("unavailableReason").and_then(as_str),
             Some(RETIRED_STEP_TEXT)
+        );
+        assert!(
+            map.get("unavailableReason")
+                .and_then(as_str)
+                .unwrap()
+                .contains("已移除此檢查步驟")
         );
         assert!(!stored_manifest_step_blocks(&legacy));
         assert!(!stored_manifest_step_blocks(&normalized));

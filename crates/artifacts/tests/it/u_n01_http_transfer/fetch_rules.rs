@@ -166,9 +166,9 @@ fn raw_get(port: u16, extra_headers: &str) -> String {
 
 pub(crate) fn n01_user_agent_product() -> bool {
     // The exact header value the product sends on every artifact transfer.
-    assert_eq!(product_user_agent(), "wefton/0.1.0");
+    assert_eq!(product_user_agent(), "wefton/0.1.1");
     let gated = Stub::spawn(Answer::Gated {
-        expected: "wefton/0.1.0".into(),
+        expected: "wefton/0.1.1".into(),
         body: b"abc".to_vec(),
     });
     let stage = Stage::new("ua");
@@ -176,7 +176,7 @@ pub(crate) fn n01_user_agent_product() -> bool {
     let result = result.expect("the product client carries the product UA");
     assert_eq!(std::fs::read(&result.staged_path).unwrap(), b"abc");
     assert_eq!(gated.hits.load(Ordering::SeqCst), 1);
-    assert_eq!(gated.uas(), vec![Some("wefton/0.1.0".to_owned())]);
+    assert_eq!(gated.uas(), vec![Some("wefton/0.1.1".to_owned())]);
     // And the gate bites: no UA, or a wrong one, is refused.
     let port = gated.port;
     assert!(
@@ -341,7 +341,7 @@ fn pmg43_single_user_agent() {
         expected: product_user_agent(),
         body: b"abc".to_vec(),
     });
-    let good = "User-Agent: wefton/0.1.0\r\n";
+    let good = "User-Agent: wefton/0.1.1\r\n";
     let bad = "uSeR-aGeNt: other\r\n";
     for extra in [
         format!("{good}{bad}"),

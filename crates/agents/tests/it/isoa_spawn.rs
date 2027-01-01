@@ -225,6 +225,20 @@ fn setup() -> (
     (ports, lifecycle, request)
 }
 #[test]
+fn pi_reviewer_preflight_rejects_missing_routes_even_for_a_named_model() {
+    let (_, lifecycle, _) = setup();
+    for model in [None, Some("missing")] {
+        let error =
+            agent_lifecycle::check_spawn_model(&lifecycle, "pi.pi", "reviewer", model, None)
+                .expect_err("a reviewer needs a route before it can be spawned");
+        assert_eq!(
+            error.details.get("reason"),
+            Some(&V::String("dispatch_no_model".into()))
+        );
+    }
+}
+
+#[test]
 fn model_claim_spawns_no_agent() {
     let (_, lifecycle, mut request) = setup();
     request.actor = "model:atlas".into();

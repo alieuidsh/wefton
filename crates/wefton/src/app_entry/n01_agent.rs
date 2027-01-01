@@ -1,5 +1,5 @@
 use super::dispatch_choice::{self, ChoiceInputs, Explicit};
-use super::flag_pairs::{parse_pairs, take_switch};
+use super::flag_pairs::{agent_pairs, take_switch};
 use wefton_feature_ports::agents::{AgentService, SpawnRequest};
 use wefton_feature_ports::commands::{GlobalContext, flags};
 use wefton_feature_ports::sessions::AskRequest;
@@ -133,6 +133,7 @@ impl Steps for Wired<'_> {
             self.agents,
             &super::spawn_sender::Wanted {
                 from: inputs.from.as_deref(),
+                request_id: inputs.request_id.as_deref(),
                 actor: &inputs.actor,
                 project: &inputs.project,
                 takes_lead: inputs.role == "leader" && self.lead.is_some(),
@@ -188,9 +189,15 @@ struct Inputs {
     tier: Option<String>,
 }
 
+impl Inputs {
+    fn needs_sender(&self, ledger: bool) -> bool {
+        !self.seat || self.from.is_some() || ledger
+    }
+}
+
 fn parse_inputs(argv: &[String], context: &GlobalContext) -> Result<Inputs, WeftonError> {
     let (seat, argv) = take_switch(argv, "--seat");
-    let pairs = parse_pairs(
+    let pairs = agent_pairs(
         &argv,
         |name| flags::find(flags::AGENT_SPAWN, name).is_some(),
         invalid,
@@ -234,6 +241,14 @@ fn parse_inputs(argv: &[String], context: &GlobalContext) -> Result<Inputs, Weft
     // accepts `--role leader` without `--name` or `--task-title`. Every
     // other role keeps the title requirement.
     let task_title = get("task-title");
+    if pairs
+        .iter()
+        .any(|(key, value)| key == "task-text" && value.trim().is_empty())
+    {
+        return Err(invalid(
+            "--task-text must contain a brief / --task-text 須包含簡報".into(),
+        ));
+    }
     if seat && get("task-text").is_some() {
         return Err(invalid(
             "--seat queues no turn; drop --task-text or --seat / --seat 不會排入回合；請拿掉 --task-text 或 --seat".into(),
@@ -265,7 +280,12 @@ fn parse_inputs(argv: &[String], context: &GlobalContext) -> Result<Inputs, Weft
         author_runtime: get("author-runtime"),
         seat,
         text_given: get("task-text").is_some(),
-        tier: super::n01_ask::checked_tier(get("tier"))?,
+        tier: super::n01_ask::checked_tier(
+            pairs
+                .iter()
+                .find(|(name, _)| name == "tier")
+                .map(|(_, value)| value.trim().to_owned()),
+        )?,
     })
 }
 
@@ -417,11 +437,11 @@ fn submit(
         .and_then(|source| source.admissions.state.as_ref())
         .map(|state| state.project_store(&inputs.project))
         .transpose()?;
-    let sender = if inputs.seat && inputs.from.is_none() && dispatch_id.is_none() {
+    let sender = if inputs.needs_sender(dispatch_id.is_some()) {
+        steps.ensure_sender(&inputs)?
+    } else {
         // An explicit seat queues no turn, so no sender needs to exist yet.
         None
-    } else {
-        steps.ensure_sender(&inputs)?
     };
     let spawned = steps.spawn(&spawn, dispatch_id.or(inputs.request_id.as_deref()))?;
     let agent_id = required_text(&spawned, "id", "agent spawn")?;
@@ -549,7 +569,9 @@ pub(crate) fn copy_candidate(
     };
     admit_actor(&steps, &inputs)?;
     // Keep the normal sender refusal ahead of any detached work.
-    steps.ensure_sender(&inputs)?;
+    if inputs.needs_sender(super::constructors::dispatch_work_enabled()) {
+        steps.ensure_sender(&inputs)?;
+    }
     let bindings = serde_json::json!([
         &inputs.project,
         &inputs.actor,

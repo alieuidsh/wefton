@@ -166,18 +166,20 @@ fn apply_session_levels(rows: &mut [DiscoveredEntry], session: &[String]) {
 }
 
 fn has_level_suffix(id: &str, session: &[String]) -> bool {
-    let Some((_, suffix)) = id.rsplit_once('-') else {
-        return false;
-    };
-    if suffix.is_empty() {
-        return false;
-    }
     session
         .iter()
-        .any(|level| level.eq_ignore_ascii_case(suffix))
-        || EFFORT_SCALE
-            .iter()
-            .any(|level| level.eq_ignore_ascii_case(suffix))
+        .map(String::as_str)
+        .chain(EFFORT_SCALE)
+        .any(|level| {
+            !level.is_empty()
+                && id
+                    .len()
+                    .checked_sub(level.len())
+                    .and_then(|start| id.split_at_checked(start))
+                    .is_some_and(|(stem, suffix)| {
+                        stem.ends_with('-') && suffix.eq_ignore_ascii_case(level)
+                    })
+        })
 }
 
 // Only a confirmed, successful exit can supply catalog data. Propagate
@@ -377,6 +379,13 @@ mod tests {
         assert!(rows[1].efforts.is_empty(), "unfolded -max keeps its own");
         assert_eq!(rows[2].efforts, session, "orchestrator carries the session");
         assert_eq!(rows[3].efforts, ["high", "max"], "folded row untouched");
+    }
+
+    #[test]
+    fn unfolded_hyphenated_level_does_not_inherit_session_levels() {
+        let mut rows = [row("family-extra-deep", &[])];
+        apply_session_levels(&mut rows, &["low".into(), "extra-deep".into()]);
+        assert!(rows[0].efforts.is_empty());
     }
 
     #[test]

@@ -66,22 +66,6 @@ pub struct RemovedLeftover {
     pub kept: Vec<String>,
 }
 
-/// What a deletion returns: the branch the worktree showed, and the refs
-/// that keep what the removal would otherwise destroy.
-pub(crate) struct DeletedItem {
-    pub branch: Option<String>,
-    pub kept: Vec<String>,
-}
-
-impl DeletedItem {
-    pub(crate) fn branch(branch: Option<String>) -> Self {
-        Self {
-            branch,
-            kept: Vec::new(),
-        }
-    }
-}
-
 /// The agent label inside a kept ref. Sanitized to one safe ref
 /// component, so any seat name yields a valid ref; the audit record
 /// carries the full agent id beside it.
@@ -161,6 +145,8 @@ pub struct CleanupResult {
     pub removed: Vec<crate::ops_cleanup::RemovedLeftover>,
     pub skipped: Vec<crate::ops_cleanup::SkippedLeftover>,
     pub failed: u64,
+    /// Recovery refs for worktrees whose removal may have partially succeeded.
+    pub failed_kept: Vec<String>,
     pub listing: crate::ops_cleanup::LeftoverListing,
 }
 
@@ -207,6 +193,7 @@ pub fn remove_retired_leftovers(
         removed: Vec::new(),
         skipped: listing.skipped.clone(),
         failed: 0,
+        failed_kept: Vec::new(),
         listing,
     };
     for skipped in &result.listing.skipped {
@@ -301,6 +288,7 @@ pub fn remove_retired_leftovers(
             }
         }
         eligible &= locks.0.iter().all(|lock| lock.is_held() && !lock.lost());
+        let mut kept = Vec::new();
         let mut observation_error = None;
         let outcome = if keep_state {
             Ok(Err(CleanupSkipReason::KeepState))
@@ -321,7 +309,7 @@ pub fn remove_retired_leftovers(
                         if unknown || ids.iter().any(|id| holds.contains(id)) {
                             return Ok(Err(CleanupSkipReason::UnknownContainerState));
                         }
-                        delete_item(_state, _process, _request, item, &intent, &locks)
+                        delete_item(_state, _process, _request, item, &intent, &locks, &mut kept)
                     });
                     let outcome = match &result {
                         Ok(Ok(_)) => "removed".to_string(),
@@ -330,28 +318,19 @@ pub fn remove_retired_leftovers(
                     };
                     let mut data =
                         BTreeMap::from([("result".to_string(), JsonValue::String(outcome))]);
-                    // Where the destroyed work survives: the kept refs and
-                    // the commands that bring them back, beside the outcome.
-                    if let Ok(Ok(deleted)) = &result
-                        && !deleted.kept.is_empty()
-                    {
+                    // Git can report failure after deleting files. Name the
+                    // recovery refs even when removal or closing the pin failed.
+                    if !kept.is_empty() {
                         data.insert(
                             "keptRefs".into(),
-                            JsonValue::Array(
-                                deleted
-                                    .kept
-                                    .iter()
-                                    .cloned()
-                                    .map(JsonValue::String)
-                                    .collect(),
-                            ),
+                            JsonValue::Array(kept.iter().cloned().map(JsonValue::String).collect()),
                         );
                         if let Some(repo) = item.repo.as_deref() {
                             let restore: Vec<JsonValue> =
                                 crate::ops_retention_host::worktrees::copy_keep::restore_commands(
                                     Path::new(repo),
                                     &keep_agent_label(item),
-                                    &deleted.kept,
+                                    &kept,
                                 )
                                 .into_iter()
                                 .map(JsonValue::String)
@@ -381,10 +360,10 @@ pub fn remove_retired_leftovers(
             return Err(error);
         }
         match outcome {
-            Ok(Ok(deleted)) => result.removed.push(RemovedLeftover {
+            Ok(Ok(branch)) => result.removed.push(RemovedLeftover {
                 item: item.clone(),
-                branch: deleted.branch,
-                kept: deleted.kept,
+                branch,
+                kept,
             }),
             Ok(Err(reason)) => result.skipped.push(SkippedLeftover {
                 item: item.clone(),
@@ -392,6 +371,7 @@ pub fn remove_retired_leftovers(
             }),
             Err(_) => {
                 result.failed += 1;
+                result.failed_kept.extend(kept);
                 result.skipped.push(SkippedLeftover {
                     item: item.clone(),
                     reason: CleanupSkipReason::RemoveFailed,
@@ -464,6 +444,7 @@ pub fn remove_git_worktree(
     remove_git_worktree_at(_process, Path::new("."), _repo, _path, _force)
 }
 
+// gitrepo-reviewed: remove_git_worktree_at
 fn remove_git_worktree_at(
     _process: &dyn ProcessPort,
     cwd: &Path,
@@ -476,11 +457,7 @@ fn remove_git_worktree_at(
     // during the removal would not be. The removal itself then only deletes. No row is
     // read here: a plain folder counts as the legacy road.
     let whose = wefton_foundation::git_repo::GitRepo::project_record_or_legacy(None, _repo);
-    if !_force
-        && !git_output_at(_process, cwd, _path, &["status", "--porcelain"], &whose)?
-            .trim()
-            .is_empty()
-    {
+    if !_force && git_dirty(_process, cwd, _path, &whose)? {
         return Err(cleanup_error(
             ErrorCode::Conflict,
             "worktree has changes that are not committed / 工作樹有尚未提交的變更",
@@ -773,6 +750,7 @@ fn deadline() -> wefton_contracts::platform_records::PlatformDeadline {
 
 /// Whose repository a leftover cleanup call runs for: the scan record names the
 /// project when it has one; otherwise the leftover verifies nothing, as before.
+// gitrepo-reviewed: whose_for_leftover
 pub(crate) fn whose_for_leftover(
     path: &Path,
     repo: Option<&str>,
@@ -798,6 +776,23 @@ pub(crate) fn git_output_at(
     git_output_within(process, cwd, repo, args, deadline().remaining_ms, whose)
 }
 
+pub(crate) fn git_dirty(
+    process: &dyn ProcessPort,
+    cwd: &Path,
+    repo: &Path,
+    whose: &wefton_foundation::git_repo::GitRepo,
+) -> Result<bool, WeftonError> {
+    let status = git_bytes_within(
+        process,
+        cwd,
+        repo,
+        &["status", "--porcelain"],
+        deadline().remaining_ms,
+        whose,
+    )?;
+    Ok(!status.trim_ascii().is_empty())
+}
+
 pub(crate) fn git_output_within(
     process: &dyn ProcessPort,
     cwd: &Path,
@@ -806,6 +801,20 @@ pub(crate) fn git_output_within(
     within_ms: u64,
     whose: &wefton_foundation::git_repo::GitRepo,
 ) -> Result<String, WeftonError> {
+    let bytes = git_bytes_within(process, cwd, repo, args, within_ms, whose)?;
+    String::from_utf8(bytes)
+        .map_err(|_| cleanup_error(ErrorCode::IoError, "git call failed", "git_failed"))
+}
+
+// Git's -z records contain literal filename bytes, including non-UTF-8 names.
+pub(crate) fn git_bytes_within(
+    process: &dyn ProcessPort,
+    cwd: &Path,
+    repo: &Path,
+    args: &[&str],
+    within_ms: u64,
+    whose: &wefton_foundation::git_repo::GitRepo,
+) -> Result<Vec<u8>, WeftonError> {
     let failed = || cleanup_error(ErrorCode::IoError, "git call failed", "git_failed");
     let mut env = BTreeMap::from([("GIT_OPTIONAL_LOCKS".into(), "0".into())]);
     wefton_contracts::child_env::git_message_locale(&mut env);
@@ -858,7 +867,7 @@ pub(crate) fn git_output_within(
     {
         return Err(failed());
     }
-    String::from_utf8(outcome.stdout).map_err(|_| failed())
+    Ok(outcome.stdout)
 }
 
 pub(crate) fn skip_text(reason: &CleanupSkipReason) -> &'static str {

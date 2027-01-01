@@ -32,6 +32,9 @@ pub(super) fn receipt(
     Ok(Some((row, proof)))
 }
 
+// gitrepo-reviewed: continue_once
+// The watchdog takes the worktree from the seat record, resolves it,
+// matches the recorded replay cwd and uses the verified project folder.
 pub(super) fn continue_once(
     runner: &RunnerService,
     store: &dyn StorePort,

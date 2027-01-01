@@ -25,6 +25,7 @@ pub(super) fn run(
         |set: &wefton_cli::compose::ServiceSet,
          handles: &std::sync::Arc<wefton_feature_ports::compose::ServiceHandles>| {
             let (state, execution) = inputs_of(set)?;
+            let _global_reads = state.state.store().hold_read_connection();
             if let Some(actor) = actor
                 && !permitted(state.state.as_ref(), handles.as_ref(), &project, actor)?
             {
@@ -58,7 +59,7 @@ pub(super) fn run(
         // `busy` now covers owned open work too, which is exactly when a
         // question waits; only a running turn means the worker is active.
         if seat.status == "IDLE" && seat.turn.is_none() {
-            questions.get(&seat.id)
+            questions.as_ref()?.get(&seat.id)
         } else {
             None
         }
@@ -75,12 +76,11 @@ pub(super) fn run(
                 row
             })
             .collect();
-        writeln!(
-            out,
-            "{}",
-            serde_json::json!({"project": project, "agents": agents})
-        )
-        .map_err(io_failure)?;
+        let mut answer = serde_json::json!({"project": project, "agents": agents});
+        if questions.is_none() {
+            answer["warning"] = QUESTION_LIMIT.into();
+        }
+        writeln!(out, "{answer}").map_err(io_failure)?;
     } else if seats.is_empty() {
         writeln!(out, "No seats in this project / 此專案沒有席位").map_err(io_failure)?;
     } else {
@@ -89,6 +89,9 @@ pub(super) fn run(
             let (en, zh) = value.split_once(" / ").unwrap_or((value, value));
             (if chinese { zh } else { en }).replace(char::is_control, " ")
         };
+        if questions.is_none() {
+            writeln!(out, "{}", local(QUESTION_LIMIT)).map_err(io_failure)?;
+        }
         for mut seat in seats {
             let reply = question(&seat);
             if let Some((task, _)) = reply {
@@ -121,6 +124,9 @@ pub(super) fn run(
     Ok(ExitCode::Success)
 }
 
+const QUESTION_LIMIT: &str = "Too many tasks to check for questions / 任務過多，無法檢查提問";
+type Questions = std::collections::BTreeMap<String, (String, String)>;
+
 // The runner frees a seat when its turn ends. Its question stays on the
 // owning task until answered. Show one actionable question per idle seat.
 fn idle_questions(
@@ -128,7 +134,7 @@ fn idle_questions(
     project: &str,
     actor: Option<&str>,
     context: &GlobalContext,
-) -> Result<std::collections::BTreeMap<String, (String, String)>, WeftonError> {
+) -> Result<Option<Questions>, WeftonError> {
     use wefton_feature_ports::task_wait::{answer_command, stored_blocker_text};
     use wefton_state_ports::reminders::text;
     use wefton_state_ports::store::Bounded;
@@ -139,11 +145,7 @@ fn idle_questions(
             && row.fields.get("blocked") == Some(&JsonValue::Bool(true))
     };
     let Bounded::Complete(mut rows) = store.list_bounded("tasks", &blocked, 1024, 100_000)? else {
-        return Err(failure(
-            ErrorCode::LimitExceeded,
-            "Too many tasks to check for questions / 任務過多，無法檢查提問",
-            "agent_list_limit",
-        ));
+        return Ok(None);
     };
     rows.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     let mut questions = std::collections::BTreeMap::new();
@@ -161,7 +163,7 @@ fn idle_questions(
             questions.insert(worker.to_owned(), (row.id, command));
         }
     }
-    Ok(questions)
+    Ok(Some(questions))
 }
 
 fn permitted(

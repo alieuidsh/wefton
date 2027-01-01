@@ -590,6 +590,43 @@ impl UsageService for FixtureUsage {
     ) -> Result<wefton_feature_ports::usage::VerificationUsageResult, WeftonError> {
         panic!("unexpected collect");
     }
+    fn fresh_quota_exhausted(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        pool: &wefton_contracts::model_ids::SeatPool,
+        ended: Option<&str>,
+        now: SystemTime,
+    ) -> Result<Option<wefton_feature_ports::usage::QuotaHold>, WeftonError> {
+        use wefton_contracts::vendor_fault::QuotaDeadline;
+        use wefton_feature_ports::usage::{QuotaHold, QuotaHoldSource};
+        if ended != Some("short-two-limits") {
+            return Ok(None);
+        }
+        let limit = |id: &str, scope, seconds| QuotaDeadline {
+            limit_id: id.into(),
+            window: "primary".into(),
+            model_scope: scope,
+            resets_at: now.checked_add(Duration::from_secs(seconds)),
+        };
+        Ok(Some(QuotaHold {
+            limits: vec![
+                limit("account", None, 60),
+                limit("model", Some("alias".into()), 120),
+            ],
+            runtime: pool.runtime().into(),
+            pool: "account".into(),
+            quota_group: wefton_contracts::usage_records::QuotaGroup {
+                pool: "account".into(),
+                model_scope: None,
+            },
+            window: "primary".into(),
+            exhausted: true,
+            resets_at: now.checked_add(Duration::from_secs(60)),
+            hint: String::new(),
+            source: QuotaHoldSource::Reading,
+        }))
+    }
     fn quota_before_turn(
         &self,
         _: &str,

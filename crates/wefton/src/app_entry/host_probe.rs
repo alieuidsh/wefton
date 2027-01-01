@@ -2104,11 +2104,23 @@ fn release_pending_refusal(runtime: &str, sha256: &str) -> HostProbeResult {
     })
 }
 
+// A refusal judges the same file as a normal probe, but never runs it.
+// Bound the read even when the link points at a pipe or a large file.
+fn pin_for_refusal(
+    binary: &Path,
+    timeout: Duration,
+) -> Result<host_pin::PinnedBinary, &'static str> {
+    let end = probe_now().checked_add(timeout).ok_or(VERSION_TIMEOUT)?;
+    let path = host_pin::resolve_link(binary).ok_or(BINARY_UNREADABLE)?;
+    host_pin::pin_with_deadline(&path, end)
+}
+
 fn registry_only_refusal(
     registry: &[RuntimeIdentity],
     entry: &RuntimeIdentity,
     binary: &Path,
     checksum_only: bool,
+    timeout: Duration,
 ) -> HostProbeResult {
     let runtime = entry.runtime_id.as_str();
     let hash_refusal =
@@ -2120,7 +2132,7 @@ fn registry_only_refusal(
     }) else {
         return hash_refusal();
     };
-    let pinned = match host_pin::pin(binary) {
+    let pinned = match pin_for_refusal(binary, timeout) {
         Ok(pinned) => pinned,
         Err(reason) => return HostProbeResult::refused_program(runtime, reason, binary),
     };
@@ -3710,11 +3722,15 @@ fn run_prepared_admission(
                 HostProbeResult::refused(&entry.runtime_id, ACTOR_REQUIRED, Some("actor"))
                     .with_message(ACTOR_MESSAGE)
             }
-            (Some(runtime_binary), Some(_)) if reviewed_for_platform => {
-                registry_only_refusal(&ports.registry, entry, runtime_binary, release_pending)
-            }
+            (Some(runtime_binary), Some(_)) if reviewed_for_platform => registry_only_refusal(
+                &ports.registry,
+                entry,
+                runtime_binary,
+                release_pending,
+                ports.timeout,
+            ),
             (Some(runtime_binary), Some(_)) if release_pending => {
-                match host_pin::pin(runtime_binary) {
+                match pin_for_refusal(runtime_binary, ports.timeout) {
                     Ok(pinned) => release_pending_refusal(&entry.runtime_id, pinned.hash()),
                     Err(reason) => {
                         HostProbeResult::refused_program(&entry.runtime_id, reason, runtime_binary)
@@ -3770,7 +3786,7 @@ fn run_prepared_admission(
             let reason = wefton_contracts::runtime_list::RELEASE_EVIDENCE_PENDING;
             let sha = binary
                 .as_deref()
-                .and_then(|path| host_pin::pin(path).ok())
+                .and_then(|path| pin_for_refusal(path, ports.timeout).ok())
                 .map(|pinned| pinned.hash().to_owned())
                 .unwrap_or_default();
             let (en, zh) = reason_text(

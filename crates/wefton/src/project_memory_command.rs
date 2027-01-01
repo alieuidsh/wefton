@@ -11,7 +11,7 @@ use wefton_feature_ports::commands::flags::{
 use wefton_foundation::core_error::{ErrorCode, JsonValue, WeftonError};
 use wefton_projects::project_memory::{MemoryCaller, add_memory, list_memory, remove_memory};
 use wefton_session_rules::project_memory::{
-    MEMORY_L2_DEFAULT_BYTES, MEMORY_L2_MAX_BYTES, MemoryEntry, render_memory_page,
+    MEMORY_L2_DEFAULT_BYTES, MEMORY_L2_MAX_BYTES, MemoryEntry, render_memory_page_for,
 };
 use wefton_storage::st_audit_log::{AuditLogOptions, open_audit_log};
 use wefton_storage::st_store::{FileStoreOptions, open_pinned_file_store, storage_state_ports};
@@ -171,10 +171,16 @@ fn parse_args(args: &[String], spec: &[Flag]) -> Result<ParsedArgs, WeftonError>
                 ));
             };
             if flag.value.is_some() {
+                if !flag.repeatable && values.contains_key(flag.name) {
+                    return Err(usage(&format!(
+                        "give --{} only once / --{} 僅可指定一次",
+                        flag.name, flag.name
+                    )));
+                }
                 let value = match inline {
                     Some(v) => v.to_string(),
                     None => {
-                        let Some(next) = args.get(i + 1) else {
+                        let Some(next) = args.get(i + 1).filter(|v| !v.starts_with("--")) else {
                             return Err(usage(&format!(
                                 "option --{} needs a value / 選項 --{} 需要值",
                                 flag.name, flag.name
@@ -268,7 +274,8 @@ fn execute_add(
     out: &mut dyn Write,
 ) -> Result<ExitCode, WeftonError> {
     let text = match parsed.values.get("text") {
-        Some(t) => t.clone(),
+        Some(t) if parsed.words.is_empty() => t.clone(),
+        Some(_) => return Err(usage("give memory text once / 記憶內容僅可指定一次")),
         None if !parsed.words.is_empty() => parsed.words.join(" "),
         None => {
             return Err(usage(
@@ -307,19 +314,28 @@ fn page_too_small() -> WeftonError {
     }
 }
 
+pub(crate) fn page_data_dir(context: &GlobalContext) -> Option<&str> {
+    context
+        .data_dir
+        .to_str()
+        .filter(|_| context.data_source == "flag")
+}
+
 pub(crate) fn write_plain_page(
     entries: &[MemoryEntry],
     project: &str,
     offset: usize,
     cap: usize,
+    data_dir: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<ExitCode, WeftonError> {
     // A complete document already contains its final newline.
-    let mut page = render_memory_page(entries, project, offset, cap)?;
+    let mut page = render_memory_page_for(entries, project, offset, cap, data_dir)?;
     if page.next_offset.is_some() {
         // A cut page needs a visible hint and one byte for the CLI newline.
         if page.text.len() == cap {
-            page = render_memory_page(entries, project, offset, cap.saturating_sub(1))?;
+            page =
+                render_memory_page_for(entries, project, offset, cap.saturating_sub(1), data_dir)?;
         }
         if !page
             .next_page_hint
@@ -401,7 +417,14 @@ fn execute_list(
     let state = open_memory_state(&context.data_dir)?;
     let entries = list_memory(&state, project_id, caller)?;
     if !json_out {
-        return write_plain_page(&entries, project_id, offset, max_bytes, out);
+        return write_plain_page(
+            &entries,
+            project_id,
+            offset,
+            max_bytes,
+            page_data_dir(context),
+            out,
+        );
     }
     let encoded = if parsed.values.contains_key("max-bytes") || parsed.values.contains_key("offset")
     {
@@ -443,6 +466,9 @@ pub(crate) fn memory(
         }
         Some("remove") => {
             let parsed = parse_args(tail, PROJECT_MEMORY_REMOVE)?;
+            if parsed.words.len() + usize::from(parsed.values.contains_key("id")) > 1 {
+                return Err(usage("give one memory entry id / 僅可指定一個記憶編號"));
+            }
             let project_id = resolve_project(&parsed, context)?;
             let caller = host_or_bound_caller(&project_id)?;
             let entry_id = parsed
@@ -545,6 +571,7 @@ fn serve_worker_role_l2(
         &[("task", Some(task_id))],
         role,
         parsed.values.get("offset").map(String::as_str),
+        parsed.values.get("max-bytes").map(String::as_str),
         parsed.switches.contains_key("json"),
         out,
     )

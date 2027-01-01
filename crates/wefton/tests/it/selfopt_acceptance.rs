@@ -468,6 +468,78 @@ fn a_new_project_optimizes_without_a_file() {
 }
 
 #[test]
+fn configured_off_status_shows_the_same_switch_as_a_new_project() {
+    let f = Fixture::new();
+    assert_success(&f.h.run_cli(&[
+        "settings",
+        "set",
+        "optimize.mode",
+        "off",
+        "--project",
+        PROJECT,
+        "--actor",
+        "human:operator",
+    ]));
+    let switch = || {
+        let out = f.h.run_cli(&["optimize", "status", "--project", PROJECT]);
+        assert_success(&out);
+        let text = String::from_utf8(out.stdout).unwrap();
+        let cmd = text
+            .split('`')
+            .find(|part| part.starts_with("wefton settings set "))
+            .expect(&text);
+        assert!(
+            cmd.contains(&format!("optimize.mode auto --project {PROJECT}")),
+            "{cmd}"
+        );
+        cmd.to_owned()
+    };
+    let before = switch();
+    let catalog: Vec<_> = ["base", "review"].into_iter().map(|model| json!({
+        "model":model,"runtime":"local","vendor":"test","pool":"fixture","tier":1,"efforts":["low"]
+    })).collect();
+    f.write(
+        &json!({"baseline":{"model":"base","effort":"low"},"catalog":catalog,
+        "reviewer":"review","researcher":"base","dispatcher":"base","stronger":"base",
+        "rubric":"fixed","limits":{"fixture":1000},"max_tokens":20})
+        .to_string(),
+    );
+    assert_success(&f.h.run_cli(&[
+        "optimize",
+        "configure",
+        "--file",
+        &f.path,
+        "--project",
+        PROJECT,
+        "--actor",
+        "human:operator",
+    ]));
+    let after = switch();
+    assert_eq!(after, before);
+    let mut words = shlex::split(&after).unwrap();
+    let option = |flag: &str| words.iter().position(|w| w == flag).unwrap() + 1;
+    assert_eq!(words[option("--actor")], "human:<name>");
+    assert_eq!(
+        std::path::Path::new(&words[option("--data-dir")]),
+        f.h.data_dir()
+    );
+    let actor = option("--actor");
+    words[actor] = "human:operator".into();
+    let output = crate::harness::ext::run_command_timeout(
+        crate::harness::ext::wefton_command().args(&words[1..]),
+        std::time::Duration::from_secs(30),
+    )
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let status =
+        f.h.run_cli(&["optimize", "status", "--project", PROJECT, "--json"]);
+    assert_success(&status);
+    let value: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(value["configured"], true);
+    assert_eq!(value["mode"], "auto");
+}
+
+#[test]
 fn the_leader_hears_a_common_cause_once() {
     let f = Fixture::new();
     f.write(&sample(&f.tip));

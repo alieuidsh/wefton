@@ -316,6 +316,7 @@ fn native_construction() {
 #[test]
 fn probe_does_not_change_process_evidence() {
     let request = RunChecksRequest {
+        hidden: None,
         space_id: "space-fixture".into(),
         root: absolute("verify-root"),
         temp_parent: absolute("verify-temp"),
@@ -376,6 +377,7 @@ fn probe_does_not_change_process_evidence() {
     let expected = vec![verify_exec::CheckRunEvidence {
         name: "first".into(),
         argv: vec!["node".into(), "one".into()],
+        hidden: None,
         exit_code: Some(0),
         timed_out: false,
         duration_ms: 0,

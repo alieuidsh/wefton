@@ -493,6 +493,11 @@ fn probescope_digest_mismatch_refusal_names_the_file_through_ensure() {
         Some("selected_launch_unverified")
     );
     assert_eq!(field(&error, "field").as_deref(), Some("binary_hash"));
+    assert!(
+        error.message.contains("fake-codex.other"),
+        "{}",
+        error.message
+    );
     let pinned = std::fs::canonicalize(&other).unwrap();
     assert_eq!(
         field(&error, "binary").as_deref(),

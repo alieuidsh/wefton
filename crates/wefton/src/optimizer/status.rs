@@ -88,6 +88,15 @@ impl Control {
             w.passes, w.n, w.passes, w.n
         )
         .map_err(unavailable)?;
+        if mode == super::idle::Mode::Off {
+            let switch =
+                super::idle::switch_on(self.path.parent().ok_or_else(invalid)?, &self.project);
+            writeln!(
+                out,
+                "Switch it on with `{switch}`. / 開啟方式：`{switch}`。"
+            )
+            .map_err(unavailable)?;
+        }
         for row in &scope.history {
             let (en, zh) = label(row["state"].as_str().unwrap_or_default());
             let detail = match row["reason"].as_str() {

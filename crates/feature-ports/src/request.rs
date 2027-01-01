@@ -149,21 +149,21 @@ pub fn describe(
 ) -> Result<String, WeftonError> {
     let agent = store.get("agents", &row.agent_id)?;
     let reason = if agent.as_ref().is_some_and(retired) {
-        Some("the seat retired")
+        Some("the seat retired / 席位已退役")
     } else if agent
         .as_ref()
         .is_some_and(|r| r.fields.get("paused") == Some(&JsonValue::Bool(true)))
     {
-        Some("the seat is paused")
+        Some("the seat is paused / 席位已暫停")
     } else if row.state == State::Waits && waiting_for_answer(store, row)? {
-        Some("the task is blocked or a question is open")
+        Some("the task is blocked or a question is open / 任務受阻或有問題待答")
     } else {
         None
     };
     let stopped = store
         .get("runner-control", &row.project_id)?
         .is_some_and(|control| string(&control.fields, "wanted") == Some("stopped"));
-    let runner = runner.or_else(|| stopped.then_some("the runner is stopped"));
+    let runner = runner.or_else(|| stopped.then_some("the runner is stopped / 執行器已停止"));
     // The stored cause is data, never the command following it. Keep the
     // actual row unmodified for state transitions and receipt matching.
     let mut display = row.clone();
@@ -259,6 +259,13 @@ pub fn lines<'a>(
 ) -> Result<Vec<(Row, String)>, WeftonError> {
     let mut items = Vec::new();
     for row in visible(store, project, selection)? {
+        if let Some(id) = &row.task_id
+            && store
+                .get("tasks", id)?
+                .is_some_and(|task| !crate::task_wait::delivery_task(&task))
+        {
+            continue;
+        }
         let runner = observe(&row)?;
         if row.broken_ms.is_none()
             && runner.is_none()

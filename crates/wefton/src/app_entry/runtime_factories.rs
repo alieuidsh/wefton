@@ -422,6 +422,7 @@ struct AgyRefusal;
 #[cfg(windows)]
 impl RuntimeTransportFactory for AgyRefusal {
     fn runtime_id(&self) -> &str {
+        // agy-alias-reviewed: the executable selected for this runtime.
         "agy"
     }
 

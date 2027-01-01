@@ -755,7 +755,11 @@ fn t2_answer_no_change_without_git_proof_delivers_once_without_closing() {
         );
         assert!(review.calls.lock().unwrap().is_empty(), "{mode}");
         // Replaying delivery via after_report or sweep delivers nothing extra.
-        after_report(&h, PROJECT, &id, WORKER).unwrap();
+        assert_eq!(
+            after_report(&h, PROJECT, &id, WORKER).unwrap(),
+            AutoReviewOutcome::Delivered,
+            "{mode}"
+        );
         deliver_report_results(&h, PROJECT).unwrap();
         let texts = leader_texts(&f);
         assert_eq!(texts.len(), 1, "{mode}: {texts:?}");

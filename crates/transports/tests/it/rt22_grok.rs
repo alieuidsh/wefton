@@ -104,6 +104,13 @@ fn capture(stdout: &str, exit_code: Option<i32>) -> CaptureResult {
 }
 
 #[test]
+fn rt22_unknown_runtime_has_no_one_shot_manifest() {
+    let error = manifest_transport("unknown.runtime").unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("unknown.runtime"));
+}
+
+#[test]
 fn rt22_argv_from_row() {
     let row = catalog_row();
     let template = argv_template(&row);

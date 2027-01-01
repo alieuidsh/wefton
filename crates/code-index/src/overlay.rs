@@ -99,8 +99,8 @@ impl VerifyReport {
     }
 }
 
-/// Build and publish a per-space overlay holding ONLY paths changed between `base_commit`
-/// and `space_commit`, plus tombstones for base paths deleted or replaced by excluded content.
+/// Build and publish a per-space overlay of changed paths, including
+/// changes in visibility under the space's own exclusion rules.
 pub fn build_space_overlay(
     request: &OverlayBuildRequest,
     text_backend: &dyn TextIndexBackend,
@@ -136,6 +136,7 @@ fn build_space_overlay_locked(
     request.bounds.check_build_budget(started, true)?;
     let base = GenerationReader::open_base(paths)?;
     let base_commit = base.pointer.commit.clone();
+    let base_policy = get_meta(&base.conn, "exclusion_policy_fp")?;
     let base_blobs = load_base_indexed_blobs(&base.conn)?;
     let base_paths: BTreeSet<String> = base_blobs.keys().cloned().collect();
     drop(base);
@@ -145,6 +146,12 @@ fn build_space_overlay_locked(
         excl_cfg.data_dir = Some(request.data_dir.clone());
     }
     let exclusions = ExclusionEngine::compile(&excl_cfg)?;
+    let visibility_changed = base_policy.as_deref()
+        != Some(
+            exclusions
+                .generation_fingerprint(&request.repo_root, None)
+                .as_str(),
+        );
     let space_tree = list_tree(&request.repo_root, &space_commit, whose)?;
 
     let mut changed_paths = BTreeSet::new();
@@ -217,7 +224,11 @@ fn build_space_overlay_locked(
     let mut skip_counts = SkipCounts::default();
     let mut surviving: Vec<GitTreeEntry> = Vec::new();
     for entry in space_tree {
-        if !changed_paths.contains(&entry.path) {
+        // A different root can lift a rule even at an identical commit.
+        // Such files have no base row to inherit and no Git diff entry.
+        if !changed_paths.contains(&entry.path)
+            && (!visibility_changed || base_paths.contains(&entry.path))
+        {
             continue;
         }
         if let Some(reason) = exclusions.classify_metadata(
@@ -338,7 +349,11 @@ fn build_space_overlay_locked(
             }
 
             set_meta(conn, "schema_parts", text_backend.schema_part())?;
-            set_meta(conn, "exclusion_policy_fp", exclusions.policy_fingerprint())?;
+            set_meta(
+                conn,
+                "exclusion_policy_fp",
+                &exclusions.generation_fingerprint(&request.repo_root, base_policy.as_deref()),
+            )?;
             set_meta(conn, "indexed_files", &changed_files.to_string())?;
             set_meta(conn, "tombstone_files", &tombstone_files.to_string())?;
             set_meta(conn, "skip_counts_json", &skip_counts.to_json().to_string())?;

@@ -108,7 +108,8 @@ fn snapshot(
         .map(decode)
         .collect::<Result<_, _>>()?;
     let tasks = store.list("tasks", &|row| {
-        field_str(row, "projectId").as_deref() == Some(project)
+        wefton_feature_ports::task_wait::delivery_task(row)
+            && field_str(row, "projectId").as_deref() == Some(project)
     })?;
     let agents = store.list("agents", &|row| {
         field_str(row, "projectId").as_deref() == Some(project)
@@ -153,6 +154,12 @@ fn snapshot(
             .filter(belongs)
             .filter(|entry| entry.dispatch.phase != DispatchPhase::Ended)
             .max_by_key(|entry| (entry.dispatch.created_at, &entry.dispatch.dispatch_id));
+        // A manually started turn may have no dispatch. Use the same
+        // project and process checks as runner status, including for tools.
+        let session = status
+            .running
+            .iter()
+            .find(|session| session.agent_id == row.id);
         let last_activity_at = dispatches
             .iter()
             .filter(belongs)
@@ -163,6 +170,7 @@ fn snapshot(
                     .map(|event| event.observed_at)
                     .or(entry.started_at)
             })
+            .chain(session.and_then(|session| millis(session.last_activity_at)))
             .max();
         let last_event = events
             .iter()
@@ -199,6 +207,8 @@ fn snapshot(
             && entry.dispatch.phase == DispatchPhase::Running
         {
             ("running", entry.started_at)
+        } else if let Some(session) = session {
+            ("running", millis(session.started_at))
         } else if waiting.is_some() || active.is_some() {
             ("waiting", None)
         } else if field_str(&row, "status").as_deref() == Some("BUSY") {

@@ -173,14 +173,52 @@ struct Intent<'a> {
 impl Intent<'_> {
     fn idempotency_key(&self) -> String {
         self.binding.as_ref().map_or_else(
-            || format!("ask:{}:{}", self.project_id, self.request_id),
+            || ask_key(&self.project_id, &self.request_id),
             |binding| binding.dispatch_id.clone(),
         )
     }
 }
 
+fn ask_key(project_id: &str, request_id: &str) -> String {
+    format!("ask:{project_id}:{request_id}")
+}
+
+/// Check the key used for delivery before reserving a run or its new seat.
+fn check_ask_request_id(project_id: &str, request_id: &str) -> Result<(), WeftonError> {
+    if !wefton_contracts::proto_envelope::is_id(&ask_key(project_id, request_id)) {
+        return Err(dispatch_error(
+            ErrorCode::InvalidInput,
+            "--request-id must use ASCII letters, digits or ._:- and fit in a 128-character message key including ask:<project>: / --request-id 僅可用英數字或 ._:-，連同 ask:<project>: 最多 128 個字元",
+            Some("ask_request_id_invalid"),
+        ));
+    }
+    Ok(())
+}
+
 fn reservation_id(project_id: &str, request_id: &str) -> String {
     format!("ask-{}-{project_id}-{request_id}", project_id.len())
+}
+
+/// Spawn sends its first turn through ask. An existing reservation can
+/// only be a retry when this actor already claimed the seat it names.
+/// Return that claim so dispatch checks the worker name against the same id.
+pub fn check_first_turn_request(
+    store: &dyn StorePort,
+    agents: &dyn wefton_feature_ports::agents::AgentService,
+    project_id: &str,
+    actor: &str,
+    request_id: &str,
+) -> Result<Option<String>, WeftonError> {
+    check_ask_request_id(project_id, request_id)?;
+    let claimed = agents.claimed_spawn(project_id, request_id, actor)?;
+    if let Some(run) = store.get(RUNS, &reservation_id(project_id, request_id))?
+        && !claimed
+            .as_deref()
+            .is_some_and(|id| text_field(&run, "agentId") == Some(id))
+    {
+        return Err(reused());
+    }
+    Ok(claimed)
 }
 
 fn named_from(request: &AskRequest) -> Option<&str> {
@@ -729,7 +767,9 @@ fn acting_leader(
         if holder.as_deref() != Some(agent.id.as_str()) {
             // granted_agent already checked the actor's own active seat.
             // Acquire accepts that seat only in its project with no live rival.
-            let message = if holder.is_none() && project.is_none_or(|p| p == agent.project_id) {
+            let message = if project.is_some_and(|p| p != agent.project_id) {
+                "This seat belongs to another project. Check --project before asking / 此席位屬於其他專案，請先確認 --project 再提問".to_owned()
+            } else if holder.is_none() {
                 let acquire =
                     wefton_foundation::next_command::PrintedCommand::wefton(&["leader", "acquire"])
                         .flag("project", &agent.project_id)
@@ -1050,6 +1090,9 @@ fn begin_inner(
     } else {
         None
     };
+    if binding.is_none() {
+        check_ask_request_id(&project_id, &request_id)?;
+    }
     let mut intent = Intent {
         actor: &request.actor,
         text: &request.text,
@@ -1251,12 +1294,45 @@ fn begin_inner(
         if intent.from.is_empty() {
             intent.from = resolve_from(dispatch, request, &intent.project_id, acting.as_ref())?;
         }
-        let reserved = if update_task_fields {
-            wefton_state_ports::store::project_command(store, &intent.project_id, false, || {
-                let task = set_task_fields(store, gated.clone().expect("named task"), &intent)?;
-                transfer::reserve(dispatch, store, &intent, Some(&task))?.ok_or_else(reused)
+        // Name resolution passes an unknown reference through. Check the
+        // resolved id in this project before a new reservation binds it.
+        // Replays above keep the original sender even after retirement.
+        if named_from(request).is_some()
+            && !store.get("agents", &intent.from)?.is_some_and(|sender| {
+                text_field(&sender, "projectId") == Some(intent.project_id.as_str())
+                    && matches!(text_field(&sender, "status"), Some("IDLE" | "BUSY"))
             })
-            .map(Some)?
+        {
+            return Err(dispatch_error(
+                ErrorCode::InvalidInput,
+                "--from must name a live agent in this project / --from 須指定此專案中尚未退役的代理",
+                Some("ask_sender_unresolved"),
+            ));
+        }
+        let reserved = if update_task_fields {
+            let result = wefton_state_ports::store::project_command(
+                store,
+                &intent.project_id,
+                false,
+                || {
+                    let task = set_task_fields(store, gated.clone().expect("named task"), &intent)?;
+                    // A lost reservation must roll back the bundled task edit.
+                    transfer::reserve(dispatch, store, &intent, Some(&task))?.ok_or_else(reused)
+                },
+            );
+            match result {
+                Ok(row) => Some(row),
+                // The winner can also have advanced the task version. Only
+                // replay a real run, through the same owner and sender checks.
+                Err(error) if error.code == ErrorCode::Conflict => {
+                    existing = store.get(RUNS, &intent.row_id)?;
+                    if existing.is_none() {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             transfer::reserve(dispatch, store, &intent, gated.as_ref())?
         };

@@ -137,6 +137,12 @@ pub(crate) fn partition_scope(
         // single-review compatibility instead of holding.
         return Ok(partition_output(&[]));
     };
+    if [base, tip.as_str()]
+        .iter()
+        .any(|rev| rev.trim_start().starts_with('-') || rev.chars().any(char::is_control))
+    {
+        return Ok(incomplete("review_scope_incomplete"));
+    }
     if base == tip {
         // Empty tree delta: explicit no-change, single path handles it.
         return Ok(partition_output(&[]));
@@ -254,6 +260,7 @@ pub(crate) fn partition_scope(
     // bytes: only text names can be partitioned by name.
     let mut files: Vec<FileLines> = Vec::new();
     let mut dashed: Vec<Vec<u8>> = Vec::new();
+    let mut seen_paths = std::collections::BTreeSet::new();
     for record in output.split(|b| *b == 0) {
         if record.is_empty() {
             continue;
@@ -288,7 +295,7 @@ pub(crate) fn partition_scope(
             }
             added.saturating_add(deleted).max(1)
         };
-        if files.len() >= 5000 {
+        if files.len() >= 5000 || !seen_paths.insert(path) {
             return Ok(incomplete("review_scope_incomplete"));
         }
         files.push(FileLines {
@@ -360,10 +367,7 @@ pub(crate) fn partition_scope(
         super::super::changed_files::review_changed_files(git, scoped.repo(), base, &tip)
         && changed.count != files.len()
     {
-        // Different counting (e.g., unmerged entries) means unverified.
-        if changed.count > files.len() {
-            return Ok(incomplete("review_scope_incomplete"));
-        }
+        return Ok(incomplete("review_scope_incomplete"));
     }
     Ok(complete(&files, &tip))
 }

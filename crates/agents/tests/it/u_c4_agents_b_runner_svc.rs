@@ -452,6 +452,10 @@ fn a_runner_svc_task_counts() {
         ("t5", "DONE", "1970-01-01T00:00:00.000Z", project),
         ("t6", "IN_PROGRESS", "1970-01-01T00:00:00.000Z", "other"),
         ("t7", "READY", "1970-01-01T00:04:00.000Z", project),
+        ("t8", "PENDING", "1970-01-01T00:00:15.000Z", project),
+        ("t9", "VERIFIED", "1970-01-01T00:01:00.000Z", project),
+        ("t10", "CANCELLED", "1970-01-01T00:00:00.000Z", project),
+        ("t11", "FAILED", "1970-01-01T00:00:00.000Z", project),
     ] {
         seed(
             store,
@@ -464,9 +468,25 @@ fn a_runner_svc_task_counts() {
             ]),
         );
     }
+    seed(
+        store,
+        "tasks",
+        "advisory",
+        seed_fields(&[
+            ("projectId", JsonValue::String(project.into())),
+            ("state", JsonValue::String("REPORTED".into())),
+            ("second_look_of", JsonValue::String("t2".into())),
+            (
+                "updatedAt",
+                JsonValue::String("1969-01-01T00:00:00.000Z".into()),
+            ),
+        ]),
+    );
     let runner = mk_runner(state);
     let status = runner_status(&runner, project, "human:test").expect("status");
-    assert_eq!(status.tasks.open, 5);
+    assert_eq!(status.tasks.open, 7);
+    assert_eq!(status.tasks.by_state.get("PENDING"), Some(&1));
+    assert_eq!(status.tasks.by_state.get("VERIFIED"), Some(&1));
     assert_eq!(status.tasks.by_state.get("IN_PROGRESS"), Some(&1));
     assert_eq!(status.tasks.by_state.get("REPORTED"), Some(&2));
     assert_eq!(status.tasks.by_state.get("ASSIGNED"), Some(&1));
@@ -1211,4 +1231,36 @@ fn runner_maintenance_pacing_and_failure_isolation() {
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
     }
+}
+
+#[test]
+fn runner_status_keeps_oldest_missing_recipient_messages_at_limit() {
+    let state = Arc::new(MemState {
+        store: MemStore::default(),
+    });
+    for seq in 1..=2001 {
+        seed(
+            &state.store,
+            "messages",
+            &format!("msg_{:04}", 2001 - seq),
+            seed_fields(&[
+                ("project_id", JsonValue::String("p".into())),
+                ("delivery_state", JsonValue::String("QUEUED".into())),
+                ("to", JsonValue::String("removed".into())),
+                ("seq", JsonValue::Number(JsonNumber::Unsigned(seq))),
+            ]),
+        );
+    }
+    let runner = mk_runner(state);
+    let status = runner_status(&runner, "p", "human:test").expect("bounded status");
+    assert_eq!(status.waiting.len(), 2000);
+    assert_eq!(status.waiting[0].oldest_seq, 1);
+    assert_eq!(status.waiting[1999].oldest_seq, 2000);
+    let error = status.waiting[0].error.as_deref().unwrap();
+    assert!(
+        error.contains("oldest 2000 messages")
+            && error.contains("more")
+            && error.contains("withdraw"),
+        "{error}"
+    );
 }

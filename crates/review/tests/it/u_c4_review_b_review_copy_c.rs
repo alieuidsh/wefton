@@ -267,6 +267,29 @@ fn e36_review_copy_reads_js_task_binding() {
         events[0].1.get("reviewerAgentId"),
         Some(&JsonValue::String("a1".to_string()))
     );
+    state
+        .store
+        .update("tasks", "t1", None, &mut |row| {
+            let attached = row.fields.remove("reviewCopy").unwrap();
+            wefton_review::review::parts::insert_part(
+                &mut row.fields,
+                1,
+                "p1",
+                "docs",
+                "a1",
+                "request",
+                Some(&attached),
+            )?;
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    remove_review_copy(&copies_of(&state), &copy, CopyRemovalReason::Verdict).unwrap();
+    let events = audit_data(&state, "review.copy_removed");
+    assert_eq!(events[1].0, "task:t1");
+    assert_eq!(
+        events[1].1.get("reviewerAgentId"),
+        Some(&JsonValue::String("a1".into()))
+    );
     rm(&base);
 }
 

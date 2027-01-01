@@ -114,11 +114,78 @@ fn disp_spawn_fills_from_policy() {
     let printed: serde_json::Value = serde_json::from_str(&lines[0]).expect("JSON");
     assert_eq!(printed["model"], "model-x");
     assert_eq!(printed["effort"], "high");
+    assert!(printed.get("effortNote").is_none());
     assert_eq!(printed["runtime"], "openai.codex");
     assert_eq!(
         printed["source"],
         serde_json::json!({"runtime": "policy", "model": "policy", "effort": "policy"})
     );
+}
+
+#[test]
+fn disp_spawn_explains_an_unsupported_policy_effort() {
+    use crate::app_entry::dispatch_choice::{Explicit, choose, human_line};
+    let inputs = ChoiceInputs {
+        policy: SpawnModelPolicy {
+            catalog: vec![row("openai.codex", "model-x", &["low"])],
+            assignments: BTreeMap::from([assign(
+                "openai.codex",
+                "worker",
+                "model-x",
+                Some("high"),
+            )]),
+        },
+        ready: vec!["openai.codex".into()],
+        admissions: Default::default(),
+    };
+    let choice = choose(&inputs, "worker", Explicit::default(), None, Language::En).unwrap();
+    assert!(human_line(&choice, Language::En).contains("does not support the policy effort"));
+    assert!(human_line(&choice, Language::ZhTw).contains("不支援政策指定的強度"));
+    let (result, fake, lines) = spawn_with(inputs, &[]);
+    assert_eq!(result.unwrap(), 0);
+    assert!(fake.spawned.borrow().as_ref().unwrap().effort.is_none());
+    let printed: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(printed["source"]["effort"], "default");
+    assert!(
+        printed["effortNote"]
+            .as_str()
+            .unwrap()
+            .contains("policy effort")
+    );
+}
+
+#[test]
+fn disp_spawn_and_ask_explain_unsupported_policy_effort() {
+    use crate::app_entry::dispatch_choice::{AgentView, Explicit, choose_for_agent, human_line};
+
+    let runtime = "openai.codex";
+    let (_dir, ready) = ready_ids(&[runtime]);
+    let inputs = || ChoiceInputs {
+        policy: SpawnModelPolicy {
+            catalog: vec![row(runtime, "model-x", &["low"])],
+            assignments: BTreeMap::from([assign(runtime, "worker", "model-x", Some("high"))]),
+        },
+        ready: ready.clone(),
+        admissions: Default::default(),
+    };
+    let (result, fake, lines) = spawn_with(inputs(), &[]);
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(fake.spawned.borrow().as_ref().unwrap().effort, None);
+    let printed: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(printed["source"]["effort"], "default");
+    assert_eq!(printed["source"]["model"], "policy");
+
+    let agent = AgentView {
+        id: "worker".into(),
+        runtime: runtime.into(),
+        role: "worker".into(),
+        model: None,
+        effort: None,
+    };
+    let choice = choose_for_agent(&inputs(), &agent, Explicit::default(), Language::En).unwrap();
+    assert_eq!(choice.effort, None);
+    assert!(human_line(&choice, Language::En).contains("does not support the policy effort"));
+    assert!(human_line(&choice, Language::ZhTw).contains("不支援政策指定的強度"));
 }
 
 #[test]
@@ -1069,6 +1136,30 @@ fn disp_pi_without_route_names_api_route_set() {
     );
     assert!(!error.message.contains("maintenance"), "{}", error.message);
     assert!(fake.log.borrow().is_empty(), "nothing spawned");
+}
+
+#[test]
+fn disp_pi_named_model_still_requires_a_route() {
+    for args in [
+        &["--runtime", "pi.pi", "--model", "missing"][..],
+        &["--runtime", "pi.pi"][..],
+    ] {
+        let (_dir, ready) = ready_ids(&["pi.pi"]);
+        let (result, fake, _) = spawn_with(
+            ChoiceInputs {
+                policy: SpawnModelPolicy {
+                    catalog: Vec::new(),
+                    assignments: BTreeMap::from([assign("pi", "worker", "missing", None)]),
+                },
+                ready,
+                admissions: Default::default(),
+            },
+            args,
+        );
+        let error = result.expect_err("no route for the named model");
+        assert!(error.message.contains("api-route set"), "{error:?}");
+        assert!(fake.log.borrow().is_empty());
+    }
 }
 
 #[test]

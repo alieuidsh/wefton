@@ -190,6 +190,7 @@ impl ProjectStore {
         self.writer_allocator().with_reopen_command(command)
     }
 
+    // gitrepo-reviewed: allocate_worktree
     fn allocate_worktree(
         &self,
         project_id: &str,
@@ -199,23 +200,79 @@ impl ProjectStore {
     ) -> Result<wefton_feature_ports::projects::WorktreeRecord, WeftonError> {
         let record = load(self, project_id)?;
         let project = record_to_project(&record)?;
-        let base_ref =
-            wefton_feature_ports::main_ref::stored_main_ref(&record.fields)?.map(str::to_owned);
+        let stored = wefton_feature_ports::main_ref::stored_main_ref(&record.fields)?;
+        // Fresh always starts from configured main, even on a legacy
+        // project opened on a different branch.
+        let fresh = std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(wefton_foundation::core_path_key::fresh_worktree_parts);
+        let base_ref = if fresh.is_some() {
+            Some(wefton_feature_ports::main_ref::effective_main_ref(stored)?)
+        } else {
+            stored.map(str::to_owned)
+        };
         let allocator = self.writer_allocator_for(&record);
-        let record = crate::worktree_alloc::ensure_worktree(
-            &allocator,
-            &crate::worktree_alloc::WriterWorktreeRequest {
-                repo: project.repo,
-                worktree: path.to_owned(),
-                name: name.map(str::to_owned),
-                project_id: project_id.to_owned(),
-                verified_git_folder: wefton_foundation::git_repo::VerifiedGitFolder::from_row(
-                    &record.fields,
-                ),
-            },
-            private_linux,
-            base_ref.as_deref(),
-        )?;
+        use std::path::Path;
+        use wefton_feature_ports::projects::ProjectService;
+        use wefton_foundation::git_repo::{GitRepo, VerifiedGitFolder};
+        let request = crate::worktree_alloc::WriterWorktreeRequest {
+            repo: project.repo.clone(),
+            worktree: path.to_owned(),
+            name: name.map(str::to_owned),
+            project_id: project_id.to_owned(),
+            verified_git_folder: VerifiedGitFolder::from_row(&record.fields),
+        };
+        let allocate = || {
+            crate::worktree_alloc::ensure_worktree(
+                &allocator,
+                &request,
+                private_linux,
+                base_ref.as_deref(),
+            )
+        };
+        let record = match allocate() {
+            Err(error)
+                if wefton_feature_ports::worktree_recovery::failed_registration(&error)
+                    .is_some() =>
+            {
+                let mut common_dir = None;
+                if let (Some(repo), Some(parent)) =
+                    (project.repo.as_deref(), Path::new(path).parent())
+                {
+                    let whose = GitRepo::project_record_or_legacy(
+                        VerifiedGitFolder::from_row(&record.fields),
+                        Path::new(repo),
+                    );
+                    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+                        .map(str::to_owned);
+                    let git = &self._sync_inputs.3;
+                    let env = &self._sync_inputs.1;
+                    let out = git.run_git(Path::new(repo), &args, env, None, &whose)?;
+                    if out.exit_code == 0
+                        && let Ok(common) = std::str::from_utf8(&out.stdout)
+                        && Path::new(common.trim()).is_absolute()
+                    {
+                        common_dir = Some(Path::new(common.trim()).to_path_buf());
+                        wefton_feature_ports::worktree_recovery::recover(
+                            self._state.filesystem(),
+                            Path::new(common.trim()),
+                            parent,
+                            &|p| self.lock_worker_worktree(p),
+                            self._clock.elapsed_origin().as_ref(),
+                            &|ms| self._clock.sleep(ms),
+                        )?;
+                    }
+                }
+                allocate().map_err(|error| match common_dir {
+                    Some(common) => {
+                        wefton_feature_ports::worktree_recovery::retry_error(error, &common)
+                    }
+                    None => error,
+                })?
+            }
+            result => result?,
+        };
         #[cfg(windows)]
         if record.created
             && let Err(error) = crate::worktree_alloc::win_allocation::record(
@@ -289,8 +346,7 @@ impl wefton_feature_ports::projects::ProjectService for ProjectStore {
         path: &str,
     ) -> Result<Option<Box<dyn wefton_state_ports::store::AdvisoryLock>>, WeftonError> {
         use wefton_state_ports::store::{LockOptions, default_lock_options};
-        let identity = wefton_foundation::sha256_hex::sha256_hex(path.as_bytes());
-        let path = std::path::PathBuf::from(format!("locks/worker-copy-{identity}.lock"));
+        let path = wefton_foundation::core_path_key::worker_copy_lock(path);
         // Do not wait under the project lock. A detached copy may already
         // hold the workspace lock and be waiting to reacquire the project.
         let options = LockOptions {

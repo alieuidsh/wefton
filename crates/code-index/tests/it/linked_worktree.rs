@@ -31,6 +31,7 @@ impl wefton_code_index::structure::StructureExtractor for PlainExtractor {
 }
 
 #[test]
+// gitrepo-reviewed: build_and_find_on_a_linked_worktree_project
 fn build_and_find_on_a_linked_worktree_project() {
     let scratch = ScratchDir::new("linked-index");
     let main = scratch.path.join("main");

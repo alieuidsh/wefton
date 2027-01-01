@@ -231,11 +231,30 @@ fn check_files(
             problems.push(BackupProblem::DuplicateEntry(name.to_owned()));
             continue;
         }
-        match boundary.read(Path::new(name)) {
-            Ok(bytes) => {
-                if bytes.len() as u64 != size || wefton_foundation::sha256_hex(&bytes) != hash {
+        // A checkout can contain arbitrary test input, even a deliberately
+        // malformed .jsonl file. Only parse our logs. Hash opaque payloads
+        // through the same bounded stream as restore, including databases.
+        let path = Path::new(name);
+        let cap = size.saturating_add(1);
+        let digest = if name.ends_with(".jsonl") && !name.starts_with("worktrees/") {
+            boundary
+                .read_bounded(path, usize::try_from(cap).unwrap_or(usize::MAX))
+                .map(|bytes| {
+                    (
+                        bytes.len() as u64,
+                        wefton_foundation::sha256_hex(&bytes),
+                        Some(bytes),
+                    )
+                })
+        } else {
+            super::publish::digest_capped(boundary, path, cap)
+                .map(|(length, digest)| (length, digest, None))
+        };
+        match digest {
+            Ok((length, digest, log)) => {
+                if length != size || digest != hash {
                     problems.push(BackupProblem::Changed(name.to_owned()));
-                } else if name.ends_with(".jsonl") {
+                } else if let Some(bytes) = log {
                     for line in malformed_jsonl_lines(&bytes) {
                         problems.push(BackupProblem::MalformedLine {
                             name: name.to_owned(),
@@ -246,6 +265,9 @@ fn check_files(
             }
             Err(error) if error.code == ErrorCode::NotFound => {
                 problems.push(BackupProblem::Missing(name.to_owned()));
+            }
+            Err(error) if error.code == ErrorCode::LimitExceeded => {
+                problems.push(BackupProblem::Changed(name.to_owned()));
             }
             Err(error) => problems.push(BackupProblem::Unreadable {
                 name: name.to_owned(),

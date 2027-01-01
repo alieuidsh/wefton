@@ -622,18 +622,8 @@ pub fn refresh_hold(
             "system",
             relay,
         )?;
-    } else if runtime_holds::load(store, &key, now_ms, relay)?
-        .is_some_and(|hold| hold.reason == DAY_HOLD)
-    {
-        runtime_holds::clear(
-            store,
-            &key.seat_pool(),
-            now_ms,
-            "system",
-            true,
-            false,
-            relay,
-        )?;
+    } else {
+        runtime_holds::load_or_clear_day(store, &key, now_ms, relay, true)?;
     }
     Ok(answer)
 }
@@ -644,8 +634,19 @@ pub fn refresh_all(
     now_ms: u64,
     relay: &mut dyn FnMut() -> Result<(), WeftonError>,
 ) -> Result<(), WeftonError> {
-    for route in all(store)? {
-        refresh_hold(store, &route.name, now_ms, relay)?;
+    // Deleted routes no longer appear in the inventory. Recheck their
+    // holds through the same answer, including a possible re-creation.
+    let mut names: std::collections::BTreeSet<_> = all_bounded(store, 25_600)?
+        .into_iter()
+        .map(|route| route.name)
+        .collect();
+    for hold in runtime_holds::peek_all(store, now_ms)? {
+        if hold.pool() == RUNTIME && is_day_hold(&hold) {
+            names.insert(hold.quota_group().to_owned());
+        }
+    }
+    for name in names {
+        refresh_hold(store, &name, now_ms, relay)?;
     }
     clear_lifted_stops(store)
 }
@@ -781,13 +782,14 @@ impl Notice {
             ..
         } = self;
         let percent = u128::from(*used) * 100 / u128::from(*limit).max(1);
+        let day = wefton_foundation::local_time::day_text(local_day(until.saturating_sub(1)));
         let until = local_text(*until);
         (
             format!(
-                "route {name} has used {percent}% of the limit set in wefton: {used} of {limit} tokens today; the day turns at {until}. Raise it: {raise}"
+                "route {name} has used {percent}% of the limit set in wefton: {used} of {limit} tokens on {day}. The day turns at {until}. Raise it: {raise}"
             ),
             format!(
-                "路由 {name} 已用掉 wefton 所設上限的 {percent}%：今日 {used} / {limit} token；{until} 換日。調高：{raise}"
+                "路由 {name} 已用掉 wefton 所設上限的 {percent}%：{day} 已用 {used} / {limit} token；{until} 換日。調高：{raise}"
             ),
         )
     }

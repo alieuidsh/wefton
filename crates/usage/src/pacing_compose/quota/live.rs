@@ -531,16 +531,17 @@ pub(super) fn deliver_limit_notice(
 ) -> Result<(), WeftonError> {
     let store = owner._state.project_store(project)?;
     let (digest, notice) = notice_ids(project, episode);
-    let id = format!("degraded-msg-{digest}");
+    let Some(leader) = wefton_state_ports::leader_inbox::leader_of_record(store, project)? else {
+        return Ok(());
+    };
+    // One warning per recipient, including after a leadership transfer.
+    let id = format!("degraded-msg-{}", fnv_hex(&format!("{digest}\0{leader}")));
     if store.get("budget_reservations", &notice)?.is_none()
         || store.get("messages", &id)?.is_some()
         || store.get("messages-archive", &id)?.is_some()
     {
         return Ok(());
     }
-    let Some(leader) = wefton_state_ports::leader_inbox::leader_of_record(store, project)? else {
-        return Ok(());
-    };
     let input = wefton_contracts::proto_envelope::EnvelopeInput {
         project_id: project.into(),
         from: agent.into(),

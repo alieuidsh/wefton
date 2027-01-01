@@ -156,15 +156,16 @@ pub(super) fn observe(
     })
 }
 
-/// What the newest sample of this turn's tree shows: `Some(true)` commands of
-/// its tools are using the CPU, `Some(false)` something of the turn is. `None`
-/// where it shows no work or is too old to show any.
+/// A fresh CPU sample shows work. Only a foreground tool reported for
+/// this turn, already running at the sample and still current, lets the
+/// board say the turn is working in a tool.
 pub(super) fn shows_work(
     runner: &RunnerService,
     project_id: &str,
     agent_id: &str,
     pid: u32,
     started_ms: u64,
+    tool_since_ms: Option<u64>,
     now: u64,
 ) -> Result<Option<bool>, WeftonError> {
     let record = runner
@@ -176,10 +177,18 @@ pub(super) fn shows_work(
             field_u64(record, "pid") == Some(u64::from(pid))
                 && field_u64(record, "started_ms") == Some(started_ms)
                 && field_u64(record, "grew") == Some(1)
-                && field_u64(record, "sampled_ms")
-                    .is_some_and(|at| now.saturating_sub(at) < 2 * SAMPLE_EVERY_MS)
         })
-        .map(|record| field_u64(&record, "tool_grew") == Some(1)))
+        .and_then(|record| {
+            let sampled = field_u64(&record, "sampled_ms")?;
+            if now.checked_sub(sampled)? >= 2 * SAMPLE_EVERY_MS {
+                return None;
+            }
+            let foreground = tool_since_ms.is_some_and(|at| (started_ms..=sampled).contains(&at));
+            // Some hosts can further distinguish CPU of the tool itself.
+            let active = field_u64(&record, "tool_ms").is_none()
+                || field_u64(&record, "tool_grew") == Some(1);
+            Some(foreground && active)
+        }))
 }
 
 /// Time gone by since `since`, without the jumps of the clock this runner has

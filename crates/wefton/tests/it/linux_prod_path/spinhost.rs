@@ -116,13 +116,16 @@ fn real_iso_spinhost_quiet_turn_and_default_runner() {
     // reads and scheduler events, not the host's elapsed-time CPU share.
     let (mut runner_reads, mut turn_reads) = (0, 0);
     let started = Instant::now();
-    for interval in 1..=12 {
+    // Six complete five-second slices span three default runner intervals.
+    // Keep the per-slice spin checks and charge twice the reads against
+    // the minute budget. A full minute plus setup always hits the CI cap.
+    for interval in 1..=6 {
         let runner = CpuSample::start(daemon_pid);
         let turn = CpuSample::start(session.id());
         let deadline = started + (SAMPLE_TIME / 12) * interval;
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-        runner_reads += runner.finish("default idle runner").1;
-        turn_reads += turn.finish("idle turn").1;
+        runner_reads += 2 * runner.finish("default idle runner").1;
+        turn_reads += 2 * turn.finish("idle turn").1;
     }
     assert!(
         session.try_wait().unwrap().is_none(),
@@ -170,6 +173,6 @@ fn real_iso_spinhost_quiet_turn_and_default_runner() {
     // down, the time only stops a spin.
     assert!(
         runner_reads <= 5_000 && turn_reads <= 8_000,
-        "reads in a minute: runner {runner_reads} (5,000), turn {turn_reads} (8,000)"
+        "reads per minute: runner {runner_reads} (5,000), turn {turn_reads} (8,000)"
     );
 }

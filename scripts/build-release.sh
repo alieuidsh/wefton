@@ -81,10 +81,7 @@ else
         ;;
     esac
     [ -n "$test_pins" ] || refuse 'a test list needs test pins as `<repository> <owner>`'
-    if [ -n "$test_envelope" ]; then
-        [ -f "$test_envelope" ] || refuse "no such test envelope: $test_envelope"
-        test_envelope=$(abspath "$test_envelope")
-    elif [ -n "${WEFTON_RELEASE_TEST_ENVELOPE+x}" ]; then
+    if [ -z "$test_envelope" ] && [ -n "${WEFTON_RELEASE_TEST_ENVELOPE+x}" ]; then
         refuse 'WEFTON_RELEASE_TEST_ENVELOPE is set without --test-envelope'
     fi
 fi
@@ -132,6 +129,29 @@ printf '%s|%s|%s\n' "$commit" "$middle" "$date" > "$fresh/build-info.txt"
     echo 'runtime_list_rejected: the signed runtime list is not in the commit (assets/runtime-list.envelope.json)' >&2
     exit 1
 }
+
+# build.rs embeds the asset from the source tree. For a test package,
+# give it and the verifier the same private copy of the selected bytes.
+if [ -n "$test_envelope" ]; then
+    [ ! -L "$fresh/assets" ] || refuse 'the assets folder is a symlink'
+    python3 -I - "$test_envelope" "$fresh/assets/runtime-list.envelope.json" <<'PY' || refuse 'cannot stage the test envelope'
+import os, stat, sys
+
+try:
+    with os.fdopen(os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK), 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            sys.exit('expected a regular test envelope file')
+        data = source.read(4194305)
+        if len(data) > 4194304:
+            sys.exit('the test envelope is over 4 MiB')
+    os.unlink(sys.argv[2])
+    with open(sys.argv[2], 'xb') as asset:
+        asset.write(data)
+except OSError as error:
+    sys.exit(f'cannot copy test envelope: {error.strerror}')
+PY
+    test_envelope=$fresh/assets/runtime-list.envelope.json
+fi
 
 # The V8 inputs travel into the fresh folder and are checked there, once;
 # the build uses the checked copies, never the caller's paths.

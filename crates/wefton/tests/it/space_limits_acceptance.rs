@@ -187,6 +187,7 @@ mod linux {
     #[test]
     fn real_iso_spaces_text_lists_both_spaces_with_configured_values() {
         if skip_unmapped_root() {
+            eprintln!("SKIP: unmapped root in the sandbox");
             return;
         }
         let fixture = fixture();
@@ -237,6 +238,7 @@ mod linux {
     #[test]
     fn real_iso_spaces_json_carries_the_same_values_as_text() {
         if skip_unmapped_root() {
+            eprintln!("SKIP: unmapped root in the sandbox");
             return;
         }
         let fixture = fixture();
@@ -268,6 +270,7 @@ mod linux {
     #[test]
     fn real_iso_spaces_single_space_filters_and_unknown_refuses_bilingual() {
         if skip_unmapped_root() {
+            eprintln!("SKIP: unmapped root in the sandbox");
             return;
         }
         let fixture = fixture();
@@ -318,6 +321,7 @@ mod linux {
     #[test]
     fn real_iso_spaces_rejects_actor_and_disk_round_trips() {
         if skip_unmapped_root() {
+            eprintln!("SKIP: unmapped root in the sandbox");
             return;
         }
         let fixture = fixture();

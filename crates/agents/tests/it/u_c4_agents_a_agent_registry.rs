@@ -1550,3 +1550,51 @@ fn other_agent_scoped_audit_is_excluded() {
     assert_eq!(inspection.recent_audit[0].seq, 1);
     assert_ne!(inspection.recent_audit[0].seq, 2);
 }
+
+#[test]
+fn freshnew_worktree_of_and_refs_follow_the_current_seat() {
+    let ports = Arc::new(FakePorts::new());
+    let project = "project_00000000000000000000000000000001";
+    put_project(&ports, project, "alpha");
+    let mut writer = base_agent(
+        "agent_00000000000000000000000000000001",
+        project,
+        1_700_000_081,
+    );
+    writer.worktree = Some("/old".into());
+    let mut reviewer = base_agent(
+        "agent_00000000000000000000000000000002",
+        project,
+        1_700_000_082,
+    );
+    reviewer.role = AgentRole::Reviewer;
+    reviewer.worktree_of = Some(writer.id.clone());
+    reviewer.worktree = writer.worktree.clone();
+    let mut holder = base_agent(
+        "agent_00000000000000000000000000000003",
+        project,
+        1_700_000_083,
+    );
+    holder.refs = vec![AgentRef {
+        agent_id: reviewer.id.clone(),
+        alias: "reader".into(),
+    }];
+    put_agent(&ports, &writer);
+    put_agent(&ports, &reviewer);
+    put_agent(&ports, &holder);
+    let registry = registry_of(ports.clone());
+    for path in ["/old", "/new"] {
+        writer.worktree = Some(path.into());
+        put_agent(&ports, &writer);
+        let seen = wefton_agents::agent_registry::get_agent(&registry, &reviewer.id).unwrap();
+        assert_eq!(seen.worktree, writer.worktree);
+        let refs = wefton_agents::agent_registry::get_agent_refs(&registry, &holder.id).unwrap();
+        assert_eq!(refs[0].worktree, writer.worktree);
+        let JsonValue::Object(row) =
+            wefton_feature_ports::agents::AgentService::get_agent(&registry, &reviewer.id).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(row["worktree"], JsonValue::String(path.into()));
+    }
+}

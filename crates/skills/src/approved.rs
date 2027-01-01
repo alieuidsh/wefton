@@ -400,22 +400,14 @@ pub fn propose_notice(
             "skill_proposed: {agent} proposes a skill: {why}. When its work is in the project and you have read the folder, approve it: {command} / skill_proposed：{agent} 提議一個技能：{why}。等它的工作併入專案、你也看過資料夾後，用此命令核准：{command}"
         )
     };
-    let notice = || Notice {
-        id: id.clone(),
+    let notice = Notice {
+        id,
         kind: "skill_proposed".into(),
         agent: agent.into(),
-        text: message.clone(),
+        text: message,
         at_ms,
     };
-    retried(|| {
-        let (waiting, _) = wefton_state_ports::leader_inbox::peek(store, project);
-        if waiting.iter().any(|notice| notice.id == id) {
-            return Ok(());
-        }
-        store
-            .commit_batch(&[enqueue(store, project, notice())?])
-            .map(|_| ())
-    })
+    wefton_state_ports::leader_inbox::tell_once(store, project, &notice)
 }
 
 #[cfg(test)]

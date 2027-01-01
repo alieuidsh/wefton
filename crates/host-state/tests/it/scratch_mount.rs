@@ -52,6 +52,7 @@ fn mode_of(path: &Path) -> u32 {
 #[test]
 fn sweep_entry() {
     let Some(data) = std::env::var_os("SCRATCH_MOUNT_DATA") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let swept = wefton_host_state::scratch::sweep(Path::new(&data));

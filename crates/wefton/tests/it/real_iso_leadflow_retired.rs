@@ -810,6 +810,51 @@ fn real_iso_forceclose_stale_waiver_does_not_promote() {
     );
 }
 
+#[test]
+fn real_iso_forceclose_missing_commit_does_not_offer_another_waiver() {
+    if crate::harness::sandbox_skip::skip_unmapped_root() {
+        return;
+    }
+    let rig = seed(false);
+    rig.edit(
+        "tasks",
+        T1,
+        json!({
+            "state":"DONE","reportRevision":1,"tip":null,
+            "reviewWaiver":{"by":HUMAN,"reason":"ship it","reportRevision":1,"tip":null}
+        }),
+    );
+    let out = run(
+        &rig.prod,
+        &[
+            "review",
+            "promote",
+            "--task",
+            T1,
+            "--project",
+            PROJECT,
+            "--expect-main",
+            &rig.main,
+            "--actor",
+            HUMAN,
+        ],
+    );
+    assert!(!out.status.success(), "{}", show(&out));
+    let text = show(&out);
+    assert!(
+        text.contains("no valid commit") && text.contains("沒有可推進的有效提交"),
+        "{text}"
+    );
+    assert!(
+        out.stderr_str().contains(&format!("task show {T1}")),
+        "{text}"
+    );
+    assert!(
+        !text.contains("--waive-review") && !text.contains("waive again"),
+        "{text}"
+    );
+}
+
 /// Retiring an idle seat that still holds open
 /// tasks (as worker or as reviewer) is refused, with the list and for
 /// each the command that hands it over.
@@ -861,6 +906,16 @@ fn real_iso_forceclose_retire_refuses_seat_holding_open_tasks() {
     assert!(
         !text.contains("<other-seat>") && text.contains(T2),
         "never a placeholder, and the REPORTED task blocks: {text}"
+    );
+    // IDLE seats with other open work cannot take either handover.
+    let busy = "agent-busy-worker";
+    let reviewing = "agent-busy-reviewer";
+    rig.spare(busy, "worker");
+    rig.spare(reviewing, "reviewer");
+    rig.edit(
+        "tasks",
+        T4,
+        json!({"state":"REPORTED","assignee":busy,"reviewerAgentId":reviewing}),
     );
     // A free worker takes the handover T1 needs: the refusal then
     // names the handover with that seat.
@@ -1077,6 +1132,7 @@ fn real_iso_forceclose_old_waiver_by_past_leader_still_promotes() {
 /// handover that runs as printed.
 #[test]
 fn real_iso_forceclose_fail_after_retire_names_new_worker() {
+    const BUSY: &str = "agent_0000000000000000000000000000aa08";
     let rig = seed(false);
     let store = rig
         .prod
@@ -1096,7 +1152,19 @@ fn real_iso_forceclose_fail_after_retire_names_new_worker() {
             "createdAt": "2025-01-01T00:00:00.000Z",
         }),
     );
-    // T1 out of WORKER's way; T2 reported by WORKER, then FAIL.
+    insert(
+        store,
+        "agents",
+        BUSY,
+        json!({
+            "projectId": PROJECT, "role": "worker", "name": "busy", "status": "IDLE",
+            "runtimePluginId": "openai.codex", "modelId": "gpt-5.6-terra",
+            "effort": "high",
+            "modelSelection": {"model": "explicit", "effort": "explicit"},
+            "createdAt": "2025-01-01T00:00:00.000Z",
+        }),
+    );
+    // T1 occupies BUSY, leaving SPARE free for T2 after FAIL.
     let moved = run(
         &rig.prod,
         &[
@@ -1104,7 +1172,7 @@ fn real_iso_forceclose_fail_after_retire_names_new_worker() {
             "hand-over",
             T1,
             "--agent",
-            SPARE,
+            BUSY,
             "--project",
             PROJECT,
             "--actor",
@@ -1331,6 +1399,12 @@ fn real_iso_forceclose_orphaned_task_names_its_handover() {
         .state
         .project_store(PROJECT)
         .unwrap();
+    rig.spare("agent-busy-worker", "worker");
+    rig.edit(
+        "tasks",
+        T4,
+        json!({"state":"IN_PROGRESS","assignee":"agent-busy-worker"}),
+    );
     // A free worker takes the orphaned handover.
     insert(
         store,
@@ -1377,7 +1451,7 @@ fn real_iso_forceclose_orphaned_task_names_its_handover() {
         "task show names the gone worker: {stdout}"
     );
     assert!(
-        stdout.contains(&format!("task hand-over {T1}")),
+        stdout.contains(&format!("task hand-over {T1} --agent {SPARE}")),
         "task show names the handover: {stdout}"
     );
     // T2 (REPORTED, retired REVIEWER, no verdict) waits for a reviewer.
@@ -1403,7 +1477,7 @@ fn real_iso_forceclose_orphaned_task_names_its_handover() {
     assert!(inbox.status.success(), "inbox: {}", show(&inbox));
     let stdout = String::from_utf8_lossy(&inbox.stdout).into_owned();
     assert!(
-        stdout.contains(&format!("task hand-over {T1}")),
+        stdout.contains(&format!("task hand-over {T1} --agent {SPARE}")),
         "the inbox hands the orphaned worker task over: {stdout}"
     );
     assert!(
@@ -1583,6 +1657,123 @@ fn real_iso_forceclose_r4_renew_rechecks_answer_after_review_changes_tip() {
             .unwrap();
         assert!(!format!("{:?}", delivery.fields["body"]).contains("answer, no change"));
     }
+}
+
+#[test]
+fn real_iso_hhand_replacements_skip_paused_workers_and_reviewers() {
+    let rig = seed(false);
+    let worker = "agent_000000000000000000000000000000a2";
+    let reviewer = "agent_000000000000000000000000000000b2";
+    for (paused, ready, role) in [
+        ("agent_000000000000000000000000000000a1", worker, "worker"),
+        (
+            "agent_000000000000000000000000000000b1",
+            reviewer,
+            "reviewer",
+        ),
+    ] {
+        rig.spare(paused, role);
+        rig.edit("agents", paused, json!({"paused":true}));
+        rig.spare(ready, role);
+    }
+    rig.edit(
+        "tasks",
+        T2,
+        json!({"state":"REPORTED","reviewerAgentId":REVIEWER}),
+    );
+    for (task, current, ready) in [(T1, WORKER, worker), (T2, REVIEWER, reviewer)] {
+        let refusal = run(&rig.prod, &["agent", "retire", current, "--actor", HUMAN]);
+        assert!(!refusal.status.success(), "{}", show(&refusal));
+        assert!(show(&refusal).contains(ready), "{}", show(&refusal));
+        rig.edit("agents", current, json!({"status":"RETIRED"}));
+        let out = run(
+            &rig.prod,
+            &["task", "show", task, "--project", PROJECT, "--actor", HUMAN],
+        );
+        assert!(
+            out.status.success() && show(&out).contains(ready),
+            "{}",
+            show(&out)
+        );
+    }
+    let out = run(
+        &rig.prod,
+        &["inbox", "--project", PROJECT, "--actor", HUMAN],
+    );
+    let text = show(&out);
+    assert!(
+        out.status.success() && text.contains(worker) && text.contains(reviewer),
+        "{text}"
+    );
+}
+
+#[test]
+fn real_iso_hhand_successor_can_finish_the_move_from_the_inbox() {
+    let rig = seed(false);
+    let successor = "agent_000000000000000000000000000000a1";
+    rig.spare(successor, "leader");
+    rig.spare(SPARE, "worker");
+    // No queued turn: the only evidence is the marker left before
+    // changing the assignee. The target has no folder in this fixture.
+    rig.edit(
+        "tasks",
+        T1,
+        json!({"carriedWork":{
+            "state":"pending", "from":WORKER, "to":SPARE, "step":"valid", "kind":"none",
+            "word":"the new seat names no folder; the work stays in the old folder"
+        }}),
+    );
+    let transfer = run(
+        &rig.prod,
+        &[
+            "leader",
+            "transfer",
+            "--to",
+            successor,
+            "--force",
+            "--project",
+            PROJECT,
+            "--actor",
+            HUMAN,
+        ],
+    );
+    assert!(transfer.status.success(), "{}", show(&transfer));
+    let actor = format!("agent:{successor}");
+    let expected = format!("wefton task hand-over {T1} --agent {SPARE}");
+    let shown = run(
+        &rig.prod,
+        &["task", "show", T1, "--project", PROJECT, "--actor", &actor],
+    );
+    assert!(
+        shown.status.success() && show(&shown).contains(&expected),
+        "{}",
+        show(&shown)
+    );
+    let inbox = || {
+        run(
+            &rig.prod,
+            &["inbox", "--project", PROJECT, "--actor", &actor, "--json"],
+        )
+    };
+    let out = inbox();
+    assert!(out.status.success(), "{}", show(&out));
+    let items: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let command = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["task"] == T1)
+        .and_then(|item| item["next"].as_str())
+        .unwrap();
+    assert!(
+        command.starts_with(&expected) && command.contains(&actor),
+        "{command}"
+    );
+    let rerun = run_printed(command);
+    assert!(rerun.status.success(), "{}", show(&rerun));
+    let row = rig.store().get("tasks", T1).unwrap().unwrap();
+    assert_eq!(row.fields["assignee"], value_of(&json!(SPARE)));
+    assert!(!show(&inbox()).contains(&expected));
 }
 
 #[test]
@@ -2150,4 +2341,106 @@ fn real_iso_leadflow_answer_promote_and_verify_point_to_close() {
             "{shown}"
         );
     }
+}
+
+#[test]
+fn real_iso_reviewed_answer_closes_after_the_worker_moves() {
+    let rig = seed(false);
+    rig.file_answer(WORKER, 0, "The width is seven.");
+    let request = rig.assign(REVIEWER, &[]);
+    rig.record(&request, "PASS");
+    rig.commit();
+    let closed = run(
+        &rig.prod,
+        &["task", "close", T1, "--actor", HUMAN, "--project", PROJECT],
+    );
+    assert!(closed.status.success(), "{}", show(&closed));
+    let row = rig.store().get("tasks", T1).unwrap().unwrap();
+    assert_eq!(row.fields["state"], value_of(&json!("DONE")));
+    assert_eq!(row.fields["answerNoChange"], JsonValue::Bool(true));
+    let verify = run(
+        &rig.prod,
+        &[
+            "review",
+            "verify",
+            "--task",
+            T1,
+            "--actor",
+            HUMAN,
+            "--project",
+            PROJECT,
+        ],
+    );
+    assert!(
+        verify.status.success() && show(&verify).contains("answer saved"),
+        "{}",
+        show(&verify)
+    );
+    let after = rig.store().get("tasks", T1).unwrap().unwrap();
+    assert_eq!(after.fields["tip"], row.fields["tip"]);
+    assert_eq!(after.fields["answerNoChange"], JsonValue::Bool(true));
+}
+
+#[test]
+fn real_iso_verify_keeps_the_reviewed_answer_after_reuse() {
+    let rig = seed(false);
+    rig.file_answer(WORKER, 0, "The width is seven.");
+    let request = rig.assign(REVIEWER, &[]);
+    rig.record(&request, "PASS");
+    let before = rig.store().get("tasks", T1).unwrap().unwrap();
+    rig.commit();
+    let verify = run(
+        &rig.prod,
+        &[
+            "review",
+            "verify",
+            "--task",
+            T1,
+            "--actor",
+            HUMAN,
+            "--project",
+            PROJECT,
+        ],
+    );
+    assert!(
+        verify.status.success() && show(&verify).contains(&format!("next: wefton task close {T1}")),
+        "{}",
+        show(&verify)
+    );
+    let after = rig.store().get("tasks", T1).unwrap().unwrap();
+    assert_eq!(after.fields["tip"], before.fields["tip"]);
+    assert!(!after.fields.contains_key("reviewInvalidations"));
+}
+
+#[test]
+fn real_iso_acceptance_answer_alone_stays_assigned_until_a_commit() {
+    use wefton_feature_ports::messages::MessageService;
+    let rig = seed(false);
+    rig.edit(
+        "tasks",
+        T1,
+        json!({"acceptanceCommands":{"acceptance.1":["true"]}}),
+    );
+    let reply = format!("Seven.\nNothing to commit\nTASK_REPORT {T1}: COMPLETE");
+    let path = rig.prod.data_dir().join("answer.txt");
+    fs::write(&path, &reply).unwrap();
+    let err = rig
+        .prod
+        .handles()
+        .file_task_at_epoch(
+            T1,
+            &format!("agent:{WORKER}"),
+            &[value_of(&json!({"kind":"answer_no_change","path":path}))],
+            &[],
+            Some(&reply),
+            0,
+        )
+        .unwrap_err();
+    assert!(
+        err.message.contains("Commit the work") && err.message.contains("驗收"),
+        "{err:?}"
+    );
+    let row = rig.store().get("tasks", T1).unwrap().unwrap();
+    assert_eq!(row.fields["state"], value_of(&json!("ASSIGNED")));
+    assert!(!row.fields.contains_key("reportRevision"));
 }

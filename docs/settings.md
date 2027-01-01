@@ -20,7 +20,7 @@ release build; the installed binary does not even name them.
 | `WEFTON_DATA_DIR` | The data folder (see below for the full order). |
 | `WEFTON_LANG` | `en` or `zh-TW` (`zh_TW` counts too); otherwise the system locale decides. |
 | `WEFTON_PROJECT`, `WEFTON_PROJECT_ID` | The default project; `WEFTON_PROJECT` wins. |
-| `WEFTON_ACTOR` | The default actor (`human:…` or `agent:…`). |
+| `WEFTON_ACTOR` | The terminal default accepts only `human:<name>`. To act as the lead, unset this variable and pass `--actor agent:<agent-id>` on commands that accept it. |
 | `WEFTON_SKILLS_DIR` | Where skills load from; otherwise per runtime. |
 | `WEFTON_API_KEY` | The gateway key. |
 | `WEFTON_RUNNER_AUTO_START=0` | The runner stays off; queuing commands say so. |
@@ -50,7 +50,8 @@ Setup asks exactly two questions. First, which vendor programs you use: only the
 ## Read and change settings
 
 - `wefton settings show --project <id>` prints one line for each setting: its value, where it comes from and the allowed values.
-- `wefton settings set <key> <value> --project <id> --actor <actor>` changes one. `wefton project limits set <key>=<value> --project <id> --actor <actor>` takes the same keys.
+- `wefton settings set <key> <value> --project <id> --actor <actor>` changes one project setting. For project limits you can also use `wefton project limits set <key>=<value> --project <id> --actor <actor>`.
+- `search.meaning` and the Linux setting `runner.start_at_login` apply to the entire data folder. For example, `wefton settings set search.meaning off --actor human:<name>` disables meaning search.
 
 ## Models
 
@@ -76,7 +77,9 @@ The Linux `host-service stop` subcommand takes a project ID with `--project`. It
 
 ## Skills for your own agent
 
-`wefton setup --operation skills` lists the folders that can take wefton's guide as a skill. `wefton setup --operation skills-copy --target <dir> --confirmed` installs the four guides under a new `wefton` folder there. If the folder already exists, setup leaves it untouched. This release cannot overwrite it. Choose another listed target. Your agent sees the guides in its next session. Until then use `wefton guide`.
+`wefton setup --operation skills` lists the available skills folders. If no suitable folder appears, set `WEFTON_SKILLS_DIR` to the absolute path of your skills folder for both commands.
+
+`wefton setup --operation skills-copy --target <dir> --confirmed` creates four folders side by side in the selected target, `wefton/`, `wefton-leader/`, `wefton-dispatch/` and `wefton-handover/`. Setup keeps existing guides. Choose another listed target for a fresh copy. Your agent sees the guides in its next session. Until then use `wefton guide`.
 
 ## API keys
 

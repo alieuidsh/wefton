@@ -46,6 +46,11 @@ fn recorded_frames() -> &'static serde_json::Value {
 fn replay_request(tx: &mpsc::Sender<Vec<u8>>, mut frame: serde_json::Value) -> io::Result<()> {
     let recorded = &recorded_frames()[frame["method"].as_str().unwrap()];
     let mut expected = recorded["request"].as_object().unwrap().clone();
+    if frame["method"] == "initialize" {
+        // The recording identifies the client that made it. Expect this build on replay.
+        expected.get_mut("params").unwrap()["clientInfo"]["version"] =
+            env!("CARGO_PKG_VERSION").into();
+    }
     let id = frame.as_object_mut().unwrap().remove("id");
     assert_eq!(expected.remove("id").is_some(), id.is_some());
     assert_eq!(frame, serde_json::Value::Object(expected));
@@ -159,13 +164,18 @@ impl Write for Writer {
                     ]
                 } else if matches!(self.script, Script::TurnToolProgress) {
                     // Schema-constructed (not a live recording: no codex binary on
-                    // this seat) 0.163.0 app-server sequence: two tool items with
+                    // this seat) 0.163.0 app-server sequence: tool items with
                     // per-item deltas, one reasoning delta, trailing text.
                     // Item types (commandExecution/fileChange) and the
                     // {threadId, turnId, item} / {threadId, turnId, itemId} param
                     // shapes mirror fixtures/codex-schema/0.163.0/v2
                     // ItemCompletedNotification and AgentMessageDeltaNotification.
                     let tool = |method: &str, item_type: &str, item_id: &str| serde_json::json!({"jsonrpc":"2.0","method":method,"params":{"threadId":"runtime-thread","turnId":id,"item":{"type":item_type,"id":item_id}}});
+                    let ended = |item_id: &str, status: &str| {
+                        let mut row = tool("item/completed", "commandExecution", item_id);
+                        row["params"]["item"]["status"] = serde_json::json!(status);
+                        row
+                    };
                     let delta = |method: &str, item_id: &str| serde_json::json!({"jsonrpc":"2.0","method":method,"params":{"threadId":"runtime-thread","turnId":id,"itemId":item_id}});
                     vec![
                         serde_json::json!({"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"runtime-thread","turn":{"id":id,"status":"inProgress","items":[]}}}),
@@ -177,6 +187,13 @@ impl Write for Writer {
                         delta("item/fileChange/outputDelta", "patch-1"),
                         delta("item/fileChange/patchUpdated", "patch-1"),
                         tool("item/completed", "fileChange", "patch-1"),
+                        tool("item/started", "commandExecution", "failed-1"),
+                        ended("failed-1", "failed"),
+                        tool("item/started", "commandExecution", "declined-1"),
+                        ended("declined-1", "declined"),
+                        // Even an unfamiliar status on item/completed closes the tool.
+                        tool("item/started", "commandExecution", "cancelled-1"),
+                        ended("cancelled-1", "cancelled"),
                         delta("item/reasoning/textDelta", "reason-1"),
                         serde_json::json!({"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"runtime-thread","turnId":id,"itemId":"item","delta":"do"}}),
                         serde_json::json!({"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"runtime-thread","turnId":id,"itemId":"item","delta":"ne"}}),
@@ -852,8 +869,15 @@ fn production_default_reports_tool_progress_and_lifecycle() {
         progress, 5,
         "per-item deltas must surface as progress events"
     );
-    assert_eq!(tool_starts, ["build-1", "patch-1"]);
-    assert_eq!(tool_ends, ["build-1", "patch-1"]);
+    let expected = [
+        "build-1",
+        "patch-1",
+        "failed-1",
+        "declined-1",
+        "cancelled-1",
+    ];
+    assert_eq!(tool_starts, expected);
+    assert_eq!(tool_ends, expected);
     assert_eq!(text, "done");
 }
 

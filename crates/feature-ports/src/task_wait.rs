@@ -10,6 +10,23 @@ use wefton_contracts::outside_text::{Outside, Screen};
 use wefton_foundation::core_error::{JsonNumber, JsonValue, WeftonError};
 use wefton_state_ports::store::{StorePort, StoredRecord};
 
+/// A sampled review is visible in the leader's task history only. It
+/// cannot wait for delivery, promotion, rework or a verdict reminder.
+pub fn delivery_task(task: &StoredRecord) -> bool {
+    !task.fields.contains_key("second_look_of")
+}
+
+/// Follow the request's task instead of copying a flag into messages or runs.
+pub fn delivery_message(
+    store: &dyn StorePort,
+    message: &StoredRecord,
+) -> Result<bool, WeftonError> {
+    let Some(id) = field(message, "task_id") else {
+        return Ok(true);
+    };
+    Ok(store.get("tasks", id)?.as_ref().is_none_or(delivery_task))
+}
+
 fn text_of(value: &JsonValue) -> Option<&str> {
     match value {
         JsonValue::String(text) => Some(text.as_str()),
@@ -23,6 +40,40 @@ fn field<'a>(row: &'a StoredRecord, key: &str) -> Option<&'a str> {
 
 fn non_empty<'a>(row: &'a StoredRecord, key: &str) -> Option<&'a str> {
     field(row, key).filter(|value| !value.is_empty())
+}
+
+/// The seat needed to finish an interrupted hand-over. The assignee
+/// changes before the last write, so either end can still own the task.
+/// A marker left behind on a closed or subsequently moved task is stale.
+pub fn pending_handover_target(task: &StoredRecord) -> Option<&str> {
+    if !matches!(
+        field(task, "state"),
+        Some("READY" | "PENDING" | "ASSIGNED" | "IN_PROGRESS" | "REPORTED" | "VERIFIED" | "FAILED")
+    ) {
+        return None;
+    }
+    let JsonValue::Object(work) = task.fields.get("carriedWork")? else {
+        return None;
+    };
+    let value = |key: &str| work.get(key).and_then(text_of);
+    if value("state") != Some("pending") {
+        return None;
+    }
+    let from = value("from")?;
+    let to = value("to").filter(|id| !id.trim().is_empty())?;
+    let owner = field(task, "assignee").unwrap_or_default();
+    (owner == from || owner == to).then_some(to)
+}
+
+/// An idle seat can still be paused after failures. Suggest it for
+/// replacement work only when the runner can pick it up again.
+pub fn handover_candidate(seat: &StoredRecord, project: &str, role: &str) -> bool {
+    field(seat, "projectId") == Some(project)
+        && field(seat, "role") == Some(role)
+        && field(seat, "status") == Some("IDLE")
+        && !super::request::retired(seat)
+        && seat.fields.get("paused") != Some(&JsonValue::Bool(true))
+        && matches!(seat.fields.get("currentTurn"), None | Some(JsonValue::Null))
 }
 
 fn count_field(row: &StoredRecord, key: &str) -> Option<u64> {
@@ -1020,7 +1071,7 @@ pub fn unassigned_statement(
                 runtime, model.as_deref(),
             );
             return (
-                mark(format!("task {task} REPORTED, waiting for review. {vendor} can review but has no reviewer seat. Review starts by itself when the seat opens. Make one / {task} 已回報，正在等待 {vendor} 的審查席位。建立席位後會自動開始。建立席位： `{command}`")),
+                mark(format!("task {task} REPORTED, waiting for review. {vendor} can review but has no reviewer seat. Review starts by itself when the seat opens. Make one: `{command}` / {task} 已回報，正在等待 {vendor} 的審查席位。建立席位後會自動開始。建立席位： `{command}`")),
                 Some(command),
             );
         }
@@ -1620,6 +1671,32 @@ fn settled_claim_rows(
         Ok(wefton_state_ports::store::Bounded::Complete(replies)) => Some(replies),
         _ => None,
     }
+}
+
+/// A reply is settled before its verdict is recorded. Only a kept answer
+/// for this very request can still supply that verdict after a restart.
+pub fn review_reply_pending(
+    store: &dyn StorePort,
+    tables: Option<&ReviewStateTables>,
+    request: &str,
+    reviewer: &str,
+    project: &str,
+) -> Result<Option<bool>, WeftonError> {
+    let Some(rows) = settled_claim_rows(store, tables, request, reviewer, project) else {
+        return Ok(None);
+    };
+    let turns = rows
+        .iter()
+        .filter_map(|r| non_empty(r, "turn_id"))
+        .collect();
+    Ok(Some(store.list_ids("turn-intents", &turns)?.iter().any(
+        |intent| {
+            field(intent, "role") == Some("reviewer")
+                && field(intent, "projectId") == Some(project)
+                && field(intent, "agentId") == Some(reviewer)
+                && field(intent, "messageId") == Some(request)
+        },
+    )))
 }
 
 fn check_claims(

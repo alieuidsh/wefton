@@ -269,11 +269,15 @@ pub(super) fn read_refused_reports(
     let mut records = audit.read_tail(REFUSED_SCAN_LIMIT, &mut |_| {})?;
     records.sort_unstable_by_key(|record| std::cmp::Reverse(record.seq));
     for record in records {
-        if record.action == "task.report" {
-            if let JsonValue::Object(data) = &record.data
-                && let Some(task) = refused_field(data, "taskId")
-                && (record.scope == JsonValue::String(project.into())
-                    || matches!(&record.scope,JsonValue::Object(scope) if refused_field(scope,"projectId").as_deref()==Some(project)))
+        // Both accepted report writers put the task and project in scope.
+        // A partial report or a later return leaves the task open.
+        if matches!(
+            record.action.as_str(),
+            "task.report" | "task.report_partial"
+        ) {
+            if let JsonValue::Object(scope) = &record.scope
+                && refused_field(scope, "projectId").as_deref() == Some(project)
+                && let Some(task) = refused_field(scope, "taskId")
             {
                 superseded.insert(task);
             }

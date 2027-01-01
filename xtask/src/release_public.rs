@@ -25,8 +25,9 @@
 //! records are skipped here. Callers may pass `--warn-only` to report
 //! findings without failing the build. Invalid exceptions always fail.
 //!
-//! Exceptions name the exact file, marker and line, with a reason; an entry
-//! that no longer matches is an error, so the list stays short and true.
+//! Each exception names a file, marker, exact line text, occurrence count
+//! and reason. A null text denotes the path itself for k8. The list is
+//! scanned too, so use JSON Unicode escapes for literal scanner examples.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -210,14 +211,11 @@ fn parse_excludes(path: &Path, bytes: &[u8]) -> Result<Vec<String>, String> {
 struct AllowEntry {
     path: String,
     marker: String,
-    line: u64,
+    text: Option<String>,
+    remaining: u64,
 }
 
-/// Reasoned exceptions naming the exact file, marker and line (line 0 is
-/// the path itself, for k8 path findings only), read from the pinned
-/// commit like every scanned blob. A missing file means none; every
-/// entry needs a reason, and an entry that no longer matches is an
-/// error, so the list stays short and every row stays true.
+/// Load fresh counts for each sweep, from the same commit as the blobs.
 fn load_allowlist(root: &Path, rev: &str) -> Result<Vec<AllowEntry>, String> {
     let bytes = match head_blob(root, rev, ALLOWLIST_FILE)? {
         Some(bytes) => bytes,
@@ -232,6 +230,10 @@ fn parse_allowlist(path: &Path, bytes: &[u8]) -> Result<Vec<AllowEntry>, String>
     let items = value
         .as_array()
         .ok_or_else(|| format!("{} must hold a JSON array", path.display()))?;
+    if items.len() > MAX_FILES {
+        return Err(format!("{} has too many exceptions", path.display()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
         let entry_path = item
@@ -251,13 +253,31 @@ fn parse_allowlist(path: &Path, bytes: &[u8]) -> Result<Vec<AllowEntry>, String>
                 path.display()
             ));
         }
-        let line = item
-            .get("line")
+        let count = item
+            .get("count")
             .and_then(|v| v.as_u64())
-            .ok_or_else(|| format!("{} entry for {entry_path} lacks a line", path.display()))?;
-        if line == 0 && marker != "k8" {
+            .filter(|&n| n > 0)
+            .ok_or_else(|| {
+                format!(
+                    "{} entry for {entry_path} needs a positive count",
+                    path.display()
+                )
+            })?;
+        let text = match item.get("text") {
+            Some(serde_json::Value::Null) if marker == "k8" && count == 1 => None,
+            Some(serde_json::Value::String(s)) if !s.is_empty() && !s.contains('\n') => {
+                Some(s.as_str())
+            }
+            _ => {
+                return Err(format!(
+                    "{} entry for {entry_path} needs exact text",
+                    path.display()
+                ));
+            }
+        };
+        if item.get("line").is_some() || !seen.insert((entry_path, marker, text)) {
             return Err(format!(
-                "{} entry for {entry_path} names line 0 without marker k8",
+                "{} duplicate or line-number exception for {entry_path} marker {marker}",
                 path.display()
             ));
         }
@@ -274,7 +294,8 @@ fn parse_allowlist(path: &Path, bytes: &[u8]) -> Result<Vec<AllowEntry>, String>
         entries.push(AllowEntry {
             path: entry_path.to_owned(),
             marker: marker.to_owned(),
-            line,
+            text: text.map(str::to_owned),
+            remaining: count,
         });
     }
     Ok(entries)
@@ -1546,14 +1567,13 @@ fn run_to(args: &[String], out: &mut dyn Write) -> i32 {
             return 1;
         }
     };
-    let allowlist = match load_allowlist(&root, &rev) {
+    let mut allowlist = match load_allowlist(&root, &rev) {
         Ok(entries) => entries,
         Err(error) => {
             let _ = writeln!(out, "FAIL check-release-public {error}");
             return 1;
         }
     };
-    let mut used = vec![false; allowlist.len()];
     // The committed tree, like the export reads it: stored blobs, no
     // working-tree conversion. Uncommitted edits are not scanned.
     let listing = match git(&root, &["ls-tree", "-rz", &rev], None) {
@@ -1647,16 +1667,9 @@ fn run_to(args: &[String], out: &mut dyn Write) -> i32 {
         let (data, tail) = rest.split_at(size);
         rest = &tail[1..];
         let name = String::from_utf8_lossy(raw_name).into_owned();
-        scan_blob(&name, data, &goals, &allowlist, &mut used, &mut findings);
+        scan_blob(&name, data, &goals, &mut allowlist, &mut findings);
     }
-    finish(
-        out,
-        warn_only,
-        wanted.len(),
-        &allowlist,
-        &used,
-        &mut findings,
-    )
+    finish(out, warn_only, wanted.len(), &allowlist, &mut findings)
 }
 
 /// One blob's sweep: markers, kinds and goal heads, allow-listed or
@@ -1665,26 +1678,27 @@ fn scan_blob(
     name: &str,
     data: &[u8],
     goals: &Goals,
-    allowlist: &[AllowEntry],
-    used: &mut [bool],
+    allowlist: &mut [AllowEntry],
     findings: &mut Vec<String>,
 ) {
     if data.contains(&0) {
         // Binary: prose markers cannot hide in it readably.
         return;
     }
-    let mut check = |line_no: u64, label: &str| {
-        if let Some(at) = allowlist
-            .iter()
-            .position(|entry| entry.path == name && entry.marker == label && entry.line == line_no)
-        {
-            used[at] = true;
+    let mut check = |line_no: u64, label: &str, text: Option<&[u8]>| {
+        if let Some(entry) = allowlist.iter_mut().find(|entry| {
+            entry.remaining > 0
+                && entry.path == name
+                && entry.marker == label
+                && entry.text.as_deref().map(str::as_bytes) == text
+        }) {
+            entry.remaining -= 1;
         } else {
             findings.push(format!("{name}:{line_no}: {label}"));
         }
     };
     if !path_work_ids(name).is_empty() {
-        check(0, "k8");
+        check(0, "k8", None);
     }
     let ext = ext_of(name);
     let mut state = KindState::new();
@@ -1693,10 +1707,10 @@ fn scan_blob(
     for (line_no, line) in data.split(|b| *b == b'\n').enumerate() {
         let line_no = line_no as u64 + 1;
         for label in line_markers(line) {
-            check(line_no, label);
+            check(line_no, label, Some(line));
         }
         if ext == "rs" && has_k8_fn(line, test_path) {
-            check(line_no, "k8");
+            check(line_no, "k8", Some(line));
         }
         if kinds_here && state.kinds_read(line, ext) {
             let folded = fold(line);
@@ -1705,7 +1719,7 @@ fn scan_blob(
                 labels.push("k3");
             }
             for label in labels {
-                check(line_no, label);
+                check(line_no, label, Some(line));
             }
         }
     }
@@ -1752,7 +1766,7 @@ fn run_exported_tree(root: &Path, warn_only: bool, out: &mut dyn Write) -> i32 {
             return 1;
         }
     };
-    let allowlist = match worktree_config(root, ALLOWLIST_FILE) {
+    let mut allowlist = match worktree_config(root, ALLOWLIST_FILE) {
         Ok(Some(bytes)) => match parse_allowlist(&root.join(ALLOWLIST_FILE), &bytes) {
             Ok(entries) => entries,
             Err(error) => {
@@ -1766,7 +1780,6 @@ fn run_exported_tree(root: &Path, warn_only: bool, out: &mut dyn Write) -> i32 {
             return 1;
         }
     };
-    let mut used = vec![false; allowlist.len()];
     let goals = names_from_subjects(b"");
     let _ = writeln!(
         out,
@@ -1818,8 +1831,7 @@ fn run_exported_tree(root: &Path, warn_only: bool, out: &mut dyn Write) -> i32 {
                         &name,
                         target.to_string_lossy().as_bytes(),
                         &goals,
-                        &allowlist,
-                        &mut used,
+                        &mut allowlist,
                         &mut findings,
                     );
                 }
@@ -1828,11 +1840,11 @@ fn run_exported_tree(root: &Path, warn_only: bool, out: &mut dyn Write) -> i32 {
             continue;
         }
         match std::fs::read(&entry.path) {
-            Ok(data) => scan_blob(&name, &data, &goals, &allowlist, &mut used, &mut findings),
+            Ok(data) => scan_blob(&name, &data, &goals, &mut allowlist, &mut findings),
             Err(error) => findings.push(format!("{name}: cannot read: {error}")),
         }
     }
-    finish(out, warn_only, files, &allowlist, &used, &mut findings)
+    finish(out, warn_only, files, &allowlist, &mut findings)
 }
 
 /// Stale exceptions plus the one summary line. Shared by both reads.
@@ -1841,14 +1853,13 @@ fn finish(
     warn_only: bool,
     files: usize,
     allowlist: &[AllowEntry],
-    used: &[bool],
     findings: &mut Vec<String>,
 ) -> i32 {
-    for (entry, used) in allowlist.iter().zip(used) {
-        if !used {
+    for (index, entry) in allowlist.iter().enumerate() {
+        if entry.remaining > 0 {
             findings.push(format!(
-                "stale allow-list entry: {}:{} no longer matches marker \"{}\"; remove it from {ALLOWLIST_FILE}",
-                entry.path, entry.line, entry.marker
+                "stale allow-list entry: {} marker \"{}\" has {} unused occurrence(s) in {ALLOWLIST_FILE} entry {}",
+                entry.path, entry.marker, entry.remaining, index + 1
             ));
         }
     }
@@ -1983,41 +1994,51 @@ mod tests {
             )],
         );
         assert!(load_excludes(dir.as_path(), &head_rev(dir.as_path())).is_err());
-        for (body, ok) in [
-            (
-                r#"[{"path": "a.md", "marker": "goalname", "reason": ""}]"#,
-                false,
-            ),
-            (
-                r#"[{"path": "a.md", "marker": "no-such-marker", "reason": "x"}]"#,
-                false,
-            ),
-            (
-                r#"[{"path": "a.md", "marker": "goalname", "line": 3, "reason": "product word"}]"#,
-                true,
-            ),
-            (
-                r#"[{"path": "a.md", "marker": "goalname", "reason": "product word"}]"#,
-                false,
-            ),
-            (
-                r#"[{"path": "a.md", "marker": "goalname", "line": 0, "reason": "x"}]"#,
-                false,
-            ),
-            (
-                r#"[{"path": "a.md", "marker": "k8", "line": 0, "reason": "the path itself"}]"#,
-                true,
-            ),
+        let entry = serde_json::json!({
+            "path": "a.md", "marker": "goalname", "text": "example", "count": 1,
+            "reason": "product word"
+        });
+        let parse = |value: serde_json::Value| {
+            parse_allowlist(Path::new(ALLOWLIST_FILE), value.to_string().as_bytes())
+        };
+        assert!(parse(serde_json::json!([entry])).is_ok());
+        assert!(parse(serde_json::json!([entry, entry])).is_err());
+        for (key, value) in [
+            ("reason", serde_json::json!(" ")),
+            ("marker", serde_json::json!("unknown")),
+            ("line", serde_json::json!(1)),
+            ("text", serde_json::Value::Null),
+            ("text", serde_json::json!("two\nlines")),
+            ("count", serde_json::json!(0)),
+            ("count", serde_json::json!(-1)),
         ] {
-            let dir = fixture_repo("excludes", &[(ALLOWLIST_FILE, body)]);
-            let loaded = load_allowlist(dir.as_path(), &head_rev(dir.as_path()));
-            assert_eq!(loaded.is_ok(), ok, "for {body}");
-            if ok {
-                assert_eq!(loaded.unwrap().len(), 1);
-            }
-            let _ = std::fs::remove_dir_all(&dir);
+            let mut bad = entry.clone();
+            bad[key] = value;
+            assert!(parse(serde_json::json!([bad])).is_err(), "{key}");
+        }
+        for key in ["text", "count"] {
+            let mut bad = entry.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(parse(serde_json::json!([bad])).is_err(), "{key}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn note_exceptions(notes: &[(&str, &str)]) -> String {
+        let entries: Vec<_> = notes
+            .iter()
+            .map(|(marker, text)| {
+                serde_json::json!({
+                    "path": "notes.md", "marker": marker, "text": text.trim_end_matches('\n'),
+                    "count": 1, "reason": "test"
+                })
+            })
+            .collect();
+        // The JSON file itself is public, so escape the examples.
+        serde_json::to_string(&entries)
+            .unwrap()
+            .replace(' ', "\\u0020")
+            .replace('-', "\\u002d")
     }
 
     /// The whole check, run for real: a planted note fails, the exact
@@ -2027,13 +2048,8 @@ mod tests {
         // Built, never literal: the plant must not trip this file's
         // own scan.
         let note = format!("## {} what is new\n", MARKERS[0].1);
-        let red = fixture_repo(
-            "e2e",
-            &[(
-                "notes.md",
-                &format!("{note}// P1-4. Warm the bytes first.\n"),
-            )],
-        );
+        let kind = "// P1-4. Warm the bytes first.\n";
+        let red = fixture_repo("e2e", &[("notes.md", &format!("{note}{kind}"))]);
         let mut output = Vec::new();
         let args = ["--root".to_string(), red.to_string_lossy().into_owned()];
         assert_eq!(run_to(&args, &mut output), 1);
@@ -2046,13 +2062,10 @@ mod tests {
         let green = fixture_repo(
             "e2e",
             &[
-                (
-                    "notes.md",
-                    &format!("{note}// P1-4. Warm the bytes first.\n"),
-                ),
+                ("notes.md", &format!("plain\n{note}{kind}")),
                 (
                     ALLOWLIST_FILE,
-                    r#"[{"path": "notes.md", "marker": "reviewer-note", "line": 1, "reason": "x"}, {"path": "notes.md", "marker": "k5", "line": 2, "reason": "x"}]"#,
+                    &note_exceptions(&[("reviewer-note", &note), ("k5", kind)]),
                 ),
             ],
         );
@@ -2077,7 +2090,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("xtask")).unwrap();
         std::fs::write(
             dir.join(ALLOWLIST_FILE),
-            r#"[{"path": "notes.md", "marker": "reviewer-note", "line": 1, "reason": "x"}]"#,
+            note_exceptions(&[("reviewer-note", &note)]),
         )
         .unwrap();
         let mut output = Vec::new();
@@ -2256,7 +2269,7 @@ mod tests {
                 ("notes.md", "## For the reviewer: what is new\n"),
                 (
                     ALLOWLIST_FILE,
-                    r#"[{"path": "notes.md", "marker": "reviewer-note", "line": 1, "reason": "test"}]"#,
+                    r###"[{"path":"notes.md","marker":"reviewer-note","text":"## For\u0020the reviewer: what is new","count":1,"reason":"test"}]"###,
                 ),
             ],
         );

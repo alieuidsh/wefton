@@ -216,7 +216,24 @@ pub fn judge_frame(shape: AnswerShape, payload: &str) -> (FrameVerdict, Option<V
     }
     match serde_json::from_str::<Value>(trimmed) {
         Ok(value) => {
-            let verdict = judge_value(shape, &value);
+            let mut verdict = judge_value(shape, &value);
+            // Some providers omit choices on the final accounting chunk.
+            // A standalone non-stream answer still needs choices.
+            if shape == AnswerShape::Chat
+                && verdict == FrameVerdict::Drop
+                && value.get("choices").is_none()
+                && value.get("type").is_none()
+                && value
+                    .get("object")
+                    .is_none_or(|kind| kind == "chat.completion.chunk")
+                && value.get("usage").is_some_and(|usage| {
+                    ["prompt_tokens", "completion_tokens", "total_tokens"]
+                        .iter()
+                        .any(|field| usage.get(*field).is_some_and(Value::is_u64))
+                })
+            {
+                verdict = FrameVerdict::Pass;
+            }
             let kept = value.is_object().then_some(value);
             (verdict, kept)
         }
@@ -248,19 +265,7 @@ fn has_error_in_it(obj: &serde_json::Map<String, Value>) -> bool {
             .is_some_and(|error| !error.is_null())
 }
 
-/// Whether any choice carries a provider error, without exposing its contents.
-fn has_choice_error(value: Option<&Value>) -> bool {
-    value
-        .and_then(|value| value.get("choices"))
-        .and_then(Value::as_array)
-        .is_some_and(|choices| {
-            choices
-                .iter()
-                .any(|choice| choice.get("error").is_some_and(|error| !error.is_null()))
-        })
-}
-
-fn client_fault(fault: &ProviderFault, api: ApiFormat, _value: Option<&Value>) -> Value {
+fn client_fault(fault: &ProviderFault, api: ApiFormat) -> Value {
     match api {
         ApiFormat::Openai => fault.openai(),
         ApiFormat::Anthropic => fault.anthropic(),
@@ -335,9 +340,9 @@ pub fn is_answer_body(shape: AnswerShape, value: &Value) -> bool {
 /// Split complete SSE lines off the front of `pending`: lines end at CR, LF,
 /// or CRLF. Returns `(line_start, line_end, segment_end)` per line — the
 /// line without its ending, and the end of line plus ending — with the total
-/// bytes consumed. A trailing lone CR is held back: it may be half of a
-/// CRLF split across chunks, so nothing complete is ever held back longer
-/// than its line end.
+/// bytes consumed. Keep a trailing CR on a nonempty line for a possible
+/// LF. On a blank line the event is complete already, even if the sender
+/// waits for a response before sending another byte.
 fn split_lines(pending: &[u8]) -> (Vec<(usize, usize, usize)>, usize) {
     let mut lines = Vec::new();
     let mut start = 0usize;
@@ -358,7 +363,7 @@ fn split_lines(pending: &[u8]) -> (Vec<(usize, usize, usize)>, usize) {
                     lines.push((start, at, at + 2));
                     at += 2;
                     start = at;
-                } else if at + 1 == pending.len() {
+                } else if at + 1 == pending.len() && at != start {
                     break;
                 } else {
                     lines.push((start, at, at + 1));
@@ -564,7 +569,7 @@ fn sse_event(event: &str, payload: &str) -> Vec<u8> {
 }
 
 pub(crate) fn limit_fault(api: ApiFormat, reason: &str) -> Vec<u8> {
-    let mut body = client_fault(&ProviderFault::Unreadable { status: 502 }, api, None);
+    let mut body = client_fault(&ProviderFault::Unreadable { status: 502 }, api);
     body["error"]["message"] = Value::String(reason.to_owned());
     if api == ApiFormat::Openai {
         body["error"]["code"] = Value::String(reason.to_owned());
@@ -575,7 +580,7 @@ pub(crate) fn limit_fault(api: ApiFormat, reason: &str) -> Vec<u8> {
     }
 }
 
-/// A direct stream's allowlist gate: an event's bytes pass through untouched,
+/// A direct stream's allowlist gate: data lines pass through untouched,
 /// but only when the one judging function ([`judge_frame`]) passes its data
 /// for this route's API. Anything else ends the stream with our own fault
 /// frame; a well-formed object of an unknown type without any error is
@@ -590,11 +595,14 @@ pub struct DirectStreamGate {
     raw: Vec<u8>,
     data: Vec<String>,
     saw_comment: bool,
+    saw_data: bool,
+    unframed: bool,
+    forwarded_cr: bool,
+    saw_event: bool,
     event_bytes: usize,
     skipping: bool,
     finished: bool,
     saw_error: bool,
-    close_upstream: bool,
     local_busy: bool,
     dropped: u64,
     unknown_dropped: u64,
@@ -612,11 +620,14 @@ impl DirectStreamGate {
             raw: Vec::new(),
             data: Vec::new(),
             saw_comment: false,
+            saw_data: false,
+            unframed: false,
+            forwarded_cr: false,
+            saw_event: false,
             event_bytes: 0,
             skipping: false,
             finished: false,
             saw_error: false,
-            close_upstream: false,
             local_busy: false,
             dropped: 0,
             unknown_dropped: 0,
@@ -636,25 +647,27 @@ impl DirectStreamGate {
     }
 
     pub fn close_upstream(&self) -> bool {
-        self.close_upstream
+        self.saw_error
     }
 
     fn clear_event(&mut self) {
         self.raw = Vec::new();
         self.data = Vec::new();
         self.saw_comment = false;
+        self.saw_event = false;
         self.event_bytes = 0;
     }
 
     /// One line of the in-progress event: data lines are judged and kept,
     /// comment lines are dropped (they earn our own keep-alive instead),
-    /// every other line is kept byte for byte.
+    /// and the client event name can only come from a judged type.
     fn push_line(&mut self, line: &[u8], segment: &[u8]) {
         if line.first() == Some(&b':') {
             self.saw_comment = true;
             return;
         }
         if let Some(payload) = line.strip_prefix(b"data:") {
+            self.saw_data = true;
             let payload = if payload.first() == Some(&b' ') {
                 &payload[1..]
             } else {
@@ -662,8 +675,16 @@ impl DirectStreamGate {
             };
             self.data
                 .push(String::from_utf8_lossy(payload).into_owned());
+            self.raw.extend_from_slice(segment);
+        } else if line.starts_with(b"event:") {
+            self.saw_event = true;
+        } else if !line.iter().all(u8::is_ascii_whitespace)
+            && ![&b"id:"[..], b"retry:"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        {
+            self.unframed = true;
         }
-        self.raw.extend_from_slice(segment);
     }
 
     /// Judge the in-progress event now that it is complete. Returns true
@@ -684,18 +705,27 @@ impl DirectStreamGate {
             return false;
         }
         match judge_frame(self.shape, &payload) {
-            (FrameVerdict::Pass, _) => {
+            (FrameVerdict::Pass, value) => {
+                // Only these two shapes restrict type to a list of event
+                // names. Never copy an arbitrary JSON string into a header.
+                let name = value.as_ref().and_then(|v| v["type"].as_str());
+                if let (true, AnswerShape::Anthropic | AnswerShape::Responses, Some(name)) =
+                    (self.saw_event, self.shape, name)
+                {
+                    out.extend_from_slice(b"event: ");
+                    out.extend_from_slice(name.as_bytes());
+                    out.push(b'\n');
+                }
                 out.extend_from_slice(&std::mem::take(&mut self.raw));
             }
             (FrameVerdict::Drop, _) => {
                 self.dropped += 1;
                 self.unknown_dropped += 1;
             }
-            (FrameVerdict::Fault, value) => {
+            (FrameVerdict::Fault, _) => {
                 self.log_unknown_dropped();
-                self.close_upstream = has_choice_error(value.as_ref());
                 let fault = ProviderFault::of_frame(&payload, &self.model);
-                out.extend_from_slice(&self.fault_frame(&fault, value.as_ref()));
+                out.extend_from_slice(&self.fault_frame(&fault));
                 self.saw_error = true;
                 self.finished = true;
                 self.pending.clear();
@@ -736,7 +766,6 @@ impl DirectStreamGate {
         self.clear_event();
         self.finished = true;
         self.saw_error = true;
-        self.close_upstream = true;
         limit_fault(self.client_api, reason)
     }
 
@@ -765,6 +794,11 @@ impl DirectStreamGate {
             return Vec::new();
         }
         let mut out = Vec::new();
+        // Preserve the LF of a split CRLF only when we actually sent the
+        // preceding blank CR. The splitter consumes it as an empty event.
+        if std::mem::take(&mut self.forwarded_cr) && self.pending.starts_with(b"\n") {
+            out.push(b'\n');
+        }
         let (lines, consumed) = split_lines(&self.pending);
         for (from, to, seg_end) in lines {
             let line = self.pending[from..to].to_vec();
@@ -781,10 +815,18 @@ impl DirectStreamGate {
                 return out;
             }
             if line.is_empty() {
+                // Removing an intervening field can turn two line endings
+                // into one CRLF, losing the event boundary.
+                if self.raw.ends_with(b"\r") && segment == b"\n" {
+                    self.raw.push(b'\n');
+                }
                 self.raw.extend_from_slice(&segment);
+                let before = out.len();
                 if self.complete_event(&mut out) {
                     return out;
                 }
+                self.forwarded_cr =
+                    seg_end == self.pending.len() && out.len() > before && out.ends_with(b"\r");
                 continue;
             }
             self.push_line(&line, &segment);
@@ -824,13 +866,18 @@ impl DirectStreamGate {
         }
         let mut out = Vec::new();
         self.complete_event(&mut out);
+        if self.unframed && !self.saw_data {
+            self.saw_error = true;
+            let fault = ProviderFault::of_frame("", &self.model);
+            out.extend(self.fault_frame(&fault));
+        }
         self.pending_reservation.release();
         self.log_unknown_dropped();
         out
     }
 
-    fn fault_frame(&self, fault: &ProviderFault, value: Option<&Value>) -> Vec<u8> {
-        let body = client_fault(fault, self.client_api, value).to_string();
+    fn fault_frame(&self, fault: &ProviderFault) -> Vec<u8> {
+        let body = client_fault(fault, self.client_api).to_string();
         match self.client_api {
             ApiFormat::Openai => sse_data(&body),
             ApiFormat::Anthropic => sse_event("error", &body),
@@ -907,7 +954,7 @@ impl AnthropicToOpenAiStream {
     }
 
     pub fn close_upstream(&self) -> bool {
-        self.saw_error && self.split.skipping
+        self.saw_error
     }
 
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
@@ -1214,7 +1261,6 @@ pub struct OpenAiToAnthropicStream {
     dropped: u64,
     unknown_dropped: u64,
     saw_error: bool,
-    close_upstream: bool,
 }
 
 impl OpenAiToAnthropicStream {
@@ -1242,7 +1288,6 @@ impl OpenAiToAnthropicStream {
             dropped: 0,
             unknown_dropped: 0,
             saw_error: false,
-            close_upstream: false,
         }
     }
 
@@ -1265,7 +1310,7 @@ impl OpenAiToAnthropicStream {
     }
 
     pub fn close_upstream(&self) -> bool {
-        self.close_upstream || (self.saw_error && self.split.skipping)
+        self.saw_error
     }
 
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
@@ -1346,11 +1391,10 @@ impl OpenAiToAnthropicStream {
                 self.unknown_dropped += 1;
                 return Vec::new();
             }
-            (FrameVerdict::Fault, value) => {
-                self.close_upstream = has_choice_error(value.as_ref());
+            (FrameVerdict::Fault, _) => {
                 self.ensure_started(&mut out);
                 let fault = ProviderFault::of_frame(event, &self.requested_model);
-                let body = client_fault(&fault, ApiFormat::Anthropic, value.as_ref());
+                let body = client_fault(&fault, ApiFormat::Anthropic);
                 out.extend_from_slice(&sse_event("error", &body.to_string()));
                 self.saw_error = true;
                 self.finished = true;
@@ -1580,6 +1624,48 @@ impl Default for OpenAiToAnthropicStream {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chat_usage_without_choices_is_stream_only_and_plain_errors_fault() {
+        let payload = r#"{"usage":{"prompt_tokens":7,"completion_tokens":4}}"#;
+        let wire = format!("data: {payload}\n\ndata: [DONE]\n\n");
+        let mut direct = DirectStreamGate::new(AnswerShape::Chat, ApiFormat::Openai, "m");
+        assert_eq!(direct.feed(wire.as_bytes()), wire.as_bytes());
+        assert!(!is_answer_body(
+            AnswerShape::Chat,
+            &serde_json::from_str(payload).unwrap()
+        ));
+        let mut translated = OpenAiToAnthropicStream::new();
+        let frames = parse_data_frames(&translated.feed(wire.as_bytes()));
+        assert!(frames
+            .iter()
+            .any(|frame| frame["usage"]["output_tokens"] == 4));
+        for body in ["provider details", "upstream error: provider details\n\n"] {
+            let mut gate = DirectStreamGate::new(AnswerShape::Chat, ApiFormat::Openai, "m");
+            assert!(gate.feed(body.as_bytes()).is_empty());
+            let fault = String::from_utf8(gate.finish()).unwrap();
+            assert!(
+                gate.saw_error() && fault.contains("error") && !fault.contains("provider details")
+            );
+        }
+    }
+
+    #[test]
+    fn blank_cr_dispatches_without_waiting_for_more_bytes() {
+        let wire = b"data: [DONE]\r\r";
+        for cut in 0..=wire.len() {
+            let mut direct = DirectStreamGate::new(AnswerShape::Chat, ApiFormat::Openai, "m");
+            let mut out = direct.feed(&wire[..cut]);
+            out.extend(direct.feed(&wire[cut..]));
+            assert_eq!(out, wire);
+            assert_eq!(direct.feed(b"\n"), b"\n");
+            let mut split = super::SseSplit::default();
+            let mut events = split.feed(&wire[..cut]);
+            events.extend(split.feed(&wire[cut..]));
+            assert_eq!(events, ["[DONE]"]);
+            assert!(split.feed(b"\n").is_empty());
+        }
+    }
+
     #[test]
     fn routebig_sse_final_cr_ends_line() {
         let mut split = super::SseSplit::default();
@@ -1862,6 +1948,102 @@ mod tests {
     }
 
     #[test]
+    fn blank_cr_delivers_without_another_byte_and_split_crlf_stays_exact() {
+        let wire = b"data: {\"choices\":[{}]}\r\r";
+        let mut gate = DirectStreamGate::new(AnswerShape::Chat, ApiFormat::Openai, "m");
+        assert_eq!(gate.feed(wire), wire);
+        assert_eq!(gate.feed(b"\ndata: [DONE]\r\n\r"), b"\ndata: [DONE]\r\n\r");
+        assert_eq!(gate.feed(b"\n"), b"\n");
+        let mut translated = OpenAiToAnthropicStream::new();
+        assert!(!translated.feed(wire).is_empty());
+        assert!(!translated.feed(b"data: [DONE]\r\r").is_empty());
+        assert!(translated.finish().is_empty());
+        assert!(!translated.saw_error());
+    }
+
+    #[test]
+    fn usage_without_choices_is_stream_only_and_plain_errors_fault() {
+        let wire = b"data: {\"usage\":{\"completion_tokens\":17}}\n\ndata: [DONE]\n\n";
+        let mut gate = DirectStreamGate::new(AnswerShape::Chat, ApiFormat::Openai, "m");
+        assert_eq!(gate.feed(wire), wire);
+        assert!(!is_answer_body(
+            AnswerShape::Chat,
+            &json!({"usage":{"completion_tokens":17}})
+        ));
+        for kind in ["type", "object"] {
+            let unknown = json!({(kind):"future","usage":{"completion_tokens":17}});
+            assert_eq!(
+                judge_frame(AnswerShape::Chat, &unknown.to_string()).0,
+                FrameVerdict::Drop
+            );
+        }
+        let mut translated = OpenAiToAnthropicStream::new();
+        let frames = parse_data_frames(&translated.feed(wire));
+        assert!(frames.iter().any(|f| f["usage"]["output_tokens"] == 17));
+        let mut gate = DirectStreamGate::new(AnswerShape::Chat, ApiFormat::Openai, "m");
+        assert!(gate.feed(b"provider failed: zirconium\n\n").is_empty());
+        let out = String::from_utf8(gate.finish()).unwrap();
+        assert!(gate.saw_error() && out.contains("error") && !out.contains("zirconium"));
+        assert!(gate.finish().is_empty());
+    }
+
+    #[test]
+    fn direct_stream_metadata_cannot_override_the_answer() {
+        for (shape, api, data, event) in [
+            (
+                AnswerShape::Anthropic,
+                ApiFormat::Anthropic,
+                r#"{"type":"ping"}"#,
+                "event: ping\n",
+            ),
+            (
+                AnswerShape::Responses,
+                ApiFormat::Openai,
+                r#"{"type":"response.completed"}"#,
+                "event: response.completed\n",
+            ),
+            (
+                AnswerShape::Chat,
+                ApiFormat::Openai,
+                r#"{"type":"x\nid: fake","choices":[{}]}"#,
+                "",
+            ),
+        ] {
+            let wire = format!(
+                "id: private\revent: error\nretry: 25\r\nfoo: private\ndata: {data}\nevent: error\n\n"
+            );
+            let mut gate = DirectStreamGate::new(shape, api, "m");
+            let mut out = Vec::new();
+            for chunk in wire.as_bytes().chunks(3) {
+                out.extend(gate.feed(chunk));
+            }
+            out.extend(gate.finish());
+            assert_eq!(out, format!("{event}data: {data}\n\n").as_bytes());
+        }
+    }
+
+    #[test]
+    fn dropping_metadata_preserves_a_mixed_line_ending_boundary() {
+        let mut gate = DirectStreamGate::new(AnswerShape::Chat, ApiFormat::Openai, "m");
+        let out = gate.feed(b"data: {\"choices\":[{}]}\rid: private\n\ndata: [DONE]\n\n");
+        assert_eq!(out, b"data: {\"choices\":[{}]}\r\n\ndata: [DONE]\n\n");
+    }
+
+    #[test]
+    fn terminal_fault_stops_all_stream_readers() {
+        let wire = b"data: {\"error\":{\"message\":\"no\"}}\n\n";
+        let mut direct = DirectStreamGate::new(AnswerShape::Chat, ApiFormat::Openai, "m");
+        let mut chat = AnthropicToOpenAiStream::new(false);
+        let mut messages = OpenAiToAnthropicStream::new();
+        assert!(!direct.feed(wire).is_empty());
+        assert!(!chat.feed(wire).is_empty());
+        assert!(!messages.feed(wire).is_empty());
+        assert!(direct.close_upstream());
+        assert!(chat.close_upstream());
+        assert!(messages.close_upstream());
+    }
+
+    #[test]
     fn test_direct_gate_framing_bom_comments_and_cr() {
         // BOM at the start is taken off; comments become our own
         // keep-alive; CR, LF, and CRLF all end lines; what passes goes
@@ -1914,8 +2096,9 @@ mod tests {
     }
 
     /// 200 made-up frames through the gate, each cut at every byte: none
-    /// of the marked words goes on, ordinary frames pass byte for byte,
-    /// and every split agrees with the whole feed.
+    /// of the marked words goes on, ordinary frames pass (a provider
+    /// event line is dropped for Chat), and every split agrees with
+    /// the whole feed.
     #[test]
     fn test_direct_gate_fuzz_200_made_up_frames() {
         const MARKERS: [&str; 4] = ["zirconium", "quartzite", "user_acct_99", "kvetching"];
@@ -1998,13 +2181,10 @@ mod tests {
                 );
             }
             if *passes {
-                // A comment line beside data is dropped; the event needs
-                // no keep-alive of its own.
-                let wanted = if let Some(rest) = wire.strip_prefix(": note\n") {
-                    rest.to_owned()
-                } else {
-                    wire.clone()
-                };
+                let wanted = wire
+                    .strip_prefix(": note\n")
+                    .or_else(|| wire.strip_prefix("event: note\n"))
+                    .unwrap_or(wire);
                 assert_eq!(whole, wanted.as_bytes(), "frame {at} must pass: {wire:?}");
                 assert!(!gate.saw_error(), "frame {at} faulted");
             } else if *silent {

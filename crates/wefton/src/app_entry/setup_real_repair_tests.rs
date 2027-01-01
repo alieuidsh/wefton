@@ -59,6 +59,7 @@ fn missing_authority_and_activation_is_not_already_done() {
 fn real_iso_a_sandbox_step_finishes_what_an_interrupted_setup_left() {
     // The sandbox step needs the real bubblewrap program.
     if skip_unmapped_root() || !std::path::Path::new("/usr/bin/bwrap").exists() {
+        eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -158,6 +159,7 @@ fn git_metadata(data: &Path) -> serde_json::Value {
 #[test]
 fn r7_b832_support_run() {
     let Some(layout) = std::env::var_os("WEFTON_TEST_R7_B832_LAYOUT") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let data = PathBuf::from(std::env::var_os("WEFTON_TEST_R7_B832_DATA").unwrap());
@@ -206,6 +208,7 @@ fn r7_b832_support_run() {
 fn real_iso_a_sandbox_step_finishes_what_an_interrupted_setup_left_with_alternates() {
     // The sandbox gate, written out: the sandbox step needs the real bubblewrap program.
     if skip_unmapped_root() || !std::path::Path::new("/usr/bin/bwrap").exists() {
+        eprintln!("SKIP: sandbox needs mapped root and bubblewrap");
         return;
     }
     let held = tempfile::tempdir().unwrap();

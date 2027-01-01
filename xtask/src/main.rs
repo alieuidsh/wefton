@@ -1,6 +1,7 @@
 mod accept;
 mod arch;
 mod check;
+mod ci_tests;
 mod fmt_plan;
 mod gate;
 mod gateway_guards;
@@ -36,13 +37,14 @@ fn main() {
             "export-release" => release_tools::export_release(&rest),
             "leak-scan" => release_tools::leak_scan(&rest),
             "check" => check::run(&rest),
+            "ci-tests" => ci_tests::run(&rest),
             "gate" => gate::run(&rest),
             // CLI-only: the perf budget check runs in the release check,
             // never as a merge gate (see merge_checks tests).
             "perf" => perf::run(&rest),
             _ => {
                 eprintln!(
-                    "Usage: cargo xtask <leak-scan [--root DIR] | export-release [--root DIR] DIR | check-size [--root DIR] | check-layers [--root DIR] [--map FILE] [--metadata FILE] [--require-all] | check-src [--root DIR] [--map FILE] [--notice FILE] | check-notice [--root DIR] [--notice FILE] [--write] | check [--frozen] [--require-all] [--list] | check-license [--root DIR] | check-release-features [--root DIR] [--release-bin PATH] [--engine-bin PATH] | check-release-public [--root DIR] [--warn-only] | check-no-script-runtime [--root DIR] | check-acceptance [--root DIR] | check-test-lang [--root DIR] | check-todo [--root DIR] [--baseline FILE] [--update] [--allow-raise] | check-gateway-guards [--root DIR] | check-engine-lock [--root DIR] | check-printed-commands [--root DIR] | gate [--list|verify TIP] | perf <measure|check|idle>> / 用法：cargo xtask <檢查命令、gate [--list|verify TIP] 或 perf <measure|check|idle> | check-sandbox-limits [--root DIR]>"
+                    "Usage: cargo xtask <leak-scan [--root DIR] | export-release [--root DIR] DIR | ci-tests <--list | --list-json [--github-output] | parity | run SET [--write-missing FILE]> | check-size [--root DIR] | check-layers [--root DIR] [--map FILE] [--metadata FILE] [--require-all] | check-src [--root DIR] [--map FILE] [--notice FILE] | check-notice [--root DIR] [--notice FILE] [--write] | check [--frozen] [--require-all] [--list] [--skip-tests] | check-license [--root DIR] | check-release-features [--root DIR] [--release-bin PATH] [--engine-bin PATH] | check-release-public [--root DIR] [--warn-only] | check-no-script-runtime [--root DIR] | check-acceptance [--root DIR] | check-test-lang [--root DIR] | check-todo [--root DIR] [--baseline FILE] [--update] [--allow-raise] | check-gateway-guards [--root DIR] | check-engine-lock [--root DIR] | check-printed-commands [--root DIR] | gate [--list|verify TIP] | perf <measure|check|idle>> / 用法：cargo xtask <檢查命令、gate [--list|verify TIP] 或 perf <measure|check|idle> | check-sandbox-limits [--root DIR]>"
                 );
                 2
             }

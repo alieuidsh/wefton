@@ -805,3 +805,21 @@ fn runrec_review_without_requested_settings_has_nulls() {
     assert_eq!(row.fields.get("model"), Some(&JsonValue::Null));
     assert_eq!(row.fields.get("effort"), Some(&JsonValue::Null));
 }
+
+#[test]
+fn agentease_cross_project_ask_points_to_project_before_lease() {
+    let rig = rig();
+    let mut leader = base_agent(LEAD, PROJECT, 10);
+    leader.role = AgentRole::Leader;
+    put_agent(&rig.ports, &leader);
+    let mut request = ask(WORKER, "do it", "req-project");
+    request.actor = format!("agent:{LEAD}");
+    request.project_id = Some("proj_00000000000000000000000000000002".into());
+    let error = begin_ask(&rig.dispatch, &request).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(
+        error.message.contains("--project") && !error.message.contains("lease"),
+        "{error:?}"
+    );
+    assert_untouched(&rig);
+}

@@ -147,11 +147,6 @@ fn stat_cpu_ticks(bytes: &[u8]) -> Option<u64> {
     Some(total)
 }
 
-/// A program that starts this long after the turn's root is a command a tool
-/// ran, not part of the runtime or the helpers it starts with.
-#[cfg(target_os = "linux")]
-const TOOL_AFTER_SECS: u64 = 10;
-
 /// When the process of one `stat` line started, in ticks since boot.
 #[cfg(target_os = "linux")]
 fn stat_start_ticks(bytes: &[u8]) -> Option<u64> {
@@ -160,68 +155,42 @@ fn stat_start_ticks(bytes: &[u8]) -> Option<u64> {
     rest.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// Read total and tool CPU from the same observation, including when it
-/// uses the rate-limited full fallback. Ended children contribute through
-/// their parent's counters.
+/// CPU of the whole turn, including waited-for children. A runtime can
+/// launch internal helpers at any time. Process start ticks identify the
+/// members of this observation but cannot attribute their CPU to a tool.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-pub(crate) fn tree_and_tool_cpu_ms(
+pub(crate) fn tree_cpu_ms(
     pid: u32,
-) -> Result<(Option<u64>, Option<u64>), wefton_foundation::core_error::WeftonError> {
+) -> Result<Option<u64>, wefton_foundation::core_error::WeftonError> {
     if pid < 2 {
-        return Ok((None, None));
+        return Ok(None);
     }
     // SAFETY: `sysconf` reads a system constant and has no preconditions.
     let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let Ok(per_second) = u64::try_from(per_second) else {
-        return Ok((None, None));
+        return Ok(None);
     };
     if per_second == 0 {
-        return Ok((None, None));
+        return Ok(None);
     }
     let Some(root_start) = crate::kill_tree::activity_stat(pid)
         .ok()
         .and_then(|bytes| stat_start_ticks(&bytes))
     else {
-        return Ok((None, None));
+        return Ok(None);
     };
-    let tool_start = root_start.saturating_add(TOOL_AFTER_SECS.saturating_mul(per_second));
-    let (mut total, mut tools) = (None, None);
     let activity =
         crate::kill_tree::observe_descendants(pid, root_start).map_err(|_| scan_error(pid))?;
     if activity.needs_full_look() {
         return Err(scan_error(pid));
     }
     let ticks = |bytes: &[u8]| Some((stat_start_ticks(bytes)?, stat_cpu_ticks(bytes)?));
-    for (start, used) in activity.cpu_ticks(ticks) {
-        total = Some(total.unwrap_or(0u64).saturating_add(used));
-        let tool_ticks = if start >= tool_start { used } else { 0 };
-        tools = Some(tools.unwrap_or(0u64).saturating_add(tool_ticks));
-    }
-    let ms = |ticks: u64| ticks.saturating_mul(1_000) / per_second;
-    Ok((total.map(ms), tools.map(ms)))
-}
-
-/// CPU time of the tree under `pid`.
-#[cfg(target_os = "linux")]
-pub(crate) fn tree_cpu_ms(
-    pid: u32,
-) -> Result<Option<u64>, wefton_foundation::core_error::WeftonError> {
-    tree_and_tool_cpu_ms(pid).map(|(total, _)| total)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn tool_cpu_ms(
-    pid: u32,
-) -> Result<Option<u64>, wefton_foundation::core_error::WeftonError> {
-    tree_and_tool_cpu_ms(pid).map(|(_, tools)| tools)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn tool_cpu_ms(
-    _pid: u32,
-) -> Result<Option<u64>, wefton_foundation::core_error::WeftonError> {
-    Ok(None)
+    let total = activity
+        .cpu_ticks(ticks)
+        .map(|(_, used)| used)
+        .reduce(u64::saturating_add);
+    Ok(total.map(|ticks| ticks.saturating_mul(1_000) / per_second))
 }
 
 #[cfg(windows)]
@@ -620,6 +589,24 @@ pub(crate) fn tree_members(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_cpu_sample_does_not_infer_tool_invocations() {
+        use wefton_execution_ports::process::ProcessPort;
+        let supervisor = crate::tree_supervision::native_tree_supervisor(false);
+        let mut child = crate::test_guard::ChildGuard::spawn(
+            std::process::Command::new("/bin/cat").stdin(std::process::Stdio::piped()),
+        )
+        .unwrap();
+        let input = child.0.take_stdin().unwrap();
+        let (total, tools) = supervisor.tree_and_tool_cpu_ms(child.id()).unwrap();
+        assert!(total.is_some());
+        assert_eq!(tools, None);
+        assert_eq!(supervisor.tool_cpu_ms(child.id()).unwrap(), None);
+        drop(input);
+        assert!(child.wait().unwrap().success());
+    }
 
     #[test]
     fn zombie_never_flags_the_current_process() {

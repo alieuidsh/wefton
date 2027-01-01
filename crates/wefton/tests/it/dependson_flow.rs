@@ -186,6 +186,131 @@ impl Rig {
 }
 
 #[test]
+fn runner_status_counts_pending_even_when_its_predecessor_is_cancelled() {
+    let rig = Rig::new();
+    let upstream = rig.create(None);
+    let dependent = rig.create(Some(&upstream));
+    rig.close(&upstream, true);
+    assert_eq!(rig.state(&dependent), "PENDING");
+    let read = |args: &[&str]| {
+        let out = run_wefton(rig.h.data_dir(), args);
+        assert!(out.status.success(), "{}", out.stderr_str());
+        out.stdout_str()
+    };
+    let report = read(&[
+        "runner",
+        "status",
+        "--project",
+        PROJECT,
+        "--actor",
+        "human:alice",
+        "--json",
+    ]);
+    let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(value["tasks"]["open"], 1, "{report}");
+    assert_eq!(
+        value["tasks"]["by_state"],
+        serde_json::json!({"PENDING": 1})
+    );
+    assert!(value["tasks"]["oldest_open_task_idle_minutes"].is_u64());
+    let text = read(&["status", "--project", PROJECT, "--actor", "human:alice"]);
+    assert!(
+        text.contains("tasks: 1 open") && text.contains("PENDING 1"),
+        "{text}"
+    );
+}
+
+#[test]
+fn task_show_follows_pending_dependencies_before_and_after_assignment() {
+    let rig = Rig::new();
+    let a = rig.create(None);
+    let b = rig.create(None);
+    let task = rig.create_with_dependencies(&[&a, &b]);
+    let show = || {
+        let out = run_wefton(
+            rig.h.data_dir(),
+            &[
+                "task",
+                "show",
+                &task,
+                "--project",
+                PROJECT,
+                "--actor",
+                "human:alice",
+                "--json",
+            ],
+        );
+        assert!(out.status.success(), "{}", out.stderr_str());
+        let row: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let lines = row["nextLines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !lines.contains("task report") && !lines.contains("hand-over"),
+            "{lines}"
+        );
+        lines
+    };
+    let waiting = show();
+    assert!(
+        waiting.contains(&format!("task show {a}")) && waiting.contains(&format!("task show {b}")),
+        "{waiting}"
+    );
+    assert!(!waiting.contains("waive-dependency"), "{waiting}");
+    rig.ask(&task, FRESH, "held");
+    assert_eq!(rig.state(&task), "PENDING");
+    rig.close(&a, true);
+    let mixed = show();
+    assert!(mixed.contains(&format!("task show {b}")), "{mixed}");
+    assert!(!mixed.contains(&format!("--depends-on {b}")), "{mixed}");
+    let waive = |lines: &str, upstream: &str| {
+        let line = lines
+            .lines()
+            .find(|line| {
+                line.contains(&format!(
+                    "task waive-dependency {task} --depends-on {upstream}"
+                ))
+            })
+            .unwrap_or_else(|| panic!("{lines}"));
+        let words = shlex::split(line.strip_prefix("also: wefton ").unwrap()).unwrap();
+        let mut cmd = crate::harness::ext::wefton_command();
+        cmd.args(words);
+        let out =
+            crate::harness::ext::run_command_timeout(&mut cmd, std::time::Duration::from_secs(30))
+                .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    waive(&mixed, &a);
+    assert!(!show().contains(&a));
+    rig.close(&b, true);
+    let human = run_wefton(
+        rig.h.data_dir(),
+        &[
+            "task",
+            "show",
+            &task,
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:alice",
+        ],
+    );
+    assert!(human.status.success(), "{}", human.stderr_str());
+    let text = human.stdout_str();
+    assert!(text.contains("closed without reaching main"), "{text}");
+    waive(&text, &b);
+    let released = show();
+    assert!(
+        released.contains("runner status") && !released.contains("waive-dependency"),
+        "{released}"
+    );
+}
+
+#[test]
 fn dependson_cli_open_waiver_explains_next_step() {
     let rig = Rig::new();
     let upstream = rig.create(None);

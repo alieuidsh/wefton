@@ -373,11 +373,18 @@ fn spawn_app_server(
     // the child finishes writing auth.json while keeping the lock held, and the
     // kernel releases the flock when the child exits.
     let lock_fd = lock.as_raw_fd();
-    // SAFETY: fcntl(F_SETFD, 0) is async-signal-safe and clears FD_CLOEXEC
-    // only in the child process after fork.
+    // SAFETY: umask and fcntl(F_SETFD, 0) are async-signal-safe; both
+    // run only in the child process after fork.
     #[allow(unsafe_code)]
     unsafe {
         command.pre_exec(move || {
+            // The child rewrites the shared holder file (tmp + rename)
+            // with its own umask-derived mode. Born 0600/0700, the file
+            // is never visible with wide rights to a concurrent start
+            // or probe that checks before taking the vendor lock; otherwise
+            // concurrent starts can refuse it as having bad permissions.
+            // The post-exit harden stays as the exact-mode guarantee.
+            libc::umask(0o077);
             if libc::fcntl(lock_fd, libc::F_SETFD, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
             }

@@ -43,6 +43,7 @@ fn start<'a>(task: &'a StoredRecord, worker: &'a StoredRecord) -> Option<&'a str
         .filter(|base| super::oid(base))
 }
 
+// gitrepo-reviewed: require_untouched
 pub(in crate::task_lifecycle) fn require_untouched(
     tasks: &TaskLifecycle,
     task: &TaskRecord,

@@ -100,23 +100,15 @@ fn attached_task(
 ) -> Result<Option<(String, Option<String>)>, WeftonError> {
     use wefton_state_ports::store::Bounded;
     const MAX_TASKS: usize = 50_000;
-    let attached = |row: &StoredRecord| {
-        matches!(
-            row.fields.get("reviewCopy"),
-            Some(JsonValue::Object(fields)) if matches!(
-                fields.get("dir"), Some(JsonValue::String(dir)) if Path::new(dir) == copy.dir
-            )
-        )
-    };
+    let same_dir = |fields: &BTreeMap<String, JsonValue>| matches!(fields.get("dir"), Some(JsonValue::String(dir)) if Path::new(dir) == copy.dir);
+    let attached = |row: &StoredRecord| find_attachment(&row.fields, same_dir).is_some();
     let Bounded::Complete(records) =
         store.list_bounded("tasks", &attached, MAX_TASKS, MAX_TASKS)?
     else {
         return Err(scope_error());
     };
     Ok(records.into_iter().next().and_then(|row| {
-        let JsonValue::Object(fields) = row.fields.get("reviewCopy")? else {
-            return None;
-        };
+        let fields = find_attachment(&row.fields, same_dir)?;
         Some((row.id, stored_string(fields, "reviewerAgentId")))
     }))
 }
@@ -260,6 +252,7 @@ pub(crate) fn parse_stored_copy(value: &JsonValue) -> Result<ReviewCopy, WeftonE
         },
         created_at: SystemTime::UNIX_EPOCH,
         skipped_symlinks,
+        omitted: None,
         left_out: match fields.get("leftOutLinks") {
             Some(JsonValue::Array(items)) => items
                 .iter()
@@ -307,6 +300,7 @@ pub(crate) fn copy_from_descriptor(
         created_at: SystemTime::UNIX_EPOCH,
         skipped_symlinks: Vec::new(),
         left_out: Vec::new(),
+        omitted: None,
         copied_bytes: 0,
         reviewer_agent_id: String::new(),
         report_revision: 0,

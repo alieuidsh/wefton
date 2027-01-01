@@ -1,32 +1,40 @@
 use super::*;
+use wefton_state_ports::store::Bounded;
 
-fn seat_open_count(
+fn sole_open_task(
     tasks: &crate::task_lifecycle::TaskLifecycle,
     project_id: &str,
     reporter: &str,
-) -> usize {
-    tasks
-        ._state
-        .store()
-        .list("tasks", &|row| {
-            matches!(row.fields.get("projectId"), Some(JsonValue::String(p)) if p == project_id)
-                && matches!(row.fields.get("assignee"), Some(JsonValue::String(a)) if a == reporter)
-                && matches!(row.fields.get("state"), Some(JsonValue::String(s)) if s == "ASSIGNED" || s == "IN_PROGRESS")
-        })
-        .map(|rows| rows.len())
-        .unwrap_or(0)
+    task_id: &str,
+) -> bool {
+    let open = tasks._state.store().list_bounded("tasks", &|row| {
+        matches!(row.fields.get("projectId"), Some(JsonValue::String(p)) if p == project_id)
+            && matches!(row.fields.get("assignee"), Some(JsonValue::String(a)) if a == reporter)
+            && matches!(row.fields.get("state"), Some(JsonValue::String(s)) if s == "ASSIGNED" || s == "IN_PROGRESS")
+    }, 1, 100_000);
+    matches!(open, Ok(Bounded::Complete(rows)) if rows.len() == 1 && rows[0].id == task_id)
 }
 
 fn label_is_task_anywhere(
     tasks: &crate::task_lifecycle::TaskLifecycle,
+    project_id: &str,
     trimmed: &str,
 ) -> Option<bool> {
-    if trimmed.is_empty() {
-        return Some(false);
+    if tasks._state.store().get("tasks", trimmed).ok()?.is_some() {
+        return Some(true);
     }
-    let projects = tasks.machine_store().list("projects", &|_| true).ok()?;
-    for project in &projects {
-        let store = tasks._state.project_store(&project.id).ok()?;
+    // Use the same machine-wide view for the index and the project
+    // stores. The scoped task service may expose only the current seat's
+    // project. An incomplete index cannot establish a unique label.
+    let Bounded::Complete(projects) = tasks
+        .machine_store()
+        .list_bounded("projects", &|_| true, 512, 100_000)
+        .ok()?
+    else {
+        return None;
+    };
+    for project in projects.iter().filter(|p| p.id != project_id) {
+        let store = tasks.report_root.project_store(&project.id).ok()?;
         if store.get("tasks", trimmed).ok()?.is_some() {
             return Some(true);
         }
@@ -68,14 +76,14 @@ fn typo_normalized_summary(
     if !super::worker_reply::is_single_typo(label, task_id) {
         return Ok(None);
     }
-    if seat_open_count(tasks, project_id, reporter) != 1 {
+    if !sole_open_task(tasks, project_id, reporter, task_id) {
         return Ok(None);
     }
     let trimmed = label.trim();
     if trimmed == task_id {
         return Ok(None);
     }
-    match label_is_task_anywhere(tasks, trimmed) {
+    match label_is_task_anywhere(tasks, project_id, trimmed) {
         Some(true) | None => return Ok(None),
         Some(false) => {}
     }
@@ -126,7 +134,7 @@ pub(in super::super) fn report_line(summary: &str) -> Option<&str> {
     for line in summary.lines() {
         // Four spaces or a tab starts an indented Markdown code block, not a
         // report. Preserve the example rather than interpreting its contents.
-        if line.starts_with("    ") || line.starts_with('\t') {
+        if super::worker_reply::indented_code(line) {
             continue;
         }
         let beginning = line.trim_start();
@@ -237,6 +245,7 @@ pub(in super::super) fn live_tip(
     assignee_tip_from(tasks, &agent)
 }
 
+// gitrepo-reviewed: assignee_tip_from
 pub(in super::super) fn assignee_tip_from(
     tasks: &TaskLifecycle,
     agent: &wefton_state_ports::store::StoredRecord,
@@ -289,6 +298,7 @@ pub(in super::super) fn assignee_tip_from(
 /// A new commit can leave untracked files for the report to name. An
 /// answer at the base still needs a clean folder to prove no work was left.
 #[cfg(not(windows))]
+// gitrepo-reviewed: seat_commit_state
 pub(in crate::task_lifecycle) fn seat_commit_state(
     tasks: &TaskLifecycle,
     task_id: &str,
@@ -838,7 +848,7 @@ fn report_attempt(
         let message = if wefton_feature_ports::required_checks::at_return_limit(&stored.fields) {
             "The rework limit is reached and its notice has not yet been delivered; ask the project leader to review the failed checks and use `task waive-checks` if appropriate / 已達重工上限，通知尚未送達；請專案負責人檢視失敗的檢查，並在適當時使用 `task waive-checks`"
         } else {
-            "The previous required-check return is still being queued"
+            "The previous required-check return is still being queued / 上次必要檢查的退回通知仍在排隊等候傳送"
         };
         return Err(CheckError::refused(
             &stored,
@@ -1622,6 +1632,18 @@ fn report_attempt(
             .as_deref()
             .is_some_and(|claim| head.starts_with(claim))
     });
+    if confirmed.is_none()
+        && wefton_feature_ports::required_checks::acceptance::has_commands(&stored.fields)
+    {
+        return Err(CheckError::refused(
+            &stored,
+            report_guard::refuse(
+                ErrorCode::Conflict,
+                "acceptance_commit_required",
+                "This task has run: acceptance commands. An answer alone cannot be checked. Commit the work and report again, or tell the leader why no change is needed. / 此任務有 run: 驗收指令，僅回覆文字無法驗收。請提交變更後再回報，或告知主控為何不需變更。",
+            ),
+        ));
+    }
     if repair_correction {
         let repaired = freshness::repair_tip(&stored.fields);
         if !verified_seat || repaired.is_none() || confirmed.as_deref() == repaired {

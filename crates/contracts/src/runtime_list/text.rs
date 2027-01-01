@@ -118,7 +118,21 @@ pub fn reason_text(reason: &str, args: &TextArgs<'_>) -> Option<(String, String)
                 .flag("runtime", runtime);
             let setup_zh = wefton_foundation::next_command::PrintedCommand::wefton(&["setup"])
                 .flag("runtime", zh_runtime);
-            if !args.detail.is_empty() {
+            if !args.version.is_empty()
+                && args
+                    .detail
+                    .split(',')
+                    .any(|item| item.trim() == args.version)
+            {
+                (
+                    format!(
+                        "{runtime} {version} is a checked version, but this executable could not be verified. Run `{setup}` to fetch a checked copy. Your installed program is not touched."
+                    ),
+                    format!(
+                        "{zh_runtime} {zh_version} 是已檢查版本，但無法驗證此執行檔。請執行 `{setup_zh}` 下載已檢查的副本。您安裝的程式不會被更動。"
+                    ),
+                )
+            } else if !args.detail.is_empty() {
                 (
                     format!(
                         "{runtime} {version} is not checked yet (checked versions: {detail}). wefton can use its own checked copy instead — fetch it with `{setup}`; your installed program is not touched. Or install a checked version ({detail})."
@@ -531,6 +545,27 @@ mod text_tests {
         let (en, zh) = named("");
         assert!(en.contains("could not verify"), "{en}");
         assert!(zh.contains("無法從說明輸出驗證"), "{zh}");
+    }
+
+    #[test]
+    fn known_version_does_not_imply_a_verified_executable() {
+        let mut args = TextArgs {
+            runtime_id: "openai.codex",
+            version: "0.171.0",
+            detail: "0.163.0, 0.171.0",
+            ..Default::default()
+        };
+        let (en, zh) = reason_text(LAUNCH_UNVERIFIED, &args).unwrap();
+        assert!(en.contains("this executable could not be verified"), "{en}");
+        assert!(zh.contains("無法驗證此執行檔"), "{zh}");
+        assert!(en.contains("wefton setup") && zh.contains("wefton setup"));
+        args.version = "0.171";
+        assert!(
+            reason_text(LAUNCH_UNVERIFIED, &args)
+                .unwrap()
+                .0
+                .contains("not checked yet")
+        );
     }
 
     #[test]

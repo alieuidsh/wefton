@@ -103,16 +103,22 @@ fn collect_runtimes_and_readings(
         .collect();
     runtimes.sort();
     runtimes.dedup();
+    // An unbound seat asks for every source of its runtime in this project.
+    // Repeat a failed read, but include a successful scan only once.
+    let mut discovered = std::collections::BTreeSet::new();
     let readings: Vec<_> = bindings
         .iter()
         .flat_map(|b| {
             if b.opaque_source_binding.is_empty() {
-                crate::read_state::saved_runtime_readings(
-                    state.as_ref(),
-                    &b.project_id,
-                    &b.runtime_or_route_id,
-                )
-                .unwrap_or_default()
+                let key = (&b.project_id, &b.runtime_or_route_id);
+                if !discovered.insert(key) {
+                    return Vec::new();
+                }
+                crate::read_state::saved_runtime_readings(state.as_ref(), key.0, key.1)
+                    .unwrap_or_else(|_| {
+                        discovered.remove(&key);
+                        Vec::new()
+                    })
             } else {
                 reads
                     .snapshot(b)

@@ -449,6 +449,13 @@ fn a_turn_that_ends_before_looking_is_reported_and_the_sentence_waits() {
         assert!(ok, "{err}");
         let value = answer(&out);
         assert_eq!(value["outcome"], "turn_ended", "{value}");
+        assert!(
+            value["text"]
+                .as_str()
+                .unwrap()
+                .contains("may already have read it"),
+            "{value}"
+        );
         assert_eq!(state(&rig, value["messageId"].as_str().unwrap()), "QUEUED");
     });
 }

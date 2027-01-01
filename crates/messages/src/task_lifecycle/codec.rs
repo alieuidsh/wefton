@@ -678,10 +678,10 @@ pub(super) fn list_tasks(
     _tasks: &crate::task_lifecycle::TaskLifecycle,
     _project_id: &str,
 ) -> Result<Vec<crate::task_lifecycle::TaskRecord>, wefton_foundation::core_error::WeftonError> {
-    let stored = _tasks
-        ._state
-        .store()
-        .list(TASKS, &|record| field_is(record, "projectId", _project_id))?;
+    let stored = _tasks._state.store().list(TASKS, &|record| {
+        wefton_feature_ports::task_wait::delivery_task(record)
+            && field_is(record, "projectId", _project_id)
+    })?;
     let mut tasks: Vec<TaskRecord> = Vec::with_capacity(stored.len());
     for record in &stored {
         tasks.push(decode_record(record)?);

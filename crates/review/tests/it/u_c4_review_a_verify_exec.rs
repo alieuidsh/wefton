@@ -29,9 +29,15 @@ fn r11_verify_checks_unknown_executable() {
         Ok(_) => panic!("expected unknown executable refusal"),
         Err(e) => {
             assert_eq!(e.code, ErrorCode::Forbidden);
-            assert_eq!(
-                e.message,
-                "executable is not provided by the installed check image / 已安裝的檢查映像未提供此執行檔"
+            // `git` is installed but unsupported: the refusal says so and
+            // names a supported command instead of an install that helps nothing.
+            assert!(e.message.contains("`git`"), "{}", e.message);
+            assert!(e.message.contains("not supported"), "{}", e.message);
+            assert!(e.message.contains("sh, cargo"), "{}", e.message);
+            assert!(
+                !e.message.contains("system package manager"),
+                "{}",
+                e.message
             );
         }
     }
@@ -186,10 +192,8 @@ fn unknown_executable_never_spawns() {
     match run_checks(&executor, &request) {
         Err(error) => {
             assert_eq!(error.code, ErrorCode::Forbidden);
-            assert_eq!(
-                error.message,
-                "executable is not provided by the installed check image / 已安裝的檢查映像未提供此執行檔"
-            );
+            assert!(error.message.contains("`git`"), "{}", error.message);
+            assert!(error.message.contains("not supported"), "{}", error.message);
         }
         Ok(_) => panic!("expected unknown executable refusal"),
     }
@@ -361,10 +365,8 @@ fn empty_allowed_executables_fails_closed() {
     match validate_check_definitions(&check_map("lint", &["node"]), &[]) {
         Err(error) => {
             assert_eq!(error.code, ErrorCode::InvalidInput);
-            assert_eq!(
-                error.message,
-                "executable is not provided by the installed check image / 已安裝的檢查映像未提供此執行檔"
-            );
+            assert!(error.message.contains("`node`"), "{}", error.message);
+            assert!(error.message.contains("not supported"), "{}", error.message);
         }
         Ok(_) => panic!("expected an empty allowlist refusal"),
     }
@@ -380,10 +382,8 @@ fn empty_allowed_executables_fails_closed() {
     match run_checks(&executor, &request) {
         Err(error) => {
             assert_eq!(error.code, ErrorCode::InvalidInput);
-            assert_eq!(
-                error.message,
-                "executable is not provided by the installed check image / 已安裝的檢查映像未提供此執行檔"
-            );
+            assert!(error.message.contains("`node`"), "{}", error.message);
+            assert!(error.message.contains("not supported"), "{}", error.message);
         }
         Ok(_) => panic!("expected an empty allowlist refusal"),
     }
@@ -715,8 +715,9 @@ fn installed_check_image_provides_only_the_shell() {
     use wefton_review::verify_checks::{host_check_tool_available, sandbox_check_executables};
 
     // The image supplies sh. Linux x86_64 also mounts system tools read-only.
-    // Neither an arbitrary installed tool nor Cargo's detection-only projection
-    // is permission to name that executable in a checks file.
+    // Neither an arbitrary installed tool nor Cargo's toolchain projection is
+    // in this host-only list: the caller adds `cargo` once it probed a
+    // toolchain, under the same rule detection uses.
     let mut expected = vec!["sh"];
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         expected.extend(
@@ -729,9 +730,14 @@ fn installed_check_image_provides_only_the_shell() {
         );
     }
     assert_eq!(sandbox_check_executables(), expected);
+    let allowed = sandbox_check_executables();
     let mut policy = policy_object();
-    apply_required_checks(&mut policy, &check_map("test", &["sh", "scripts/test.sh"]))
-        .expect("sh is provided by the installed check image");
+    apply_required_checks(
+        &mut policy,
+        &check_map("test", &["sh", "scripts/test.sh"]),
+        &allowed,
+    )
+    .expect("sh is provided by the installed check image");
     for argv in [
         vec!["cargo", "test"],
         vec!["python3", "-m", "pytest"],
@@ -743,7 +749,7 @@ fn installed_check_image_provides_only_the_shell() {
     ] {
         let mut policy = policy_object();
         let checks = check_map("test", &argv);
-        let result = apply_required_checks(&mut policy, &checks);
+        let result = apply_required_checks(&mut policy, &checks, &allowed);
         if expected.contains(&argv[0]) {
             result.unwrap();
             assert_eq!(
@@ -761,13 +767,292 @@ fn installed_check_image_provides_only_the_shell() {
         }
         let error = result.expect_err("unavailable or unlisted executable must be refused");
         assert_eq!(error.code, ErrorCode::Forbidden, "{argv:?}");
-        assert_eq!(
-            error.message,
-            "executable is not provided by the installed check image / 已安裝的檢查映像未提供此執行檔",
-            "{argv:?}"
+        // The refusal names the missing executable: `cargo` wants the Rust
+        // toolchain, a supported tool a system package, anything else is
+        // unsupported and says so.
+        let remedy = if argv[0] == "cargo" {
+            "rustup toolchain install stable"
+        } else if argv[0] == "node" {
+            "not supported"
+        } else {
+            "system package manager"
+        };
+        assert!(
+            error.message.contains(&format!("`{}`", argv[0])) && error.message.contains(remedy),
+            "{argv:?}: {}",
+            error.message
         );
     }
     let mut policy = policy_object();
-    let error = apply_required_checks(&mut policy, &check_map("test", &["/bin/rm"])).unwrap_err();
+    let error =
+        apply_required_checks(&mut policy, &check_map("test", &["/bin/rm"]), &allowed).unwrap_err();
     assert_eq!(error.message, "argv[0] must be a bare executable name");
+}
+
+#[test]
+fn caller_provided_cargo_and_nextest_allowances_are_honored() {
+    use wefton_review::check_plan::allowed_executables_for;
+    use wefton_review::verify_checks::host_check_tool_available;
+
+    // What the caller probed, the validator honors: `cargo` with a toolchain,
+    // each `cargo` subcommand with its own binary beside it.
+    let mut policy = policy_object();
+    apply_required_checks(
+        &mut policy,
+        &check_map("test", &["cargo", "test", "--offline", "--locked"]),
+        &[String::from("sh"), String::from("cargo")],
+    )
+    .expect("cargo is accepted once the caller probed a toolchain");
+    apply_required_checks(
+        &mut policy,
+        &check_map(
+            "clippy",
+            &["cargo", "clippy", "--offline", "--", "-D", "warnings"],
+        ),
+        &[
+            String::from("sh"),
+            String::from("cargo"),
+            String::from("cargo-clippy"),
+        ],
+    )
+    .expect("clippy is accepted once the caller probed its component");
+    apply_required_checks(
+        &mut policy,
+        &check_map("fmt", &["cargo", "fmt", "--check"]),
+        &[
+            String::from("sh"),
+            String::from("cargo"),
+            String::from("cargo-fmt"),
+        ],
+    )
+    .expect("fmt is accepted once the caller probed its component");
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        apply_required_checks(
+            &mut policy,
+            &check_map("fmt", &["cargo", "fmt", "--all", "--check"]),
+            &[String::from("sh")],
+        )
+        .expect("the fmt check stays accepted without a probed toolchain");
+    }
+    apply_required_checks(
+        &mut policy,
+        &check_map("nextest", &["cargo", "nextest", "run"]),
+        &[
+            String::from("sh"),
+            String::from("cargo"),
+            String::from("cargo-nextest"),
+        ],
+    )
+    .expect("nextest is accepted once the caller probed its binary");
+    // The component binaries are capabilities, never bare check commands: a
+    // direct call would bypass cargo's argument gates, so one carrying an
+    // escape flag is refused before any flag is read.
+    for argv in [
+        &[
+            "cargo-nextest",
+            "nextest",
+            "run",
+            "--manifest-path",
+            "elsewhere/Cargo.toml",
+        ][..],
+        &["cargo-clippy", "clippy"][..],
+        &["cargo-fmt", "fmt"][..],
+    ] {
+        let error = validate_check_definitions(
+            &check_map("direct", argv),
+            &[
+                String::from("sh"),
+                String::from("cargo"),
+                String::from("cargo-nextest"),
+                String::from("cargo-clippy"),
+                String::from("cargo-fmt"),
+            ],
+        )
+        .expect_err("a component binary itself must be refused");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{argv:?}");
+        assert!(
+            error
+                .message
+                .contains("runs only through its `cargo` subcommand"),
+            "{argv:?}: {}",
+            error.message
+        );
+    }
+    // The same escape through `cargo` itself stays refused by the flag gate.
+    let error = validate_check_definitions(
+        &check_map(
+            "escape",
+            &[
+                "cargo",
+                "nextest",
+                "run",
+                "--manifest-path",
+                "elsewhere/Cargo.toml",
+            ],
+        ),
+        &[
+            String::from("sh"),
+            String::from("cargo"),
+            String::from("cargo-nextest"),
+        ],
+    )
+    .expect_err("a cargo escape flag must be refused");
+    assert_eq!(error.message, "argv contains a code-execution flag");
+    // The run-time list carries the same capabilities, so a stored check runs
+    // wherever `checks set` accepted it.
+    let allowed = allowed_executables_for(&[String::from("cargo"), String::from("test")]);
+    assert_eq!(
+        allowed.iter().any(|tool| tool == "cargo-nextest"),
+        host_check_tool_available("cargo-nextest")
+    );
+    let allowed = allowed_executables_for(&[String::from("cargo"), String::from("clippy")]);
+    for tool in ["cargo", "cargo-clippy", "cargo-fmt"] {
+        assert!(
+            allowed.iter().any(|item| item == tool),
+            "a stored cargo check keeps its capabilities: {allowed:?}"
+        );
+    }
+}
+
+#[test]
+fn refusal_names_the_missing_tool_its_lookup_and_the_remedy() {
+    // A missing tool fails closed with a refusal that names the executable,
+    // where the sandbox looked for it, and the one remedy.
+    for (argv, tool, lookup, remedy) in [
+        (
+            &["npm", "test"][..],
+            "npm",
+            "/usr/bin",
+            "system package manager",
+        ),
+        (
+            &["python3", "-m", "unittest", "discover"][..],
+            "python3",
+            "/usr/bin",
+            "system package manager",
+        ),
+        (
+            &["cargo", "test", "--offline", "--locked"][..],
+            "cargo",
+            "rustup",
+            "rustup toolchain install stable",
+        ),
+    ] {
+        let error = validate_check_definitions(&check_map("test", argv), &[String::from("sh")])
+            .expect_err("a missing tool must be refused");
+        assert_eq!(error.code, ErrorCode::Forbidden, "{argv:?}");
+        assert!(
+            error.message.contains(&format!("`{tool}`")),
+            "{argv:?}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains(lookup),
+            "{argv:?}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains(remedy),
+            "{argv:?}: {}",
+            error.message
+        );
+        assert_eq!(
+            error.details.get("executable"),
+            Some(&JsonValue::String(tool.to_string())),
+            "{argv:?}"
+        );
+    }
+    // `cargo nextest` with cargo allowed but its own binary missing names
+    // `cargo-nextest`, not `cargo`.
+    let error = validate_check_definitions(
+        &check_map("test", &["cargo", "nextest", "run"]),
+        &[String::from("sh"), String::from("cargo")],
+    )
+    .expect_err("a missing nextest binary must be refused");
+    assert!(
+        error.message.contains("`cargo-nextest`"),
+        "{}",
+        error.message
+    );
+    assert!(error.message.contains("/usr/bin"), "{}", error.message);
+    assert!(error.message.contains("cargo test"), "{}", error.message);
+    // `cargo clippy` and a non-exact `cargo fmt` name their missing
+    // components, with the lookup and the remedy.
+    for (argv, tool, driver, remedy) in [
+        (
+            &["cargo", "clippy"][..],
+            "cargo-clippy",
+            "clippy-driver",
+            "rustup component add clippy",
+        ),
+        (
+            &["cargo", "fmt", "--check"][..],
+            "cargo-fmt",
+            "rustfmt",
+            "rustup component add rustfmt",
+        ),
+    ] {
+        let error = validate_check_definitions(
+            &check_map("test", argv),
+            &[String::from("sh"), String::from("cargo")],
+        )
+        .expect_err("a missing component must be refused");
+        assert_eq!(error.code, ErrorCode::Forbidden, "{argv:?}");
+        assert!(
+            error.message.contains(&format!("`{tool}`")),
+            "{argv:?}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains(&format!("`{driver}`")),
+            "{argv:?}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains("bin directory"),
+            "{argv:?}: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains(remedy),
+            "{argv:?}: {}",
+            error.message
+        );
+        assert_eq!(
+            error.details.get("executable"),
+            Some(&JsonValue::String(tool.to_string())),
+            "{argv:?}"
+        );
+    }
+    // An installed but unsupported executable is refused as unsupported, with
+    // a remedy that can change the outcome instead of an install that cannot.
+    let error = validate_check_definitions(
+        &check_map("test", &["git", "status"]),
+        &[String::from("sh")],
+    )
+    .expect_err("an unsupported executable must be refused");
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(error.message.contains("`git`"), "{}", error.message);
+    assert!(error.message.contains("not supported"), "{}", error.message);
+    assert!(error.message.contains("sh, cargo"), "{}", error.message);
+    assert!(
+        !error.message.contains("system package manager"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        error.details.get("executable"),
+        Some(&JsonValue::String("git".to_string())),
+    );
+}
+
+#[test]
+fn stored_plan_path_approves_nextest_like_checks_set() {
+    use wefton_review::check_plan::validate_step_argv;
+
+    // `checks set` accepts `cargo nextest` with its binary probed, so the
+    // stored-plan path must not refuse it as unapproved before execution.
+    validate_step_argv("nextest", &["cargo".into(), "nextest".into(), "run".into()])
+        .expect("nextest stays approved wherever checks set accepts it");
+    validate_step_argv("run", &["cargo".into(), "run".into()]).expect_err("run stays unapproved");
 }

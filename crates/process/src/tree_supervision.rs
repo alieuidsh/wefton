@@ -649,21 +649,6 @@ impl wefton_execution_ports::process::ProcessPort for NativeTreeSupervisor {
         crate::pid_signal::tree_cpu_ms(pid)
     }
 
-    fn tool_cpu_ms(
-        &self,
-        pid: u32,
-    ) -> Result<Option<u64>, wefton_foundation::core_error::WeftonError> {
-        crate::pid_signal::tool_cpu_ms(pid)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn tree_and_tool_cpu_ms(
-        &self,
-        pid: u32,
-    ) -> Result<(Option<u64>, Option<u64>), wefton_foundation::core_error::WeftonError> {
-        crate::pid_signal::tree_and_tool_cpu_ms(pid)
-    }
-
     fn tree_members(
         &self,
         pid: u32,

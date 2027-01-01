@@ -116,7 +116,7 @@ pub fn default_data_dir() -> std::path::PathBuf {
             .join("wefton")
             .join("data")
     } else {
-        env_path("XDG_DATA_HOME")
+        xdg_path("XDG_DATA_HOME")
             .unwrap_or_else(|| home().join(".local").join("share"))
             .join("wefton")
     }
@@ -417,6 +417,10 @@ fn env_path(name: &str) -> Option<std::path::PathBuf> {
         .map(Into::into)
 }
 
+fn xdg_path(name: &str) -> Option<std::path::PathBuf> {
+    env_path(name).filter(|path| path.is_absolute())
+}
+
 fn home() -> std::path::PathBuf {
     #[allow(deprecated)]
     env_path("USERPROFILE")
@@ -429,7 +433,7 @@ fn user_config_dir() -> std::path::PathBuf {
     if cfg!(windows) {
         env_path("APPDATA").unwrap_or_else(|| home().join("AppData").join("Roaming"))
     } else {
-        env_path("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config"))
+        xdg_path("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config"))
     }
 }
 
@@ -535,6 +539,17 @@ mod data_dir_tests {
         assert_eq!(result.source, LocationSource::Flag);
         assert_eq!(result.path, cwd.join("chosen"));
     }
+    fn pointer_json(data: &std::path::Path) -> String {
+        serde_json::json!({"dataDir": data}).to_string()
+    }
+
+    #[test]
+    fn pointer_fixture_preserves_verbatim_paths() {
+        let data = std::path::Path::new(r"\\?\C:\folder\recorded");
+        let value: serde_json::Value = serde_json::from_str(&pointer_json(data)).unwrap();
+        assert_eq!(value["dataDir"].as_str(), data.to_str());
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn precedence_and_invalid_pointer() {
@@ -545,6 +560,10 @@ mod data_dir_tests {
                 "env" => (cwd.join("env"), LocationSource::Environment),
                 "pointer" => (cwd.join("recorded"), LocationSource::Pointer),
                 "default" => (cwd.join("share/wefton"), LocationSource::Default),
+                "relative-xdg" => {
+                    assert_eq!(pointer_file(), cwd.join(".config/wefton/config.json"));
+                    (cwd.join(".local/share/wefton"), LocationSource::Default)
+                }
                 "broken" => (cwd.clone(), LocationSource::Default),
                 _ => panic!("unexpected case"),
             };
@@ -562,14 +581,7 @@ mod data_dir_tests {
         let config = temp.path().join("config");
         std::fs::create_dir_all(config.join("wefton")).unwrap();
         let pointer = config.join("wefton/config.json");
-        std::fs::write(
-            &pointer,
-            format!(
-                r#"{{"dataDir":"{}"}}"#,
-                temp.path().join("recorded").display()
-            ),
-        )
-        .unwrap();
+        std::fs::write(&pointer, pointer_json(&temp.path().join("recorded"))).unwrap();
         std::fs::create_dir(temp.path().join(".wefton-data")).unwrap();
         let run = |case: &str, with_env: bool| {
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -582,6 +594,13 @@ mod data_dir_tests {
                 .env("WEFTON_LOCATION_TEST_CHILD", case)
                 .env("XDG_CONFIG_HOME", &config)
                 .env("XDG_DATA_HOME", temp.path().join("share"));
+            if case == "relative-xdg" {
+                command
+                    .env_remove("USERPROFILE")
+                    .env("HOME", temp.path())
+                    .env("XDG_CONFIG_HOME", "config")
+                    .env("XDG_DATA_HOME", "share");
+            }
             if with_env {
                 command.env("WEFTON_DATA_DIR", "env");
             } else {
@@ -592,6 +611,7 @@ mod data_dir_tests {
         run("flag", true);
         run("env", true);
         run("pointer", false);
+        run("relative-xdg", false);
         // The folder in the current folder is not used, whatever the record says.
         std::fs::write(&pointer, r#"{"dataDir":"relative"}"#).unwrap();
         run("broken", false);
@@ -634,15 +654,9 @@ mod data_dir_tests {
         let roaming = temp.path().join("roaming");
         std::fs::create_dir_all(&local).unwrap();
         std::fs::create_dir_all(roaming.join("wefton")).unwrap();
-        // Forward slashes: backslashes would be JSON escapes, and Windows
-        // treats both as separators.
-        let recorded = roaming
-            .join("recorded")
-            .to_string_lossy()
-            .replace('\\', "/");
         std::fs::write(
             roaming.join("wefton/config.json"),
-            format!(r#"{{"dataDir":"{recorded}"}}"#),
+            pointer_json(&roaming.join("recorded")),
         )
         .unwrap();
         let run = |case: &str, with_pointer: bool| {

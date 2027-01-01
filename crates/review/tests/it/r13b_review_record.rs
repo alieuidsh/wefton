@@ -275,6 +275,16 @@ fn r13b_record_fail_routes_rework_round_plus_one() {
         )],
     );
     seed_request(&state);
+    state
+        .store
+        .insert(
+            "message-sequences",
+            &InsertRecord {
+                id: PROJECT.into(),
+                fields: BTreeMap::from([("seq".into(), n(80))]),
+            },
+        )
+        .unwrap();
     let recorder = recorder_over(&state);
     record_review(&recorder, &record_request(Verdict::Fail, "missing tests")).expect("record fail");
 
@@ -285,6 +295,18 @@ fn r13b_record_fail_routes_rework_round_plus_one() {
     assert_eq!(first_review(&task).get("verdict"), Some(&s("FAIL")));
     let rework = messages_to(&state, "worker");
     assert_eq!(rework.len(), 1, "one rework request");
+    assert_eq!(field(&rework[0], "seq"), n(81));
+    assert_eq!(
+        field(
+            &state
+                .store
+                .get("message-sequences", PROJECT)
+                .unwrap()
+                .unwrap(),
+            "seq"
+        ),
+        n(81)
+    );
     assert!(
         format!("{:?}", rework[0].fields).contains("Keep the network off."),
         "{:?}",
@@ -394,6 +416,17 @@ fn r13b_route_fail_budget_exhausted_refused() {
     let again = route_fail(&recorder, TASK, &review, 2).expect_err("still refused");
     assert_eq!(again.code, ErrorCode::LimitExceeded);
     assert_eq!(messages_to(&state, "lead").len(), 1);
+    assert_eq!(
+        field(
+            &state
+                .store
+                .get("message-sequences", PROJECT)
+                .unwrap()
+                .unwrap(),
+            "seq"
+        ),
+        n(1)
+    );
 }
 
 #[test]

@@ -8,7 +8,7 @@ We support Ubuntu 22.04, 24.04 and 26.04 (x86_64). We tested clean installs on a
 
 `curl -fsSL https://github.com/alieuidsh/wefton/releases/latest/download/install.sh | sh`
 
-- To pin the archive, replace `| sh` with `| sh -s -- --version v0.1.0`. This checks the archive checksum and trusts the installer delivered by GitHub.
+- To pin the archive, replace `| sh` with `| sh -s -- --version v0.1.1`. This checks the archive checksum and trusts the installer delivered by GitHub.
 - If any Ubuntu dependency is missing (see `ubuntuInstall` in setup or doctor output), ask the person to run `sudo apt update && sudo apt install git curl bubblewrap xvfb xauth dbus-daemon x11-apps at-spi2-core`. The private desktop works automatically once its packages are present. Setup can continue without them.
 - On Ubuntu 22.04 the default Git 2.34 is too old. Before installing packages, ask the person to run `sudo add-apt-repository ppa:git-core/ppa && sudo apt update`.
 - To check the installer too, use the following alternative.

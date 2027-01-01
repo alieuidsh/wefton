@@ -1108,8 +1108,8 @@ pub trait ProcessPort: Send + Sync {
     ) -> Result<Option<u64>, wefton_foundation::core_error::WeftonError> {
         Ok(None)
     }
-    /// Of that, the processes started after the turn's own programs: the
-    /// commands its tools run. `None`: not told apart here.
+    /// CPU attributable to a tool invocation. A descendant's age alone
+    /// cannot establish this. Return `None` without attribution evidence.
     fn tool_cpu_ms(
         &self,
         _pid: u32,
@@ -1221,6 +1221,75 @@ mod tests {
                     ..LimitStop::new(resource, Some(8), Some(4))
                 };
                 let error = stop.failure();
+                let role = if reviewer { "reviewer" } else { "worker" };
+                let (reason, setting, action, remedy) = match resource {
+                    LimitResource::Memory => (
+                        "worker_memory_exceeded",
+                        format!("policy.limits.memory.{role}"),
+                        format!("memory.{role}="),
+                        "調高",
+                    ),
+                    LimitResource::Disk => (
+                        "worker_disk_exceeded",
+                        format!("policy.limits.disk.{role}"),
+                        format!("disk.{role}="),
+                        "調高",
+                    ),
+                    LimitResource::Entries => (
+                        "worker_disk_entries_exceeded",
+                        format!("policy.limits.entries.{role}"),
+                        format!("entries.{role}="),
+                        "調高",
+                    ),
+                    LimitResource::Processes => (
+                        "worker_process_cap_exceeded",
+                        "sandbox pids_limit".into(),
+                        "limits spaces".into(),
+                        "降低回合的並行數",
+                    ),
+                    LimitResource::KeptBuilds => (
+                        "kept_builds_exceeded",
+                        "retention.build_cache_project_gb".into(),
+                        "build_cache_project_gb=".into(),
+                        "調高",
+                    ),
+                    LimitResource::KeptBuildEntries => (
+                        "kept_build_entries_exceeded",
+                        "retention.build_cache_project_entries".into(),
+                        "build_cache_project_entries=".into(),
+                        "調高",
+                    ),
+                    LimitResource::KeptBuildDepth => (
+                        "kept_build_depth_exceeded",
+                        "build folder depth".into(),
+                        "spaces --space agent_1".into(),
+                        "檢查建置資料夾",
+                    ),
+                    LimitResource::KeptBuildUnreadable => (
+                        "kept_build_unreadable",
+                        "unreadable build folders".into(),
+                        "spaces --space agent_1".into(),
+                        "檢查建置資料夾",
+                    ),
+                    LimitResource::DiskFloor => (
+                        "worker_disk_floor_reached",
+                        "data disk free space".into(),
+                        "limits spaces".into(),
+                        "釋放資料磁碟空間",
+                    ),
+                    LimitResource::DiskFloorUnseen => (
+                        "worker_disk_floor_unseen",
+                        "data disk free space".into(),
+                        "limits spaces".into(),
+                        "釋放資料磁碟空間",
+                    ),
+                };
+                assert_eq!(error.details["reason"], JsonValue::String(reason.into()));
+                assert_eq!(error.details["setting"], JsonValue::String(setting));
+                assert!(
+                    matches!(&error.details["command"], JsonValue::String(command) if command.contains(&action))
+                );
+                assert!(error.message.contains(remedy), "{resource:?}: {error:?}");
                 for key in ["command", "inspectCommand"] {
                     let JsonValue::String(line) = &error.details[key] else {
                         panic!("{resource:?} {key} is not a string");

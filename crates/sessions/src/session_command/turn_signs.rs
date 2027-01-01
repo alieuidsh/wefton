@@ -36,7 +36,12 @@ impl Facts {
         match event {
             TurnEventKind::Text { text } if !text.is_empty() => {}
             TurnEventKind::ToolStart { activity_id } => {
-                self.tools.entry(activity_id.clone()).or_insert(Tool {
+                let std::collections::btree_map::Entry::Vacant(slot) =
+                    self.tools.entry(activity_id.clone())
+                else {
+                    return false;
+                };
+                slot.insert(Tool {
                     started_ms: now,
                     background: false,
                 });
@@ -48,7 +53,9 @@ impl Facts {
                 self.last_tool = Some((activity_id.clone(), label, now, None));
             }
             TurnEventKind::ToolEnd { activity_id } => {
-                self.tools.remove(activity_id);
+                if self.tools.remove(activity_id).is_none() {
+                    return false;
+                }
                 self.labels.remove(activity_id);
                 if let Some((_, _, _, ended)) =
                     self.last_tool.as_mut().filter(|(id, ..)| id == activity_id)
@@ -74,11 +81,13 @@ impl Facts {
                         return false;
                     }
                     Some("tool_background") => {
-                        if let Some(tool) = self.tools.get_mut(id) {
-                            tool.background = true;
-                        }
+                        let Some(tool) = self.tools.get_mut(id).filter(|tool| !tool.background)
+                        else {
+                            return false;
+                        };
+                        tool.background = true;
                     }
-                    Some("tool_output") => {}
+                    Some("tool_output") if self.tools.contains_key(id) => {}
                     _ => return false,
                 }
             }
@@ -237,6 +246,35 @@ mod tests {
         TurnEventKind::ToolStart {
             activity_id: id.into(),
         }
+    }
+
+    #[test]
+    fn repeated_or_unknown_tool_events_do_not_refresh_runner_status() {
+        let mut facts = Facts::default();
+        let fact = |kind: &str| TurnEventKind::Progress {
+            detail: JsonValue::Object(
+                [
+                    ("kind".into(), JsonValue::String(kind.into())),
+                    ("activity_id".into(), JsonValue::String("build".into())),
+                ]
+                .into(),
+            ),
+        };
+        let end = TurnEventKind::ToolEnd {
+            activity_id: "build".into(),
+        };
+        assert!(facts.take(&start("build"), 1));
+        assert!(!facts.take(&start("build"), 2));
+        assert_eq!(facts.last_sign_ms, 1);
+        assert!(facts.take(&fact("tool_background"), 3));
+        assert!(!facts.take(&fact("tool_background"), 4));
+        assert!(facts.take(&fact("tool_output"), 5));
+        assert!(facts.take(&end, 6));
+        assert!(!facts.take(&fact("tool_output"), 7));
+        assert!(!facts.take(&fact("tool_background"), 8));
+        assert!(!facts.take(&end, 9));
+        assert_eq!(facts.last_sign_ms, 6);
+        assert_eq!(facts.last_tool.unwrap().2, 1);
     }
 
     #[test]

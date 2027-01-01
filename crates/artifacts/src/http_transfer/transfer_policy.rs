@@ -98,6 +98,16 @@ pub(super) fn admit_source(source: &str, hosts: Option<&[String]>) -> Result<(),
         return Err(invalid());
     }
     let url = reqwest::Url::parse(source).map_err(|_| invalid())?;
+    #[cfg(debug_assertions)]
+    if std::env::var_os("WEFTON_TEST_FETCH_TABLE").is_some_and(|value| value == "loopback-only")
+        && !url
+            .host_str()
+            .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| ip.is_loopback())
+    {
+        wefton_foundation::eprintln_clean!("test-network-refused: non-loopback HTTP request");
+        return Err(denied());
+    }
     if url.host().is_none() || !url.username().is_empty() || url.password().is_some() {
         return Err(invalid());
     }

@@ -165,6 +165,7 @@ pub struct BatchSpawnResult {
     pub status: crate::agent_lifecycle::BatchSpawnStatus,
     pub agent: Option<crate::agent_registry::AgentRecord>,
     pub error: Option<crate::agent_lifecycle::BatchSpawnError>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,12 +222,12 @@ pub fn spawn_batch(
             Ok((SpawnRequest { project_id: required("projectId")?, role, actor: required("actor")?, runtime: text("runtime").or_else(|| text("runtimePluginId")), parent: text("parent").or_else(|| text("parentAgentId")), model: text("model").or_else(|| text("modelId")), effort: text("effort"), worktree: text("worktree"), worktree_of: text("worktreeOf"), refs, options, no_create_worktree, purpose: text("purpose"), name: name.clone() }, text("requestId")))
         };
         let result = parsed().and_then(|(request, _)| spawn::spawn(lifecycle, &request, None, true));
-        let (status, agent, error) = match result {
-            Ok((result, true)) => { counts.skipped += 1; (BatchSpawnStatus::Skipped, Some(result.agent), None) },
-            Ok((result, false)) => { counts.created += 1; (BatchSpawnStatus::Created, Some(result.agent), None) },
-            Err(error) => { counts.failed += 1; let reason = match error.details.get("reason") { Some(JsonValue::String(reason)) => Some(reason.clone()), _ => None }; (BatchSpawnStatus::Failed, None, Some(BatchSpawnError { code: error.code, message: error.message, reason })) },
+        let (status, agent, error, warnings) = match result {
+            Ok((result, true)) => { counts.skipped += 1; (BatchSpawnStatus::Skipped, Some(result.agent), None, result.warnings) },
+            Ok((result, false)) => { counts.created += 1; (BatchSpawnStatus::Created, Some(result.agent), None, result.warnings) },
+            Err(error) => { counts.failed += 1; let reason = match error.details.get("reason") { Some(JsonValue::String(reason)) => Some(reason.clone()), _ => None }; (BatchSpawnStatus::Failed, None, Some(BatchSpawnError { code: error.code, message: error.message, reason }), Vec::new()) },
         };
-        results.push(BatchSpawnResult { index, name, status, agent, error });
+        results.push(BatchSpawnResult { index, name, status, agent, error, warnings });
     }
     Ok(BatchSpawnReport { results, counts })
 }
@@ -274,34 +275,45 @@ const HELD_TASK_LIST_CAP: usize = 20;
 /// reports `seat_tasks_unverifiable`.
 const HELD_TASK_PROBE_CAP: usize = 1024;
 
-/// One free seat of a role that can take a handover, excluding the
-/// retiring seat itself: the smallest id wins, so the suggestion is
-/// stable. Bounded; an overflowing or failing lookup suggests nobody
-/// (the refusal then uses words, never a wrong command).
-fn first_idle_seat(
+const IDLE_SEAT_CAP: usize = 64;
+const REVIEW_PART_CAP: usize = 4;
+
+/// Take one bounded roster snapshot per role. On overflow or failure
+/// suggest nobody. The smallest eligible id wins for each task.
+fn idle_seats(
     store: &dyn wefton_state_ports::store::StorePort,
     project: &str,
     seat: &str,
     role: &str,
-    excluded: &std::collections::BTreeSet<String>,
-) -> Option<String> {
-    use wefton_foundation::core_error::JsonValue;
+) -> Vec<String> {
     use wefton_state_ports::store::Bounded;
+    // IDLE describes a turn: seats holding unfinished work take no
+    // handover either. An unreadable occupancy scan suggests nobody.
+    let Ok(excluded) = occupied_seats(store, project, role) else {
+        return Vec::new();
+    };
     let rows = match store.list_bounded(
         "agents",
         &|row| {
-            row.id != seat && !excluded.contains(&row.id)
-                && matches!(row.fields.get("projectId"), Some(JsonValue::String(found)) if found == project)
-                && matches!(row.fields.get("role"), Some(JsonValue::String(found)) if found == role)
-                && matches!(row.fields.get("status"), Some(JsonValue::String(status)) if status == "IDLE")
+            row.id != seat
+                && !excluded.contains(&row.id)
+                && wefton_feature_ports::task_wait::handover_candidate(row, project, role)
         },
-        64,
+        // Apply the cap after excluding this task's other reviewers.
+        IDLE_SEAT_CAP
+            + if role == "reviewer" {
+                REVIEW_PART_CAP
+            } else {
+                0
+            },
         100_000,
     ) {
         Ok(Bounded::Complete(rows)) => rows,
-        _ => return None,
+        _ => return Vec::new(),
     };
-    rows.into_iter().map(|row| row.id).min()
+    let mut ids: Vec<_> = rows.into_iter().map(|row| row.id).collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// Whether a reviewer-held task still waits on its reviewer: a
@@ -338,12 +350,81 @@ fn current_parts(
     object(row.fields.get("reviewParts")?).filter(|parts| !parts.is_empty())
 }
 
+fn part_awaited(row: &wefton_state_ports::store::StoredRecord, name: &str) -> bool {
+    use wefton_feature_ports::required_checks::{object, string};
+    let verdict = row
+        .fields
+        .get("reviewPartVerdicts")
+        .and_then(object)
+        .and_then(|v| v.get(name))
+        .and_then(object)
+        .and_then(|v| string(v, "verdict"));
+    let waiting = row
+        .fields
+        .get("reviewExportReask")
+        .and_then(object)
+        .is_some_and(|v| v.contains_key(name));
+    waiting || !matches!(verdict, Some("PASS" | "FAIL"))
+}
+
+/// IDLE describes a turn. Handover suggestions must also exclude seats
+/// holding unfinished whole work: a worker's open task or a whole
+/// review. Split parts stay per-task instead: a part reviewer may take
+/// another task's part, only never a second part of the same task.
+pub fn occupied_seats(
+    store: &dyn wefton_state_ports::store::StorePort,
+    project: &str,
+    role: &str,
+) -> Result<std::collections::BTreeSet<String>, wefton_foundation::core_error::WeftonError> {
+    use wefton_feature_ports::required_checks::string;
+    use wefton_foundation::core_error::{ErrorCode, WeftonError};
+    use wefton_state_ports::store::Bounded;
+    let limit = || WeftonError {
+        code: ErrorCode::LimitExceeded,
+        message: "Cannot verify which seats hold open tasks / 無法確認哪些席位仍有未結束的任務"
+            .into(),
+        details: Default::default(),
+    };
+    let Bounded::Complete(rows) = store.list_bounded(
+        "tasks",
+        &|row| {
+            string(&row.fields, "projectId") == Some(project)
+                && !matches!(string(&row.fields, "state"), Some("DONE" | "CANCELLED"))
+                && if role == "worker" {
+                    string(&row.fields, "assignee").is_some()
+                } else {
+                    string(&row.fields, "reviewerAgentId").is_some() || current_parts(row).is_some()
+                }
+        },
+        HELD_TASK_PROBE_CAP,
+        1_000_000,
+    )?
+    else {
+        return Err(limit());
+    };
+    let mut occupied = std::collections::BTreeSet::new();
+    for row in &rows {
+        if role == "worker" {
+            if let Some(id) = string(&row.fields, "assignee") {
+                occupied.insert(id.to_owned());
+            }
+        } else if wefton_feature_ports::messages::review_waiver_for_current(&row.fields).is_none()
+            && let Some(id) = string(&row.fields, "reviewerAgentId")
+            && reviewer_awaited(store, row)?
+        {
+            occupied.insert(id.to_owned());
+        }
+    }
+    Ok(occupied)
+}
+
 fn open_tasks_of(
     store: &dyn wefton_state_ports::store::StorePort,
     project: &str,
     seat: &str,
 ) -> Result<(Vec<HeldTask>, bool), wefton_foundation::core_error::WeftonError> {
     use wefton_feature_ports::required_checks::{object, string};
+    use wefton_feature_ports::task_wait::pending_handover_target;
     use wefton_foundation::core_error::{ErrorCode, JsonValue, WeftonError};
     use wefton_state_ports::store::Bounded;
     const SCAN_CAP: usize = 1_000_000;
@@ -351,17 +432,19 @@ fn open_tasks_of(
         "tasks",
         &|row| {
             let held = string(&row.fields, "assignee") == Some(seat)
+                || pending_handover_target(row) == Some(seat)
                 || string(&row.fields, "reviewerAgentId") == Some(seat)
                 || current_parts(row).is_some_and(|parts| {
-                    parts.len() > 4
+                    parts.len() > REVIEW_PART_CAP
                         || parts.values().any(|part| {
                             object(part).and_then(|entry| string(entry, "reviewer")) == Some(seat)
                         })
                 });
-            held && !matches!(
-                row.fields.get("state"),
-                Some(JsonValue::String(state)) if matches!(state.as_str(), "DONE" | "CANCELLED")
-            )
+            held && wefton_feature_ports::task_wait::delivery_task(row)
+                && !matches!(
+                    row.fields.get("state"),
+                    Some(JsonValue::String(state)) if matches!(state.as_str(), "DONE" | "CANCELLED")
+                )
         },
         HELD_TASK_PROBE_CAP,
         SCAN_CAP,
@@ -390,12 +473,27 @@ fn open_tasks_of(
             Some(JsonValue::String(state)) => state.clone(),
             _ => "unknown".to_string(),
         };
-        if string(&row.fields, "assignee") == Some(seat) {
+        let pending = pending_handover_target(row);
+        if string(&row.fields, "assignee") == Some(seat) || pending == Some(seat) {
+            // Before ownership moves, both seats are needed. The only
+            // retry is to the recorded destination while it is live.
+            let target = match pending {
+                Some(to)
+                    if to == seat
+                        || !store
+                            .get("agents", to)?
+                            .as_ref()
+                            .is_some_and(wefton_feature_ports::request::retired) =>
+                {
+                    Some(to.to_owned())
+                }
+                _ => None,
+            };
             held.push(HeldTask {
                 task: row.id.clone(),
                 role: "worker",
                 state: state.clone(),
-                target: None,
+                target,
                 part: None,
                 diversity_override: false,
             });
@@ -415,32 +513,27 @@ fn open_tasks_of(
             })
         };
         if let Some(parts) = current_parts(row) {
-            if parts.len() > 4 {
+            if parts.len() > REVIEW_PART_CAP {
                 return Err(WeftonError {
                     code: ErrorCode::LimitExceeded,
-                    message: "Cannot verify the review parts".into(),
-                    details: Default::default(),
+                    message: format!(
+                        "Cannot verify the review parts for task {0}: more than {REVIEW_PART_CAP} parts / 無法確認任務 {0} 的審查分區，已超過 {REVIEW_PART_CAP} 個分區",
+                        row.id
+                    ),
+                    details: [(
+                        "reason".into(),
+                        JsonValue::String("seat_review_unverifiable".into()),
+                    )]
+                    .into(),
                 });
             }
             for (name, entry) in parts {
                 let Some(entry) = object(entry) else { continue };
-                let verdict = row
-                    .fields
-                    .get("reviewPartVerdicts")
-                    .and_then(object)
-                    .and_then(|v| v.get(name))
-                    .and_then(object)
-                    .and_then(|v| string(v, "verdict"));
-                let waiting = row
-                    .fields
-                    .get("reviewExportReask")
-                    .and_then(object)
-                    .is_some_and(|v| v.contains_key(name));
-                if !waiting && matches!(verdict, Some("PASS" | "FAIL")) {
+                if !part_awaited(row, name) {
                     continue;
                 }
                 if let Some(reviewer) = string(entry, "reviewer") {
-                    occupied.insert(reviewer.to_owned());
+                    occupied.insert((row.id.as_str(), reviewer));
                     if reviewer == seat {
                         review(Some((
                             name.clone(),
@@ -471,23 +564,36 @@ fn open_tasks_of(
     held.sort_by(|left, right| left.task.cmp(&right.task).then(left.role.cmp(right.role)));
     let more = held.len() > HELD_TASK_LIST_CAP;
     held.truncate(HELD_TASK_LIST_CAP);
-    // One lookup per taking role: every worker entry names the same
-    // free worker, every reviewer entry the same free reviewer.
-    let worker = held
-        .iter()
-        .any(|entry| entry.role == "worker")
-        .then(|| first_idle_seat(store, project, seat, "worker", &Default::default()))
-        .flatten();
-    let reviewer = held
-        .iter()
-        .any(|entry| entry.role == "reviewer")
-        .then(|| first_idle_seat(store, project, seat, "reviewer", &occupied))
-        .flatten();
+    let candidates = |role| {
+        if held
+            .iter()
+            .any(|entry| entry.role == role && entry.target.is_none())
+        {
+            idle_seats(store, project, seat, role)
+        } else {
+            Vec::new()
+        }
+    };
+    let workers = candidates("worker");
+    let reviewers = candidates("reviewer");
     for entry in &mut held {
+        if entry.target.is_some() {
+            continue;
+        }
         entry.target = match entry.role {
-            "reviewer" => reviewer.clone(),
-            _ => worker.clone(),
-        };
+            "reviewer" => {
+                let mut available = reviewers
+                    .iter()
+                    .filter(|id| !occupied.contains(&(entry.task.as_str(), id.as_str())));
+                if available.clone().count() > IDLE_SEAT_CAP {
+                    None
+                } else {
+                    available.next()
+                }
+            }
+            _ => workers.first(),
+        }
+        .cloned();
     }
     Ok((held, more))
 }
@@ -969,7 +1075,7 @@ pub fn set_agent_model_outcome(
         let effective_effort = wefton_feature_ports::launch_plan::in_order(request.effort.as_deref(), agent.effort.as_deref(), None, None).map(|(effort, _)| effort);
         let validate_effort = if request.route_default { request.effort.as_deref() } else { effective_effort };
         let origin = if effort_only { wefton_contracts::launch_answer::ModelOrigin::Stored } else { wefton_contracts::launch_answer::ModelOrigin::Typed };
-        let check = |effort: Option<&str>| spawn_parts::model_for_origin(lifecycle, &agent.runtime_plugin_id, &agent.role, wefton_feature_ports::launch_plan::in_order(request.model.as_deref(), agent.model_id.as_deref().filter(|_| effort_only), None, None).map(|(model, _)| model), effort, Some(&id), origin);
+        let check = |effort: Option<&str>| spawn_parts::model_for_origin(lifecycle, &agent.runtime_plugin_id, &agent.role, wefton_feature_ports::launch_plan::in_order(request.model.as_deref(), agent.model_id.as_deref().filter(|_| effort_only), None, None).map(|(model, _)| model), effort, Some(&id), Some(origin));
         // Route default means nobody chose: the model and the level are both
         // cleared in this one write, so no stale level can strand the seat
         // and no printed command repeats itself. An explicitly named
@@ -986,9 +1092,9 @@ pub fn set_agent_model_outcome(
             (None, None, None)
         } else {
             match check(validate_effort) {
-                Ok((model, filled)) => (model, filled, None),
+                Ok(checked) => (checked.model, checked.effort, None),
                 Err(refused) if clears_stored && agent.effort.is_some() && effort_refused(&refused) => {
-                    let (model, _) = check(None)?;
+                    let model = check(None)?.model;
                     let old = agent.effort.clone().unwrap_or_default();
                     let asked = request.model.clone().unwrap_or_default();
                     let offered = cleared_offered(lifecycle, &agent.runtime_plugin_id, &asked, model.as_deref());

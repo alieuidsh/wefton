@@ -41,6 +41,8 @@ struct CommitMarkers<'a> {
     objects: BTreeMap<PathBuf, (String, Option<usize>)>,
 }
 
+// gitrepo-reviewed: commit_markers
+// The canonical repository named by the person opening the project.
 fn commit_markers<'a>(repo: &'a Path, oid: &str, env: &'a ChildEnvironment) -> CommitMarkers<'a> {
     CommitMarkers {
         repo,
@@ -186,6 +188,43 @@ fn rust_toolchain_installed() -> bool {
     }
 }
 
+/// One rule for detection and `checks set`: whether a check may name `tool`.
+/// `cargo` runs with the installed Rust toolchain projected read-only — the
+/// same projection an accepted shell check of a Rust project already gets —
+/// so detection proposes it and `checks set` accepts it under one predicate,
+/// and detection never proposes what `checks set` refuses.
+pub(crate) fn check_tool_available(tool: &str) -> bool {
+    match tool {
+        "cargo" => rust_toolchain_installed(),
+        _ => image_provides(tool),
+    }
+}
+
+/// The executables `checks set` accepts, from the one rule above: the shell
+/// and the host tools the sandbox binds, plus `cargo` with a toolchain.
+pub(crate) fn check_allowed_executables() -> Vec<String> {
+    let mut allowed = wefton_review::verify_checks::sandbox_check_executables();
+    if rust_toolchain_installed() && !allowed.iter().any(|tool| tool == "cargo") {
+        allowed.push("cargo".into());
+    }
+    if image_provides("cargo-nextest") && !allowed.iter().any(|tool| tool == "cargo-nextest") {
+        allowed.push("cargo-nextest".into());
+    }
+    // `cargo clippy` and `cargo fmt` need their components beside cargo.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let toolchain = wefton_isolation_backends::linux_rust_toolchain::RustToolchain::installed();
+        let has_clippy = toolchain.as_ref().is_some_and(|tc| tc.has_clippy());
+        let has_fmt = toolchain.as_ref().is_some_and(|tc| tc.has_fmt());
+        for (token, present) in [("cargo-clippy", has_clippy), ("cargo-fmt", has_fmt)] {
+            if present && !allowed.iter().any(|tool| tool == token) {
+                allowed.push(token.into());
+            }
+        }
+    }
+    allowed
+}
+
 pub(crate) struct ChecksHint {
     pub reason: &'static str,
     pub message: String,
@@ -208,10 +247,7 @@ pub(crate) fn resolve(
         message: "repository unavailable".into(),
         details: Default::default(),
     })?;
-    let available = |tool: &str| match tool {
-        "cargo" => rust_toolchain_installed(),
-        _ => image_provides(tool),
-    };
+    let available = |tool: &str| check_tool_available(tool);
     let scan = if let Some(oid) = selected_commit {
         scan::find(commit_markers(&repo, oid, env), available)?
     } else {
@@ -227,25 +263,28 @@ pub(crate) fn resolve(
         wefton_review::verify_checks::apply_detected_checks(
             policy,
             &JsonValue::Object(scan.definitions),
+            &check_allowed_executables(),
         )?;
     } else {
-        message.push_str(&no_tests());
-        if !scan.missing.is_empty() {
-            let (markers, tools): (Vec<_>, Vec<_>) = scan.missing.into_iter().unzip();
+        message.push_str(&no_checks_configured());
+    }
+    if !scan.missing.is_empty() {
+        let (markers, tools): (Vec<_>, Vec<_>) = scan.missing.into_iter().unzip();
+        if !message.is_empty() {
             message.push(' ');
-            if tools == ["cargo"] {
-                reason = "rust_toolchain_missing";
-                message.push_str(wefton_cli::ui_text::pick(
-                    "Found Cargo.toml. The host has no Rust toolchain for sandbox checks.",
-                    "找到 Cargo.toml。主機沒有可供沙箱檢查使用的 Rust 工具鏈。",
-                ));
-            } else {
-                reason = "check_executables_unavailable";
-                message.push_str(&wefton_cli::ui_text::unavailable_checks(
-                    &markers.join(", "),
-                    &tools.join(", "),
-                ));
-            }
+        }
+        if tools == ["cargo"] {
+            reason = "rust_toolchain_missing";
+            message.push_str(wefton_cli::ui_text::pick(
+                "Found Cargo.toml. The host has no Rust toolchain for sandbox checks.",
+                "找到 Cargo.toml。主機沒有可供沙箱檢查使用的 Rust 工具鏈。",
+            ));
+        } else {
+            reason = "check_executables_unavailable";
+            message.push_str(&wefton_cli::ui_text::unavailable_checks(
+                &markers.join(", "),
+                &tools.join(", "),
+            ));
         }
     }
     if scan.incomplete {
@@ -261,15 +300,15 @@ pub(crate) fn resolve(
     ))
 }
 
-pub(crate) fn no_tests() -> String {
+pub(crate) fn no_checks_configured() -> String {
     let markers = catalog::RULES
         .iter()
         .map(|r| r.marker)
         .collect::<Vec<_>>()
         .join(", ");
     let intro = wefton_cli::ui_text::pick(
-        "no tests found: only a reviewer looks at the work, unless a task says what to run. Looked for",
-        "找不到測試：除非任務指定要執行的指令，否則只有審查者會檢視成果。已搜尋",
+        "no project checks configured: only a reviewer looks at the work, unless a task says what to run. Looked for",
+        "未設定專案檢查：除非任務指定要執行的指令，否則只有審查者會檢視成果。已搜尋",
     );
     format!("{intro} {markers}.")
 }

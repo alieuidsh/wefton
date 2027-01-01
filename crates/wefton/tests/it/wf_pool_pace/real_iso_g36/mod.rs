@@ -148,6 +148,59 @@ fn notices(h: &PaceHarness) -> Vec<String> {
 }
 
 #[test]
+fn real_iso_husage_codex_seat_obeys_the_weekly_pacing_line() {
+    use wefton_feature_ports::sessions::SeatStartStatus;
+    let h = PaceHarness::new("weekly-seat");
+    h.write_usage_source("healthy", 63.0, 7 * 86400 / 2 - 3600);
+    let saved = status(&h);
+    let weekly = row(&saved, "openai.codex", "weekly");
+    assert_eq!(weekly["held"], true);
+    let seat = h.set.handles().check_seat_start(PROJECT, WORKER).unwrap();
+    let SeatStartStatus::Cannot {
+        code,
+        reason,
+        ends_at,
+    } = seat
+    else {
+        panic!("the paced seat was offered for work");
+    };
+    assert_eq!(code, "turn_quota_held", "{reason}");
+    assert!(reason.contains("pacing"), "{reason}");
+    assert_eq!(
+        ends_at.unwrap(),
+        weekly["hold_until"].as_str().unwrap().replace(".000Z", "Z")
+    );
+    assert_eq!(h.invocation_count(), 1, "checking a seat must not probe");
+    h.write_usage_source("healthy", 60.0, 7 * 86400 / 2 - 3600);
+    status(&h);
+    assert_eq!(
+        h.set.handles().check_seat_start(PROJECT, WORKER).unwrap(),
+        SeatStartStatus::CanStart
+    );
+}
+
+#[test]
+fn real_iso_husage_paced_turn_retries_at_the_line_before_reset() {
+    let h = PaceHarness::new("weekly-retry");
+    h.write_usage_source("healthy", 63.0, 7 * 86400 / 2 - 3600);
+    record_leader(&h);
+    h.queue_message("weekly-trigger", "work");
+    let error = h.run_session_once(None).expect_err("weekly pacing");
+    let saved = h.usage_status_json();
+    let weekly = row(&saved, "openai.codex", "weekly");
+    let until = weekly["hold_until"].as_str().unwrap();
+    assert_ne!(weekly["reset_at_utc"], until);
+    let retry = wefton_foundation::runtime_time::parse_iso_time(until).unwrap();
+    let ms = retry.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    assert_eq!(
+        error.details.get("reset_at_ms"),
+        Some(&num(ms)),
+        "{error:?}"
+    );
+    assert!(h.reservations().is_empty());
+}
+
+#[test]
 fn weekly_hold_once_and_resume_same_work() {
     let h = PaceHarness::new("weekly");
     h.write_usage_source("healthy", 63.0, 7 * 86400 / 2 - 3600);
@@ -576,11 +629,13 @@ fn status_preserves_partial_reading_fallback_reason_and_expired_reserve() {
         reason: None,
         stage: None,
     };
+    // Observed now: an older answer never wins over the failed attempts
+    // above (recency), while the weekly reset stays expired via `past`.
     wefton_usage::read_state::record_read(
         &wefton_usage::read_state::read_state(state.clone()),
         &ub,
         &read,
-        past,
+        SystemTime::now(),
     )
     .unwrap();
     let s = status(&h);
@@ -766,6 +821,11 @@ fn agentease_f099_warns_the_recorded_leader_once_before_hold() {
         out.stderr_str(),
         notices(&h)
     );
+    assert!(
+        notices(&h)
+            .iter()
+            .any(|m| m.contains("day beginning") && m.contains("讀不到用量") && m.contains("帳戶"))
+    );
     h.queue_message("next", "past the limit");
     for _ in 0..2 {
         let error = h.run_session_once(None).unwrap_err();
@@ -803,4 +863,45 @@ fn agentease_f099_finishes_a_stored_warning_when_the_leader_returns() {
             .count(),
         1
     );
+}
+
+#[test]
+fn agentease_f099_limit_cut_warns_each_leader_once() {
+    let h = PaceHarness::new("cut-limit");
+    record_leader(&h);
+    let limit = |n| {
+        h.set_usage_policy(JsonValue::Object(
+            [("fallbackTurnsPerDay".into(), num(n))].into(),
+        ))
+    };
+    limit(10);
+    std::fs::write(&h.source_bin, "#!/bin/sh\nexit 3\n").unwrap();
+    h.queue_message("one", "one turn");
+    h.run_session_once(None).unwrap();
+    limit(1);
+    h.queue_message("next", "at the new limit");
+    let store = h
+        .set
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap();
+    for leader in [LEADER, WORKER_2, LEADER] {
+        store
+            .update("leader-record", PROJECT, None, &mut |row| {
+                row.fields.insert("leaderId".into(), text(leader));
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+        let error = h.run_session_once(None).unwrap_err();
+        assert_eq!(error.details["reason"], text("turn_quota_held"));
+        let warnings = store
+            .list("messages", &|row| {
+                row.fields.get("to") == Some(&text(leader))
+                    && format!("{:?}", row.fields.get("body")).contains("usage_turns_near_limit")
+            })
+            .unwrap();
+        assert_eq!(warnings.len(), 1, "{leader}");
+    }
 }

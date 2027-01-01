@@ -155,6 +155,7 @@ mod wsl_cli_tests {
     #[test]
     fn windows_retrieval_paths_are_translated_and_scoped() {
         if wsl::detect() != Some(WslVersion::V2) {
+            eprintln!("SKIP: requires WSL 2 and a mounted Windows drive");
             return;
         }
         let drives = wsl::host_windows_drives();
@@ -163,6 +164,7 @@ mod wsl_cli_tests {
                 .and_then(|x| x.to_str())
                 .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_alphabetic())
         }) else {
+            eprintln!("SKIP: requires WSL 2 and a mounted Windows drive");
             return;
         };
         let letter = drive.file_name().unwrap().to_str().unwrap();

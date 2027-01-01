@@ -57,6 +57,8 @@ fn git_is_started_only_by_the_one_function() {
     ];
     // `"git"` as an ordinary word: (file, a part of the line).
     let words = [
+        ("process/src/host_git/program.rs", "name == "),
+        ("process/src/host_git/workspace.rs", "unwrap_or_else(|| "),
         ("maintenance/src/ops_cleanup.rs", "phase:"),
         // Refusal texts name the git command for the person to type, and
         // the exact allow-list matches `git lfs ...`; nothing is started.

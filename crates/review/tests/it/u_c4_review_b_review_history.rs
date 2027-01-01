@@ -855,6 +855,11 @@ fn reviewed_path_changed() {
     assert_eq!(result.rule, ContentRule::ReviewedPathsChanged);
     assert!(result.changed);
     assert_eq!(result.reviewed_commit, REVIEWED_HEAD);
+    assert!(commands.lock().unwrap().iter().any(|args| {
+        args.windows(3).any(|args| {
+            args[0] == "--quiet" && args[1] == "--" && Path::new(&args[2]) == fixture.worktree
+        })
+    }));
     // No worktree diff runs anymore: the dirty check compares commits in
     // our own repository, and without one the worktree counts as changed.
     assert!(

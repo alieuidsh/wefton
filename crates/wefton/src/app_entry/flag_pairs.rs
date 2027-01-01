@@ -1,5 +1,41 @@
 use wefton_foundation::core_error::WeftonError;
 
+/// Check written choices before spawn or ask trims optional values. Only
+/// omission may select a default or allocate a fresh request id.
+pub(super) fn agent_pairs(
+    argv: &[String],
+    known_flag: impl Fn(&str) -> bool,
+    invalid: fn(String) -> WeftonError,
+) -> Result<Vec<(String, String)>, WeftonError> {
+    let pairs = parse_pairs(argv, known_flag, invalid)?;
+    let raw = |key: &str| {
+        pairs
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    };
+    if let Err(choice) = wefton_contracts::choice::Choice::parse(raw("model"), raw("effort")) {
+        let mut error = invalid(choice.message);
+        error.details.insert(
+            "reason".into(),
+            wefton_foundation::core_error::JsonValue::String(choice.reason.into()),
+        );
+        return Err(error);
+    }
+    for (name, value) in &pairs {
+        if matches!(
+            name.as_str(),
+            "runtime" | "author-runtime" | "from" | "request-id" | "role" | "name"
+        ) && value.trim().is_empty()
+        {
+            return Err(invalid(format!(
+                "--{name} must not be blank / --{name} 不可為空"
+            )));
+        }
+    }
+    Ok(pairs)
+}
+
 pub(crate) fn parse_pairs(
     argv: &[String],
     known_flag: impl Fn(&str) -> bool,

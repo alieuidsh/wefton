@@ -25,7 +25,13 @@ pub(crate) struct SetupAttempt {
     pub outcome: String,
 }
 
-pub(crate) fn with_path_hint(id: &str, en: &str, zh: &str) -> (String, String) {
+pub(crate) fn with_path_hint(data: &Path, id: &str, en: &str, zh: &str) -> (String, String) {
+    if super::paid_models::untypeable(data) {
+        return (
+            format!("{en} {}", super::paid_models::RENAME_DATA_DIR),
+            format!("{zh}{}", super::paid_models::RENAME_DATA_DIR_ZH),
+        );
+    }
     let command = wefton_foundation::next_command::PrintedCommand::wefton(&["setup"])
         .flag("runtime", id)
         .raw("--runtime-binary");
@@ -39,12 +45,22 @@ pub(crate) fn with_path_hint(id: &str, en: &str, zh: &str) -> (String, String) {
 /// sentence in both languages, saying exactly what the user can do: the
 /// command, the address the fetch tried, and the proxy.
 pub(crate) fn setup_failure_sentence(
+    data: &Path,
     id: &str,
     version: &str,
     url: &str,
     fetch: &str,
 ) -> (String, String) {
+    if super::paid_models::untypeable(data) {
+        return with_path_hint(
+            data,
+            id,
+            &format!("Cannot set up {id} {version}. {url} is unreachable. Check the proxy."),
+            &format!("無法設定 {id} {version}。{url} 無法連線，請檢查代理設定。"),
+        );
+    }
     with_path_hint(
+        data,
         id,
         &format!(
             "cannot set up {id} {version}: {url} is unreachable and no usable copy is on disk, \
@@ -197,6 +213,16 @@ mod setup_attempts_tests {
     #[test]
     fn failure_sentence_is_one_sentence_with_command_address_and_proxy() {
         let (en, zh) = setup_failure_sentence(
+            Path::new("folder\n"),
+            "meta.muse",
+            "1.0",
+            "https://example.invalid/muse",
+            crate::app_entry::paid_models::RENAME_DATA_DIR,
+        );
+        assert!(en.contains("Rename the data folder") && zh.contains("請重新命名"));
+        assert!(!en.contains('`') && !zh.contains('`'));
+        let (en, zh) = setup_failure_sentence(
+            Path::new("data"),
             "meta.muse",
             "1.4.14-R7309.1",
             "https://example.invalid/muse",

@@ -159,16 +159,18 @@ impl FindRequest {
 
     /// Whether `--path` and `--kind` let this match through.
     pub(crate) fn keeps(&self, item: &FindResultItem) -> bool {
-        let in_path = self.path_prefix.as_deref().is_none_or(|prefix| {
-            item.path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        });
-        in_path
+        self.keeps_path(&item.path)
             && self
                 .kind
                 .as_deref()
                 .is_none_or(|kind| item.kind.as_deref() == Some(kind))
+    }
+
+    fn keeps_path(&self, path: &str) -> bool {
+        self.path_prefix.as_deref().is_none_or(|prefix| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
     }
 
     pub fn for_paths(
@@ -1002,6 +1004,7 @@ fn execute_page(
             subcommand: request.subcommand,
             query: &request.query,
             index_state: &index_state,
+            empty_answer: page_buf.is_empty() && request.cursor.is_none(),
             base: base_open.as_ref(),
             overlay: overlay_open.as_ref(),
             view: view.as_ref(),
@@ -1021,7 +1024,7 @@ fn execute_page(
             request.subcommand,
             FindSubcommand::Symbol | FindSubcommand::Related | FindSubcommand::Outline
         )
-        && (structure == "unsupported_language"
+        && ((base_open.is_some() && structure == "unsupported_language")
             || request.path_prefix.as_deref().is_some_and(|p| {
                 std::path::Path::new(p).extension().is_some()
                     && TreeSitterExtractor::detect_language(p).is_none()
@@ -1030,13 +1033,33 @@ fn execute_page(
         gaps.push(Gap::UnsupportedLanguage);
     }
     let total_matched = page_buf.len();
+    // Filter only the cache warning, after discovery, shadowing and paging.
+    // File searches match paths. Other queries can name a cache via --path.
+    let files = request.subcommand == FindSubcommand::Files;
+    let pattern = (files && request.is_regex)
+        .then(|| Regex::new(&request.query).ok())
+        .flatten();
+    let relevant = |path: &String| {
+        !crate::exclusions::is_cache_path(path)
+            || request.keeps_path(path)
+                && if files {
+                    pattern
+                        .as_ref()
+                        .map_or_else(|| path.contains(&request.query), |re| re.is_match(path))
+                } else {
+                    request.path_prefix.is_some()
+                }
+    };
+    stale_paths.retain(relevant);
+    let mut reported = unscanned_paths.clone();
+    reported.retain(relevant);
     let meta = EnvelopeMeta {
         index_state,
         index_commit,
         branch_commit,
         base_behind,
         stale_paths: stale_paths.into_iter().collect(),
-        unscanned_paths: unscanned_paths.clone(),
+        unscanned_paths: reported,
         dropped_stale,
         live_partial: !unscanned_paths.is_empty() || stopped_by_deadline,
         structure,

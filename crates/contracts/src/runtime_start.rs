@@ -29,7 +29,13 @@ pub fn runtime_ids() -> impl Iterator<Item = &'static str> {
 
 /// The record of one runtime.
 pub fn record(runtime: &str) -> Option<&'static Value> {
-    records().iter().find(|row| row["runtime_id"] == runtime)
+    unique_record(records(), runtime)
+}
+
+fn unique_record<'a>(rows: &'a [Value], runtime: &str) -> Option<&'a Value> {
+    let mut matches = rows.iter().filter(|row| row["runtime_id"] == runtime);
+    let row = matches.next()?;
+    matches.next().is_none().then_some(row)
 }
 
 fn quota_pools(runtime: &str) -> Option<&'static Value> {
@@ -151,6 +157,15 @@ pub fn acp_profiles() -> &'static [Value] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_start_record_cannot_select_a_launch_by_order() {
+        let grok = record("xai.grok").unwrap();
+        let mut rows = records().to_vec();
+        rows.push(grok.clone());
+        assert!(unique_record(&rows, "xai.grok").is_none());
+        assert_eq!(unique_record(&rows, "pi.pi"), record("pi.pi"));
+    }
 
     #[test]
     fn a_place_without_a_value_takes_its_flag_along() {

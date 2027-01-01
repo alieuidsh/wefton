@@ -63,7 +63,8 @@ pub(crate) fn possible_values(text: &str) -> Option<Vec<String>> {
     for (position, _) in lower.match_indices(LABEL) {
         let rest = text[position + LABEL.len()..].trim_start();
         if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            let end = rest.find(|c: char| !(c.is_ascii_alphabetic() || matches!(c, ',' | ' ')));
+            let end =
+                rest.find(|c: char| !(c.is_ascii_alphabetic() || matches!(c, ',' | ' ' | '-')));
             return Some(
                 rest[..end.unwrap_or(rest.len())]
                     .split(',')
@@ -76,10 +77,13 @@ pub(crate) fn possible_values(text: &str) -> Option<Vec<String>> {
 }
 
 pub(crate) fn pipe_values(text: &str) -> Option<Vec<String>> {
-    let runs = text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '|')));
+    let runs = text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '|' | '-')));
     for run in runs.filter(|run| !run.is_empty()) {
         let parts: Vec<&str> = run.split('|').collect();
-        let plain = |part: &&str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphabetic());
+        let plain = |part: &&str| {
+            part.split('-')
+                .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphabetic()))
+        };
         if parts.len() >= 2 && parts.iter().all(plain) {
             return Some(parts.iter().map(|part| part.to_string()).collect());
         }
@@ -189,18 +193,17 @@ pub(crate) fn tab_label(label: &str) -> String {
 pub(crate) fn tab_paren(label: &str) -> Option<&str> {
     let inner = label.trim().strip_suffix(')')?;
     let (base, paren) = inner.rsplit_once('(')?;
+    let paren = paren.trim();
     (!base.trim().is_empty() && !paren.is_empty()).then_some(paren)
 }
 
 /// An id/label ending pair that belongs together: `base-suffix` with
 /// `Label (Suffix)`, letter case aside. Gives `(base, suffix)`.
-fn belonging_ending<'a>(id: &'a str, label: &str) -> Option<(&'a str, &'a str)> {
-    let (base, suffix) = id.rsplit_once('-')?;
-    if base.is_empty() || suffix.is_empty() {
-        return None;
-    }
+pub(crate) fn belonging_ending<'a>(id: &'a str, label: &str) -> Option<(&'a str, &'a str)> {
     let paren = tab_paren(label)?;
-    suffix.eq_ignore_ascii_case(paren).then_some((base, suffix))
+    let (stem, suffix) = id.split_at_checked(id.len().checked_sub(paren.len())?)?;
+    let base = stem.strip_suffix('-')?;
+    (!base.is_empty() && suffix.eq_ignore_ascii_case(paren)).then_some((base, suffix))
 }
 
 fn vendor_level(levels: Option<&[String]>, suffix: &str) -> bool {
@@ -252,19 +255,6 @@ pub(crate) fn tab_levels_of(
     bases
 }
 
-/// Flat list of every ending any base treats as a level. Kept for
-/// callers that still ask for a vocabulary; folding itself is per base.
-#[allow(dead_code)]
-pub(crate) fn tab_vocabulary(text: &str) -> Vec<String> {
-    let mut vocab = Vec::new();
-    for endings in tab_levels_of(text, None).into_values() {
-        for ending in endings {
-            push_unique(&mut vocab, &ending);
-        }
-    }
-    vocab
-}
-
 /// Whether `suffix` is a level of `base` according to `levels_of`.
 pub(crate) fn base_has_level(
     levels_of: &std::collections::BTreeMap<String, Vec<String>>,
@@ -276,36 +266,6 @@ pub(crate) fn base_has_level(
             .iter()
             .any(|ending| ending.eq_ignore_ascii_case(suffix))
     })
-}
-
-#[allow(dead_code)]
-pub(crate) fn parse_tab_effort(text: &str, vocab: &[String]) -> Vec<Raw> {
-    let mut rows: Vec<Raw> = Vec::new();
-    for line in split_lines(text) {
-        let Some((id, label)) = line.split_once('\t') else {
-            continue;
-        };
-        let (id, label) = (id.trim(), label.trim());
-        let found = vocab.iter().find_map(|effort| {
-            let rest = id.strip_suffix(effort.as_str())?.strip_suffix('-')?;
-            (!rest.is_empty()).then_some((rest, effort.as_str()))
-        });
-        let Some((base, effort)) = found else {
-            continue;
-        };
-        if !is_model_id(base) || label.is_empty() {
-            continue;
-        }
-        let index = match rows.iter().position(|row| row.cli_id == base) {
-            Some(index) => index,
-            None => {
-                rows.push(raw(tab_label(label), base.to_string()));
-                rows.len() - 1
-            }
-        };
-        push_unique(&mut rows[index].efforts, effort);
-    }
-    rows
 }
 
 pub(crate) fn parse_provider_lines(text: &str) -> Vec<Raw> {

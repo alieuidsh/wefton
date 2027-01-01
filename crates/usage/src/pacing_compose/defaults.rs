@@ -141,6 +141,11 @@ pub(super) fn error_hold(
     } else {
         wefton_feature_ports::usage::QuotaHoldSource::Refusal
     };
+    let mut hint = wefton_usage_rules::default_pools::exhaustion_text(runtime, group, resets_at);
+    if let Some(note) = crate::quota_note::for_hold(owner._state.as_ref(), project, &hold, now) {
+        hint.push(' ');
+        hint.push_str(&note);
+    }
     Ok(Some(QuotaHold {
         limits: Vec::new(),
         runtime: runtime.into(),
@@ -152,7 +157,7 @@ pub(super) fn error_hold(
         window: "unknown".into(),
         exhausted: true,
         resets_at,
-        hint: wefton_usage_rules::default_pools::exhaustion_text(runtime, group, resets_at),
+        hint,
         source,
     }))
 }

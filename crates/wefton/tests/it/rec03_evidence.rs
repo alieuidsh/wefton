@@ -731,6 +731,179 @@ fn rec03_evidence_resume_confirmed_production_stage() {
 }
 
 #[test]
+fn rec03_missing_ids_report_each_row_without_replaying_or_blocking_other_work() {
+    use wefton_cli::cli_output::ExitCode;
+
+    let mut r = Rig::new();
+    r.stage();
+    for (collection, id, key) in [
+        ("tasks_messages_recovery", "dispatch:broken", "run_id"),
+        ("reply-settlements", "broken", "session_id"),
+    ] {
+        r.store()
+            .insert(
+                collection,
+                &InsertRecord {
+                    id: id.into(),
+                    fields: [
+                        (key.into(), text("other-session")),
+                        ("message_id".into(), text("  ")),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+    }
+    let preview = |flags: &[&str]| {
+        let (exit, out) = command(&r, "recover", PROJECT, flags);
+        assert_eq!(exit, ExitCode::RefusedTerminal, "{out}");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["status"], "Blocked", "{out}");
+        value["items"].as_array().unwrap().clone()
+    };
+    let items = preview(&["--dry-run", "--json"]);
+    assert_eq!(items.len(), 3);
+    assert_eq!(
+        items.iter().filter(|item| item["work"] == MESSAGE).count(),
+        1
+    );
+    assert!(
+        items
+            .iter()
+            .all(|item| item["reason"] == "recovery_evidence_missing")
+    );
+    assert_eq!(
+        preview(&["--session", "session", "--dry-run", "--json"]).len(),
+        1
+    );
+    assert!(r.rows(HOLDS).is_empty());
+
+    let recover = |r: &Rig| {
+        r.provider()
+            .recover_project(r.identity.scope.clone(), None, false)
+            .unwrap()
+    };
+    let first = recover(&r);
+    assert!(
+        first
+            .iter()
+            .any(|result| result.status == RecoveryReconcileStatus::Complete
+                && result.items[0].reason_code == "recovery_settled")
+    );
+    r.reopen();
+    let again = recover(&r);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].status, RecoveryReconcileStatus::Blocked);
+    assert_eq!(again[0].items.len(), 2);
+    assert_eq!(r.rows("settled-replies").len(), 1);
+    assert_eq!(r.rows("recovery-decisions").len(), 1);
+    assert!(
+        r.rows(HOLDS).is_empty(),
+        "row references are never message ids"
+    );
+    let (exit, out) = command(&r, "recover", PROJECT, &["--json"]);
+    assert_eq!(exit, ExitCode::RefusedTerminal);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(r.rows(HOLDS).is_empty());
+}
+
+#[test]
+fn rec03_broken_dispatch_cannot_use_a_valid_stage_as_replay_proof() {
+    let r = Rig::new();
+    r.intent();
+    r.edit(|row| {
+        row.fields.remove("message_id");
+    });
+    r.stage();
+    let item = &r.run("damaged").items[0];
+    assert_eq!(item.reason_code, "recovery_evidence_missing");
+    assert!(item.disposition.is_none());
+    assert!(r.rows("settled-replies").is_empty());
+    assert_eq!(r.rows(HOLDS).len(), 1);
+}
+
+#[test]
+fn rec03_unreadable_production_stage_stays_held_and_the_next_reply_settles() {
+    use wefton_feature_ports::messages::{
+        MessageRecovery, ReplySettlement, reply_settlement_audit,
+    };
+    let mut r = Rig::new();
+    let mut bad = r.identity.clone();
+    bad.attempt_id = "broken-attempt".into();
+    bad.run_id = "broken-run".into();
+    bad.turn_id = Some("broken-turn".into());
+    bad.request_message_ids = vec!["broken-message".into()];
+    claim_work(&bad, r.store()).unwrap();
+    let addressed = bad.request_message_ids.clone();
+    let reply = ReplySettlement {
+        project_id: PROJECT.into(),
+        agent_id: "worker".into(),
+        message_id: "broken-message".into(),
+        turn_id: "broken-turn".into(),
+        runtime_session_id: "session".into(),
+        reply: "result".into(),
+        early: false,
+        audit: reply_settlement_audit(
+            PROJECT,
+            "worker",
+            "broken-message",
+            "session",
+            "broken-turn",
+            &addressed,
+        )
+        .unwrap(),
+        addressed_message_ids: addressed,
+    };
+    production_settlement(
+        r.state.clone(),
+        Arc::new(wefton_process::clock::NativeClock),
+    )
+    .stage_reply(&reply)
+    .unwrap();
+    let row = r.rows("reply-settlements").pop().unwrap();
+    r.store()
+        .update(
+            "reply-settlements",
+            &row.id,
+            Some(row.version),
+            &mut |row| {
+                row.fields.remove("reply");
+                Ok(Some(row.clone()))
+            },
+        )
+        .unwrap();
+    r.stage();
+    for _ in 0..2 {
+        r.reopen();
+        let results = r
+            .provider()
+            .with_observation(bad.attempt_id.clone(), r.observation())
+            .recover_project(r.identity.scope.clone(), None, false)
+            .unwrap();
+        assert!(
+            results
+                .iter()
+                .any(|result| result.status == RecoveryReconcileStatus::Blocked
+                    && result.items[0].work_identity_ref == "broken-message"
+                    && result.items[0].reason_code == "recovery_evidence_missing")
+        );
+        assert_eq!(r.rows("settled-replies").len(), 1);
+        assert_eq!(
+            r.rows("settled-replies")[0].fields["message_id"],
+            text(MESSAGE)
+        );
+        assert_eq!(r.rows(HOLDS).len(), 1);
+        assert_eq!(r.rows(HOLDS)[0].fields["work"], text("broken-message"));
+    }
+}
+
+#[test]
 fn rec03_evidence_missing_journal_hold_persists() {
     let r = Rig::new();
     let (exit, out) = command(&r, "recover", PROJECT, &["--json"]);

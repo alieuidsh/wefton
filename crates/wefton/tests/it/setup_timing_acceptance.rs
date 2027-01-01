@@ -87,6 +87,11 @@ const PHASES: &[(&str, Option<&str>)] = &[
     ("flow_data_dir", None),
     ("flow_sandbox", None),
     ("flow_signin", None),
+    ("setup_host_probe", Some("flow_signin")),
+    ("setup_first_use_plan", Some("flow_signin")),
+    ("setup_first_use_fetch", Some("flow_signin")),
+    ("setup_fetched_admission", Some("flow_signin")),
+    ("setup_front_tail", Some("flow_signin")),
     ("flow_probe", None),
     ("flow_models", None),
     ("flow_project", None),
@@ -147,15 +152,21 @@ fn setup_timing_lines_pair_up_in_order() {
     let mut starts: std::collections::BTreeMap<&str, usize> = Default::default();
     let mut ends: std::collections::BTreeMap<&str, (usize, u64, u64)> = Default::default();
     let mut details: std::collections::BTreeMap<&str, String> = Default::default();
+    let unknown: std::collections::BTreeSet<_> = lines
+        .iter()
+        .filter_map(|line| {
+            line.strip_prefix("setup-phase-start ")
+                .or_else(|| line.strip_prefix("setup-phase "))
+                .and_then(|rest| rest.split_whitespace().next())
+        })
+        .filter(|name| !PHASES.iter().any(|(known, _)| known == name))
+        .collect();
+    assert!(unknown.is_empty(), "unknown phases: {unknown:?}\n{stderr}");
     for (index, line) in lines.iter().enumerate() {
         if let Some(name) = line.strip_prefix("setup-phase-start ") {
             assert!(
                 !name.contains([' ', '/', '\\']),
                 "phase name carries no path: {line}"
-            );
-            assert!(
-                PHASES.iter().any(|(known, _)| *known == name),
-                "unknown phase: {line}\n{stderr}"
             );
             assert!(
                 starts.insert(name, index).is_none(),
@@ -190,6 +201,8 @@ fn setup_timing_lines_pair_up_in_order() {
     for (name, parent) in PHASES {
         let required = match *name {
             "red_list_walk" | "probe_spawn" => bwrap.is_some(),
+            "setup_host_probe" | "setup_front_tail" => flow_called(&summary, "signin"),
+            "setup_first_use_plan" | "setup_first_use_fetch" | "setup_fetched_admission" => false,
             flow if flow.starts_with("flow_") => flow_called(&summary, &flow["flow_".len()..]),
             _ => true,
         };

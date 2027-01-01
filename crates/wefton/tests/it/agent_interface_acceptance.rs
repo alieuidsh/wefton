@@ -1214,6 +1214,12 @@ fn installed_worker_query(fx: &Fixture, args: &[&str]) -> serde_json::Value {
     let mut command = wefton_testkit::command_from(env!("CARGO_BIN_EXE_wefton"));
     command
         .current_dir(&fx.repo)
+        // The pin leaves path-bearing `WEFTON_*` ambient on purpose, but
+        // another test in this process may export its own worktree while
+        // this query runs (the agent facade resolves the worktree from
+        // it before the current directory): name this fixture's repo so
+        // the query reads the live files it indexed, under any runner.
+        .env("WEFTON_WORKTREE", &fx.repo)
         .env("WEFTON_AGENT_PROFILE", "worker")
         .args(args)
         .args(["--repo", "proj-a", "--json", "--data-dir"])
@@ -1388,6 +1394,12 @@ fn real_iso_terminal_retrieval_needs_no_profile() {
         let mut command = wefton_testkit::command_from(env!("CARGO_BIN_EXE_wefton"));
         command
             .current_dir(&fx.repo)
+            // Another test in this process may export its own worktree
+            // while this query runs (the agent facade resolves the
+            // worktree from it before the current directory): name this
+            // fixture's repo so the query reads its own live files, as
+            // `installed_worker_query` does above.
+            .env("WEFTON_WORKTREE", &fx.repo)
             .env_remove("WEFTON_AGENT_PROFILE")
             .args(args)
             .args(["--repo", "proj-a", "--json", "--data-dir"])

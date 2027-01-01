@@ -226,21 +226,13 @@ fn report_saved_at_epoch(
 ) -> Result<wefton_feature_ports::FilingOutcome<bool>, WeftonError> {
     use wefton_feature_ports::FilingOutcome;
     let reply = reply.text();
-    if reply
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| line.trim_start().starts_with("BLOCKER:"))
-    {
+    if wefton_messages::task_lifecycle::loopguard::blocker_first(reply) {
         return Ok(FilingOutcome::Filed(false));
     }
-    let Some(last) = reply.lines().rev().find(|line| !line.trim().is_empty()) else {
+    let Some(payload) = wefton_messages::task_lifecycle::final_report_payload(reply, task_id)
+    else {
         return Ok(FilingOutcome::Filed(false));
     };
-    let prefix = format!("TASK_REPORT {task_id}:");
-    if !last.starts_with(&prefix) {
-        return Ok(FilingOutcome::Filed(false));
-    }
-    let payload = last[prefix.len()..].trim();
     let remapped = if payload == "BLOCKED"
         || ["BLOCKED ", "BLOCKED:", "BLOCKED;", "BLOCKED,"]
             .iter()
@@ -841,5 +833,95 @@ impl SessionCoordinator {
     pub(crate) fn retry_pending_reports(&self, project_id: &str) -> Result<(), WeftonError> {
         continuation::tell_owed(self, project_id)?;
         intent::sweep(self, project_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    pub(super) fn with_notice_host(check: impl FnOnce(&SessionCoordinator)) {
+        use wefton_state_ports::store::InsertRecord;
+        let mut graph = wefton_feature_ports::compose::service_graph(1).unwrap();
+        let host = super::super::host_turn_tests::admitted_host_full(
+            &mut graph,
+            "worker",
+            None,
+            None,
+            false,
+            "runtime.r",
+            None,
+        );
+        host.coordinator
+            ._store
+            .project_store("p1")
+            .unwrap()
+            .insert(
+                wefton_state_ports::leader_inbox::LEADER_RECORD,
+                &InsertRecord {
+                    id: "p1".into(),
+                    fields: [("leaderId".into(), JsonValue::String("leader".into()))].into(),
+                },
+            )
+            .unwrap();
+        host.coordinator
+            ._store
+            .project_store("p1")
+            .unwrap()
+            .insert(
+                "tasks",
+                &InsertRecord {
+                    id: "task-1".into(),
+                    fields: [
+                        ("projectId".into(), JsonValue::String("p1".into())),
+                        ("state".into(), JsonValue::String("ASSIGNED".into())),
+                        ("assignee".into(), JsonValue::String("a1".into())),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        check(&host.coordinator);
+    }
+
+    pub(super) fn assert_first_notice(host: &SessionCoordinator, key: &str) {
+        let rows = host
+            ._store
+            .project_store("p1")
+            .unwrap()
+            .list("messages", &|row| {
+                row.fields.get("idempotency_key") == Some(&JsonValue::String(key.into()))
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{key}");
+        let JsonValue::Object(body) = &rows[0].fields["body"] else {
+            panic!("missing body")
+        };
+        assert!(
+            matches!(&body["text"], JsonValue::String(words) if words.contains("original")),
+            "{body:?}"
+        );
+    }
+
+    #[test]
+    fn route_notice_replay_after_a_racing_send_keeps_the_first_words() {
+        with_notice_host(|writer| {
+            // The read side still sees the snapshot from before the first send.
+            with_notice_host(|snapshot| {
+                for words in ["original", "changed"] {
+                    assert!(
+                        crate::route_notices::send_once(
+                            snapshot._store.as_ref(),
+                            writer._services.as_ref(),
+                            "p1",
+                            "a1",
+                            "route:limit".into(),
+                            [("text".into(), JsonValue::String(words.into()))].into(),
+                        )
+                        .unwrap()
+                    );
+                }
+                assert_first_notice(writer, "route:limit");
+            });
+        });
     }
 }

@@ -988,6 +988,99 @@ fn seed_refusal(h: &harness::Prod, project: &str, action: &str, reason: &str, ta
 }
 
 #[test]
+fn runner_status_drops_refusals_after_a_scoped_report_or_failure() {
+    let h = harness::Prod::new_with_scripted_runtime();
+    seed_project_with_task(&h, PROJECT_A, TASK_A1, WORKER);
+    seed_agent(&h, PROJECT_A, LEADER, "leader", RUNTIME);
+    seed_agent(&h, PROJECT_A, WORKER, "worker", RUNTIME);
+    let state = h.state_inputs().state.clone();
+    let store = state.project_store(PROJECT_A).unwrap();
+    store
+        .update("tasks", TASK_A1, None, &mut |task| {
+            task.fields.insert("state".into(), text("IN_PROGRESS"));
+            Ok(Some(task.clone()))
+        })
+        .unwrap();
+    let status = || {
+        let out = crate::harness::ext::run_wefton(
+            h.data_dir(),
+            &[
+                "runner",
+                "status",
+                "--project",
+                PROJECT_A,
+                "--actor",
+                ACTOR,
+                "--json",
+            ],
+        );
+        assert!(out.status.success(), "{}", out.stderr_str());
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        value["refusedReports"].as_array().unwrap().clone()
+    };
+    let accepted = |project, action| {
+        let scope = JsonValue::Object(
+            [
+                ("projectId".into(), text(project)),
+                ("taskId".into(), text(TASK_A1)),
+            ]
+            .into(),
+        );
+        let event = wefton_state_ports::audit::sanitize_audit_event(
+            &format!("agent:{WORKER}"),
+            action,
+            &scope,
+            &JsonValue::Null,
+            &JsonValue::Object(Default::default()),
+            &wefton_foundation::redact::held_value_registry(),
+        )
+        .unwrap();
+        state.audit().append(&event, &mut |_| {}).unwrap();
+    };
+    seed_refusal(
+        &h,
+        PROJECT_A,
+        "worker.report_missing",
+        "worker_report_missing",
+        TASK_A1,
+    );
+    accepted(PROJECT_B, "task.report");
+    assert_eq!(status().len(), 1);
+    accepted(PROJECT_A, "task.report_partial");
+    assert!(status().is_empty());
+
+    // A refusal after that partial report is current. A successful
+    // report followed by rework must not bring it back.
+    seed_refusal(
+        &h,
+        PROJECT_A,
+        "worker.report_unregistered",
+        "report_tip_mismatch",
+        TASK_A1,
+    );
+    let after = status();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0]["reason"], "report_tip_mismatch");
+    accepted(PROJECT_A, "task.report");
+    assert!(status().is_empty());
+    seed_refusal(
+        &h,
+        PROJECT_A,
+        "research.report_failed",
+        "worktree_unconfirmed",
+        TASK_A1,
+    );
+    assert_eq!(status().len(), 1);
+    store
+        .update("tasks", TASK_A1, None, &mut |task| {
+            task.fields.insert("state".into(), text("FAILED"));
+            Ok(Some(task.clone()))
+        })
+        .unwrap();
+    assert!(status().is_empty());
+}
+
+#[test]
 fn refused_reports_reach_runner_status_with_reason_code() {
     let h = harness::Prod::new_with_scripted_runtime();
     seed_project_with_task(&h, PROJECT_A, TASK_A1, LEADER);

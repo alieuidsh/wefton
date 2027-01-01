@@ -148,6 +148,25 @@ fn bad_ids_are_refused() {
 }
 
 #[test]
+fn second_look_mod_accepts_whole_percentages_only() {
+    for value in ["0", "100", "12", "-1", "101", "2.5", "true"] {
+        let manifest = format!(
+            "format_version = 1\nid = \"mine\"\nmin_wefton = \"0.1.0\"\n[review]\nsecond_look_percent = {value}\n"
+        );
+        let result = load_pack(&pack_with_manifest(&manifest));
+        if let Ok(rate) = value.parse::<u8>()
+            && rate <= 100
+        {
+            assert_eq!(result.unwrap().manifest.review.second_look_percent, rate);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(reason_of(&error), "mod_key_type");
+            check_bilingual(&error, "mod.toml");
+        }
+    }
+}
+
+#[test]
 fn bad_review_values_are_refused() {
     for (manifest, reason) in [
         (

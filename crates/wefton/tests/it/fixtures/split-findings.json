@@ -1,0 +1,34 @@
+[
+  {
+    "acceptance": false,
+    "actor": "reviewer-1",
+    "diagnosis": "reported",
+    "dimension": null,
+    "evidence_ref": "FIX: reword that help line to the new measure, keeping the Too big trigger and the one-question rule | REPRO: read the worker_report_help string | RESULT: the old stop-at-too-big sentence is shown | METHOD: read",
+    "fault": "unknown",
+    "id": "finding-1",
+    "location": "crates/wefton/src/task_close.rs:223",
+    "provenance": [],
+    "quote": "FIX: reword that help line to the new measure, keeping the Too big trigger and the one-question rule | REPRO: read the worker_report_help string | RESULT: the old stop-at-too-big sentence is shown | METHOD: read",
+    "root_cause_class": "other",
+    "rule_id": "",
+    "severity": "non-blocking",
+    "text": "the bound worker's `task report --help` still teaches the old no-measure rule (\"If the task is too big, stop and use `wefton task ask` once with the proposed parts in plain words\") — it contradicts the new L1, details, and help wording (ordered work is not too big; start, commit each step, continue; a committed PARTIAL is a good turn), so a worker consulting this help still stops at ordered work"
+  },
+  {
+    "acceptance": false,
+    "actor": "reviewer-2",
+    "diagnosis": "reported",
+    "dimension": null,
+    "evidence_ref": "FIX: scope the breach audit to partials without progress, or reword the sentence so committed partials are not called a breach | REPRO: file a bare PARTIAL; the existing u_pm1_partial suite asserts the breach audit appears for every bare PARTIAL | RESULT: audit contains task.report_partial_breach for the blessed good turn | METHOD: read the code path and existing test assertion; reran u_pm1_partial green",
+    "fault": "unknown",
+    "id": "finding-1",
+    "location": "crates/mods/builtin/details/worker.md:11",
+    "provenance": [],
+    "quote": "FIX: scope the breach audit to partials without progress, or reword the sentence so committed partials are not called a breach | REPRO: file a bare PARTIAL; the existing u_pm1_partial suite asserts the breach audit appears for every bare PARTIAL | RESULT: audit contains task.report_partial_breach for the blessed good turn | METHOD: read the code path and existing test assertion; reran u_pm1_partial green",
+    "root_cause_class": "other",
+    "rule_id": "",
+    "severity": "non-blocking",
+    "text": "the Turns paragraph calls a bare PARTIAL with finished commits and named rest a good turn whose next turn starts automatically, then says a PARTIAL without a named blocker is recorded as a contract breach — the host audits every bare PARTIAL as task.report_partial_breach, so each instructed good turn is filed as a breach; the audit has no behavioral consumer so turns still continue, but the text contradicts itself and the audit mislabels instructed behavior"
+  }
+]

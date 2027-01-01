@@ -42,5 +42,16 @@ ignore = [
     # Approved pdf_oxide 0.3.78 requires unmaintained ttf-parser; no safe upgrade exists.
     "RUSTSEC-2026-0192",
     # Approved tokenizers 0.22.2 requires unmaintained paste; no safe upgrade exists.
-    "RUSTSEC-2026-0436",
+    "RUSTSEC-2024-0436",
+    # Unmaintained notices without a fixed release, reached only through the
+    # accessibility client (atspi -> zbus 5) of the separate desktop. The
+    # vulnerabilities of zbus and zvariant are fixed (5.19.2, 5.15.2); a
+    # vulnerability in any of them still fails this check. Review 2027-01-31.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+    # Unmaintained notices inside the vendored browser engine (engine/ only),
+    # no fixed release: fxhash and rustybuzz. Review 2027-01-31.
+    "RUSTSEC-2025-0057",
+    "RUSTSEC-2026-0206",
 ]

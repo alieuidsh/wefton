@@ -132,6 +132,9 @@ fn matches_parts(task: &Fields, row: &Fields) -> bool {
             };
             string(p, "state") != Some("reserved")
                 && string(e, "verdict") == Some("PASS")
+                // A refused proposal leaves the submitted tip approved; a taken repair changes it.
+                && (string(row, "reviewedOid") != Some(tip)
+                    || !object(e.get("repairEvidence")).is_some_and(|r| r.contains_key("repair")))
                 && string(e, "reviewedOid") == Some(tip)
                 && ["reviewer", "request"]
                     .iter()
@@ -149,6 +152,8 @@ pub const REPAIR_RECHECK: &str = "repairRecheck";
 pub const REPAIR_RETURN: &str = "repairReturnedReview";
 pub const REVIEW_RECORDS_COLLECTION: &str = "review-records";
 
+pub const OPEN_REPAIRS: &str = "open-repairs";
+pub const REPAIR_ANSWERS: &str = "repair-answers";
 pub const REPAIR_QUESTION: &str = "repair_confirmation";
 pub const REPAIR_SESSION: &str = "repairRuntimeSessionId";
 
@@ -187,6 +192,9 @@ pub fn clear_repair_confirmation(fields: &mut Fields) {
 }
 
 pub fn selected_pass(fields: &Fields) -> Option<&Fields> {
+    if fields.contains_key("second_look_of") {
+        return None;
+    }
     if repair_confirmation_pending(fields)
         || fields.contains_key(REPAIR_RECHECK)
         || fields.contains_key(REPAIR_RETURN)
@@ -230,8 +238,19 @@ pub fn repair_ref(task: &str) -> Option<String> {
     .then(|| format!("refs/wefton/repair/{task}"))
 }
 
-pub fn repair_merge_command(task: &str) -> Option<String> {
-    repair_ref(task).map(|reference| format!("git merge --ff-only {reference}"))
+/// Both the turn prompt and a refused report must point at the same repair,
+/// including when a leader chose a different base on return.
+pub fn repair_merge_instructions(task: &str, fields: &Fields) -> Option<String> {
+    let target = match repair_return_tip(fields) {
+        Some(tip) => tip.to_owned(),
+        None => {
+            repair_commit(fields)?;
+            repair_ref(task)?
+        }
+    };
+    Some(format!(
+        "git merge --ff-only {target}\nIf the branches have diverged, preserve your commits and merge {target} or rebase onto it. Resolve conflicts and check the result before reporting."
+    ))
 }
 
 pub struct Freshness {

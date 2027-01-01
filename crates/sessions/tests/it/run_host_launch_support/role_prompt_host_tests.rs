@@ -345,6 +345,117 @@ impl FreshWorktree {
 }
 
 #[test]
+fn tokensave_prefix_write_failure_retries_then_reaches_session_and_leader() {
+    use wefton_sessions::session_command::{dispatch_session_command, parse_session_command};
+    let args = [
+        "run",
+        "--agent",
+        "a1",
+        "--project",
+        "p1",
+        "--actor",
+        "human:test",
+        "--run-id",
+        "run1",
+        "--once",
+        "--write",
+    ]
+    .map(String::from);
+    let cmd = parse_session_command(&args).unwrap();
+    for persistent in [false, true] {
+        let rig = rig();
+        let store = &rig.state.project;
+        if persistent {
+            store.fail_insert_always("prompt-prefixes");
+        } else {
+            store.fail_insert_once("prompt-prefixes");
+        }
+        let mut warnings = Vec::new();
+        dispatch_session_command(&cmd, rig.session.as_ref(), &mut |event| {
+            if let JsonValue::Object(fields) =
+                wefton_foundation::redact::redacted_event_value(&event)
+                && fields.get("reason")
+                    == Some(&JsonValue::String("prompt_prefix_unavailable".into()))
+            {
+                warnings.push(fields.clone());
+            }
+        })
+        .unwrap();
+        assert_eq!(rig.transport.sent.lock().unwrap().len(), 1);
+        assert_eq!(
+            store.get("prompt-prefixes", "a1").unwrap().is_none(),
+            persistent
+        );
+        let (inbox, _) = wefton_state_ports::leader_inbox::peek(store, "p1");
+        let notices = inbox
+            .iter()
+            .filter(|n| n.kind == "prompt_prefix_unavailable")
+            .collect::<Vec<_>>();
+        assert_eq!(warnings.len(), usize::from(persistent));
+        assert_eq!(notices.len(), warnings.len());
+        if persistent {
+            let turn = &rig.transport.sent.lock().unwrap()[0].turn_id;
+            assert_eq!(warnings[0]["turnId"], JsonValue::String(turn.clone()));
+            assert_eq!(notices[0].id, format!("prompt-prefix/{turn}"));
+        }
+    }
+}
+
+#[test]
+fn fresh_session_command_reports_the_moved_worktree_and_quoted_command() {
+    use wefton_sessions::session_command::{dispatch_session_command, parse_session_command};
+    for flags in [vec!["--fresh"], vec!["--context", "fresh"]] {
+        let setup = FreshWorktree::merged();
+        std::fs::write(setup.tree.join("unsaved"), "in progress").unwrap();
+        let rig = super::rig_recovery::build_rig_with_reset(
+            false,
+            false,
+            Some((setup.repo_string(), setup.tree_string())),
+        );
+        let mut args = vec![
+            "run",
+            "--agent",
+            "a1",
+            "--project",
+            "p1",
+            "--actor",
+            "human:test",
+            "--run-id",
+            "run1",
+            "--once",
+            "--write",
+        ];
+        args.extend(flags);
+        let cmd =
+            parse_session_command(&args.into_iter().map(String::from).collect::<Vec<_>>()).unwrap();
+        let mut moves = Vec::new();
+        dispatch_session_command(&cmd, rig.session.as_ref(), &mut |event| {
+            if let JsonValue::Object(fields) =
+                wefton_foundation::redact::redacted_event_value(&event)
+                && fields.get("reason") == Some(&JsonValue::String("worktree_moved".into()))
+            {
+                moves.push(fields.clone());
+            }
+        })
+        .unwrap();
+        assert_eq!(moves.len(), 1);
+        let JsonValue::String(moved) = &moves[0]["movedTo"] else {
+            panic!()
+        };
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(moved).join("unsaved")).unwrap(),
+            "in progress"
+        );
+        assert_eq!(std::path::Path::new(moved), setup.tree);
+        let quoted = wefton_foundation::next_command::quote_posix(moved, false);
+        assert_eq!(
+            moves[0]["showCommand"],
+            JsonValue::String(format!("git -C {quoted} status --short"))
+        );
+    }
+}
+
+#[test]
 fn context_fresh_opens_new_and_unsupported_compact_resumes() {
     {
         let rig = rig();
@@ -380,6 +491,15 @@ fn context_fresh_opens_new_and_unsupported_compact_resumes() {
         request.context = Some(wefton_contracts::proto_vocab::ContextPolicy::Fresh);
         let result = rig.session.run_host(&request);
         assert!(result.is_ok(), "{result:?}");
+        let seat = rig.state.project.get("agents", "a1").unwrap().unwrap();
+        let JsonValue::String(path) = &seat.fields["worktree"] else {
+            panic!()
+        };
+        assert_ne!(path, &setup.tree_string());
+        let opened = rig.transport.opened.lock().unwrap();
+        assert_eq!(opened[0].cwd, setup.tree);
+        assert_eq!(opened[1].cwd, std::path::Path::new(path));
+        assert!(setup.tree.join("initial.txt").is_file());
         let sent = rig.transport.sent.lock().unwrap();
         assert_ne!(sent[0].runtime_session_id, sent[1].runtime_session_id);
         assert!(sent[1].text.starts_with("Role profile: worker\n\n"));

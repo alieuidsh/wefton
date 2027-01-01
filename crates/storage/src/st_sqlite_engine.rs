@@ -198,7 +198,13 @@ pub(crate) fn sqlite_error_after(source: Error, waited: Duration) -> WeftonError
         _ => false,
     };
     let mut failure = if full {
-        wefton_foundation::disk_full::full_disk_error()
+        // SQLite also returns FULL at max_page_count. Keep the reason
+        // used by space recovery, but do not claim to know which limit hit.
+        error(
+            ErrorCode::IoError,
+            "the disk is full or the database reached its page limit. Check free space and the database size limit, then try again / 磁碟已滿或資料庫已達頁數上限，請檢查可用空間及資料庫大小限制後再試",
+            wefton_foundation::disk_full::FULL_REASON,
+        )
     } else {
         error(ErrorCode::IoError, "storage I/O failed", "sqlite_error")
     };
@@ -1427,6 +1433,7 @@ mod tests {
     #[test]
     fn journal_open_process_child() {
         let Some(root) = std::env::var_os("WEFTON_WALOPEN_TEST_ROOT") else {
+            eprintln!("SKIP: only runs as a child of its parent test");
             return;
         };
         let root = std::path::PathBuf::from(root);
@@ -1753,15 +1760,30 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_page_limit_does_not_diagnose_a_physical_disk_failure() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA max_page_count=2; CREATE TABLE t(v BLOB);")
+            .unwrap();
+        let failure = sqlite_error(
+            db.execute("INSERT INTO t VALUES (zeroblob(131072))", [])
+                .unwrap_err(),
+        );
+        assert_eq!(
+            failure.details["sqlite_primary_code"],
+            JsonValue::Number(JsonNumber::Signed(13))
+        );
+        assert!(failure.message.contains("page limit"));
+        assert!(failure.message.contains("頁數上限"));
+    }
+
+    #[test]
     fn sqlite_full_is_named_by_code_not_words() {
         let mapped = sqlite_error(Error::SqliteFailure(
             rusqlite::ffi::Error::new(13),
             Some("something else entirely".to_string()),
         ));
-        assert_eq!(
-            mapped.message,
-            wefton_foundation::disk_full::full_disk_sentence()
-        );
+        assert!(mapped.message.contains("disk is full or the database"));
+        assert!(mapped.message.contains("磁碟已滿或資料庫"));
         assert_eq!(
             mapped.details["reason"],
             JsonValue::String(wefton_foundation::disk_full::FULL_REASON.into())
@@ -1825,10 +1847,8 @@ mod tests {
             )),
             "{mapped:?}"
         );
-        assert_eq!(
-            mapped.message,
-            wefton_foundation::disk_full::full_disk_sentence()
-        );
+        assert!(mapped.message.contains("disk is full or the database"));
+        assert!(mapped.message.contains("磁碟已滿或資料庫"));
     }
 
     #[test]
@@ -2371,6 +2391,7 @@ mod tests {
     fn sqlite_child_scenario() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let Some(root) = std::env::var_os(SQLITE_CHILD_ROOT) else {
+            eprintln!("SKIP: only runs as a child of its parent test");
             return;
         };
         let root = std::path::PathBuf::from(root);

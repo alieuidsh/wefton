@@ -140,7 +140,14 @@ async fn crgateway_01_disconnect_during_send_is_neutral() {
         if i != 1 {
             return CHAT_ANSWER.into_response();
         }
-        let chunk = || Ok::<_, axum::Error>(Bytes::from("data: x\n\n"));
+        // Use chat chunks, not faults: a terminal fault stops the
+        // stream, so filler must pass the gate to keep the worker
+        // producing (blocked on send) when the drop lands.
+        let chunk = || {
+            Ok::<_, axum::Error>(Bytes::from(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n",
+            ))
+        };
         Response::new(Body::from_stream(futures_util::stream::repeat_with(chunk)))
     })
     .await;

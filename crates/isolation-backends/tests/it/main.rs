@@ -129,6 +129,7 @@ fn run_with_real_helper(name: &str, marker: &str) -> bool {
         .env(TEST_SELF_EXECUTABLE_ENV, &binary)
         .output()
         .expect("run the supervised test in a child process");
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),
         "{name} in the supervised child failed:\nstdout:\n{}\nstderr:\n{}",
@@ -158,6 +159,7 @@ fn run_alone(name: &str, marker: &str) -> bool {
         .env(marker, "1")
         .output()
         .expect("run the test in a child process");
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),
         "{name} in the child failed:\nstdout:\n{}\nstderr:\n{}",

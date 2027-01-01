@@ -172,6 +172,7 @@ fn real_iso_onenext_one_seat_for_both_reports() {
         cmd.env("WEFTON_PROJECT", PROJECT);
     });
     assert!(ok, "{review}");
+    assert!(guide.contains("Only if no suitable reviewer seat is idle or on its way"));
     for output in [
         inbox,
         scoped(&["task", "show", &a]),
@@ -189,6 +190,13 @@ fn real_iso_onenext_one_seat_for_both_reports() {
             .split('`')
             .filter(|s| s.starts_with("wefton agent spawn ") && s.contains("--role reviewer"))
         {
+            // The first-run guide also carries a conditional single-vendor example.
+            if other
+                == "wefton agent spawn --role reviewer --runtime openai.codex --name checker --seat --project <id> --actor agent:<agent-id>"
+                && output.contains("Only if no suitable reviewer seat is idle or on its way")
+            {
+                continue;
+            }
             assert_eq!(other, command, "{output}");
         }
     }

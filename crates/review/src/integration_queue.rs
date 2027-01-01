@@ -118,6 +118,9 @@ pub fn admission_eligible_on_main(
     report_promoted: bool,
 ) -> bool {
     field(task, "projectId") == Some(project)
+        // An advisory review never represents work to be promoted. Treat even
+        // a malformed marker as advisory rather than admitting it by mistake.
+        && !task.fields.contains_key("second_look_of")
         && !report_promoted
         && !task.fields.contains_key("resolutionBatch")
         && matches!(field(task, "state"), Some("REPORTED" | "DONE"))
@@ -473,4 +476,38 @@ pub fn record_flake_waiver(
     fields.insert("recordedBy".into(), JsonValue::String(actor.to_string()));
     store.insert(FLAKES, &InsertRecord { id, fields })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod second_look_tests {
+    use super::*;
+
+    #[test]
+    fn second_look_is_never_eligible_for_integration() {
+        let string = |value: &str| JsonValue::String(value.into());
+        let revision = JsonValue::Number(JsonNumber::Unsigned(1));
+        let mut task = StoredRecord {
+            id: "task_advisory".into(),
+            version: 1,
+            fields: BTreeMap::from([
+                ("projectId".into(), string("project")),
+                ("state".into(), string("REPORTED")),
+                ("reportRevision".into(), revision.clone()),
+                (
+                    "reviews".into(),
+                    JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+                        ("verdict".into(), string("PASS")),
+                        ("reportRevision".into(), revision),
+                    ]))]),
+                ),
+            ]),
+        };
+        assert!(admission_eligible(&task, "project"));
+        task.fields
+            .insert("second_look_of".into(), string("task_original"));
+        assert!(!admission_eligible(&task, "project"));
+        assert!(!admission_eligible_on_main(&task, "project", false));
+        task.fields.insert("second_look_of".into(), JsonValue::Null);
+        assert!(!admission_eligible(&task, "project"));
+    }
 }

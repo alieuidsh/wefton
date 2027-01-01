@@ -381,3 +381,43 @@ fn abreport_cli_scans_100000_turns() {
         elapsed.as_secs_f64()
     );
 }
+
+#[test]
+fn abreport_mixed_winner_does_not_pin_an_arbitrary_spawn() {
+    let home = tempfile::tempdir().unwrap();
+    let store = project(home.path(), PROJECT);
+    for (agent, role) in [("first", "worker"), ("second", "reviewer")] {
+        insert(&store, "agents", agent, &json!({"role": role}));
+        for i in 0..8 {
+            let id = format!("{agent}-{i}");
+            let win = agent == "first";
+            task(
+                &store,
+                PROJECT,
+                &id,
+                agent,
+                "T2",
+                if win || i < 4 { "DONE" } else { "FAILED" },
+            );
+            let (event, mut body) = verdict_body(&id, agent, "T2", 0, win);
+            body["author"]["vendor"] = json!(agent);
+            insert(&store, "quality-events", &event, &body);
+            if !win && i < 4 {
+                verdict(&store, &id, agent, "T2", 1, true);
+            }
+            let model = if win && i == 3 { "alternate" } else { "common" };
+            insert(
+                &store,
+                "host-run-records",
+                &id,
+                &turn(PROJECT, &id, &id, agent, model),
+            );
+        }
+    }
+    for (by, choice) in [("vendor", "first"), ("role", "worker")] {
+        let result = report(home.path(), &["--project", PROJECT, "--by", by, "--json"]);
+        let best = &result["recommendations"][0];
+        assert_eq!(best["choice"], choice, "{result}");
+        assert!(best.get("command").is_none(), "{best}");
+    }
+}

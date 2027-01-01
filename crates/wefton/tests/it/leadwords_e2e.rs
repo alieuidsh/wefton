@@ -1167,6 +1167,316 @@ fn message_text(message: &serde_json::Value) -> String {
         .to_owned()
 }
 
+fn agent_command(rig: &Rig, args: &[&str]) -> serde_json::Value {
+    let base = rig.base();
+    let mut words = vec!["agent"];
+    words.extend_from_slice(args);
+    words.push("--json");
+    words.extend(base.iter().map(String::as_str));
+    let output = rig.run(&words);
+    let answer = json_obj(&output);
+    assert_eq!(output.status.success(), answer["ok"] != false, "{answer}");
+    answer
+}
+
+fn project_counts(rig: &Rig) -> [usize; 5] {
+    use wefton_state_ports::store::{Bounded, StorePort};
+    let store = rig.project_store();
+    ["agents", "spawn-claims", "tasks", "runs", "messages"].map(|collection| {
+        let Bounded::Complete(rows) = store.list_bounded(collection, &|_| true, 32, 32).unwrap()
+        else {
+            panic!("unexpectedly many {collection}")
+        };
+        rows.len()
+    })
+}
+
+#[test]
+fn real_iso_spawn_and_ask_refuse_blank_choices_before_writing() {
+    let rig = setup_project(false);
+    let task = rig.create_task("check choices");
+    let before = project_counts(&rig);
+    for (flag, blank) in [
+        ("--model", "　"),
+        ("--effort", " "),
+        ("--request-id", ""),
+        ("--from", " "),
+    ] {
+        let asked = agent_command(
+            &rig,
+            &["ask", "--agent", "w1", "--task", &task, flag, blank],
+        );
+        assert_eq!(asked["ok"], false, "{flag}: {asked}");
+        assert!(
+            asked["message"].as_str().unwrap().contains(&flag[2..]),
+            "{asked}"
+        );
+    }
+    for flag in [
+        "--model",
+        "--effort",
+        "--runtime",
+        "--request-id",
+        "--from",
+        "--role",
+        "--task-text",
+        "--tier",
+        "--author-runtime",
+    ] {
+        let mut args = vec![
+            "spawn",
+            "--name",
+            "工程師",
+            "--task-title",
+            "工作",
+            flag,
+            "　",
+        ];
+        if flag != "--runtime" {
+            args.extend(["--runtime", "test.stub"]);
+        }
+        if flag != "--model" {
+            args.extend(["--model", MODEL]);
+        }
+        let refused = agent_command(&rig, &args);
+        assert_eq!(refused["ok"], false, "{flag}: {refused}");
+        assert!(
+            refused["message"].as_str().unwrap().contains(&flag[2..]),
+            "{refused}"
+        );
+    }
+    let blank_name = agent_command(
+        &rig,
+        &["spawn", "--seat", "--role", "leader", "--name", " "],
+    );
+    assert!(
+        blank_name["message"].as_str().unwrap().contains("--name"),
+        "{blank_name}"
+    );
+    assert_eq!(project_counts(&rig), before);
+    let seat = agent_command(
+        &rig,
+        &[
+            "spawn",
+            "--seat",
+            "--name",
+            "工程師",
+            "--runtime",
+            "test.stub",
+            "--model",
+            MODEL,
+        ],
+    );
+    assert_eq!(seat["seat"], true, "{seat}");
+}
+
+#[cfg(not(feature = "stall-zero-a"))]
+#[test]
+fn real_iso_spawn_and_ask_validate_the_complete_message_key_before_writing() {
+    let rig = setup_project(false);
+    let task = rig.create_task("request id");
+    let ask = |id: &str| {
+        agent_command(
+            &rig,
+            &["ask", "--agent", "w1", "--task", &task, "--request-id", id],
+        )
+    };
+    let before = project_counts(&rig);
+    let longest = "x".repeat(128 - format!("ask:{}:", rig.proj).len());
+    let too_long = format!("{longest}x");
+    for id in ["接手二", "two words", too_long.as_str()] {
+        let spawned = agent_command(
+            &rig,
+            &[
+                "spawn",
+                "--name",
+                "接手",
+                "--runtime",
+                "test.stub",
+                "--model",
+                MODEL,
+                "--request-id",
+                id,
+                "--task-title",
+                "工作",
+                "--task-text",
+                "檢查 報告",
+            ],
+        );
+        assert_eq!(spawned["reason"], "ask_request_id_invalid", "{spawned}");
+        let asked = ask(id);
+        assert_eq!(asked["reason"], "ask_request_id_invalid", "{asked}");
+    }
+    assert_eq!(project_counts(&rig), before);
+    let accepted = ask(&longest);
+    assert!(accepted["runId"].is_string(), "{accepted}");
+    assert_eq!(ask(&longest)["runId"], accepted["runId"]);
+}
+
+#[cfg(not(feature = "stall-zero-a"))]
+#[test]
+fn real_iso_spawn_and_ask_colliding_request_does_not_claim_a_new_seat() {
+    let rig = setup_project(false);
+    let task = rig.create_task("previous ask");
+    let asked = agent_command(
+        &rig,
+        &[
+            "ask",
+            "--agent",
+            "w1",
+            "--task",
+            &task,
+            "--request-id",
+            "clash",
+        ],
+    );
+    assert!(asked["runId"].is_string(), "{asked}");
+    let before = project_counts(&rig);
+    let spawn = |id: &str| {
+        agent_command(
+            &rig,
+            &[
+                "spawn",
+                "--name",
+                "接手",
+                "--runtime",
+                "test.stub",
+                "--model",
+                MODEL,
+                "--request-id",
+                id,
+                "--task-title",
+                "工作",
+                "--task-text",
+                "檢查 報告",
+            ],
+        )
+    };
+    let refused = spawn("clash");
+    assert_eq!(refused["reason"], "request_id_reused", "{refused}");
+    assert_eq!(project_counts(&rig), before);
+    let made = spawn("fresh");
+    assert!(made["runId"].is_string(), "{made}");
+    assert_eq!(spawn("fresh")["runId"], made["runId"]);
+}
+
+#[cfg(not(feature = "stall-zero-a"))]
+#[test]
+fn real_iso_spawn_retry_by_leader_name_replays_the_same_run() {
+    let rig = setup_project(false);
+    let spawn = |actor: &str| {
+        let output = rig.run(&[
+            "agent",
+            "spawn",
+            "--data-dir",
+            &rig.data.display().to_string(),
+            "--project",
+            &rig.proj,
+            "--actor",
+            actor,
+            "--name",
+            "w9",
+            "--runtime",
+            "test.stub",
+            "--model",
+            MODEL,
+            "--request-id",
+            "idx-1",
+            "--task-title",
+            "工作",
+            "--task-text",
+            "檢查報告",
+            "--json",
+        ]);
+        let answer = json_obj(&output);
+        assert_eq!(output.status.success(), answer["ok"] != false, "{answer}");
+        answer
+    };
+    let first = spawn("agent:lead");
+    assert!(first["runId"].is_string(), "{first}");
+    let after = project_counts(&rig);
+    for actor in ["agent:lead", &format!("agent:{}", rig.lead)] {
+        let retry = spawn(actor);
+        for field in ["runId", "taskId", "agentId"] {
+            assert_eq!(retry[field], first[field], "{actor}: {retry}");
+        }
+    }
+    assert_eq!(spawn(LEADER_ACTOR)["reason"], "spawn_claim_actor");
+    assert_eq!(project_counts(&rig), after);
+}
+
+#[cfg(not(feature = "stall-zero-a"))]
+#[test]
+fn real_iso_spawn_and_ask_bad_senders_leave_request_ids_free() {
+    let rig = setup_project(false);
+    let spawn = |from: &str, name: &str, id: &str| {
+        agent_command(
+            &rig,
+            &[
+                "spawn",
+                "--name",
+                name,
+                "--runtime",
+                "test.stub",
+                "--model",
+                MODEL,
+                "--from",
+                from,
+                "--request-id",
+                id,
+                "--task-title",
+                "工作",
+                "--task-text",
+                "檢查 報告",
+            ],
+        )
+    };
+    let first = spawn("w2", "first", "first");
+    let task = first["taskId"].as_str().expect("assigned task");
+    let ask = |from: &str, id: &str| {
+        agent_command(
+            &rig,
+            &[
+                "ask",
+                "--agent",
+                "first",
+                "--from",
+                from,
+                "--task",
+                task,
+                "--request-id",
+                id,
+            ],
+        )
+    };
+    let queued = ask("w2", "before-retirement");
+    assert!(queued["runId"].is_string(), "{queued}");
+    let retired = agent_command(&rig, &["retire", "w2"]);
+    assert_eq!(retired["status"], "RETIRED", "{retired}");
+    let before = project_counts(&rig);
+    assert_eq!(spawn("w2", "first", "first")["runId"], first["runId"]);
+    assert_eq!(ask("w2", "before-retirement")["runId"], queued["runId"]);
+    assert_eq!(
+        spawn("w2", "接手", "spawn-retry")["reason"],
+        "ask_sender_unresolved"
+    );
+    for sender in ["w2", "missing"] {
+        assert_eq!(ask(sender, "retry")["reason"], "ask_sender_unresolved");
+    }
+    assert_eq!(project_counts(&rig), before);
+    let made = spawn("lead", "接手", "spawn-retry");
+    assert!(made["runId"].is_string(), "{made}");
+    let asked = ask("lead", "retry");
+    assert!(asked["runId"].is_string(), "{asked}");
+    assert_eq!(spawn("lead", "接手", "spawn-retry")["runId"], made["runId"]);
+    assert_eq!(ask("lead", "retry")["runId"], asked["runId"]);
+    let [agents, claims, tasks, runs, messages] = before;
+    assert_eq!(
+        project_counts(&rig),
+        [agents + 1, claims + 1, tasks + 1, runs + 2, messages + 2]
+    );
+}
+
 /// Story (a): the worker hears the leader's words before its report
 /// counts, and the review judges the report against the added words,
 /// which ride with the task's text.

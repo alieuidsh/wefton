@@ -193,7 +193,7 @@ pub(crate) fn take_asked_ticket(
     clippy::too_many_arguments,
     reason = "The ticket travels with the seven store arguments; a struct would hide the check."
 )]
-fn store_read(
+pub(crate) fn store_read(
     _state: &ReadState,
     _binding: &rec::UsageBinding,
     _read: &parse::NormalizedRead,
@@ -215,7 +215,7 @@ fn store_read(
         let mut data = decode_binding(current.as_ref())?;
         // A turn can finish after another agent has refreshed this binding.
         // Check inside the versioned retry loop so a concurrent winner is respected.
-        if turn_sample
+        if (turn_sample || ticket.is_none())
             && data.health.as_ref().is_some_and(|health| {
                 health.latest_attempt.observed_at_utc > _observed_at
                     || health.last_success_at.is_some_and(|at| at > _observed_at)
@@ -246,6 +246,29 @@ fn store_read(
             _ => false,
         };
         let check_minutes = load_check_minutes(&_state._state, &_binding.project_id)?;
+        // A complete query describes the current plan. Turn events can
+        // describe just one limit, even if all its fields were supplied.
+        if !turn_sample
+            && whole.is_none()
+            && _read.reason.is_none()
+            && _read.completeness == rec::ReadingCompleteness::Complete
+            && _read.missing.is_empty()
+            && !_read.windows.is_empty()
+            && _read.windows.iter().all(|w| {
+                w.basis == rec::MeasurementBasis::Measured
+                    && w.reset_at_utc.is_some_and(|reset| reset > _observed_at)
+                    && w.remaining_percent.is_some()
+                    && w.used_percent.is_some()
+            })
+        {
+            let current = |r: &rec::QuotaReading| {
+                _read.windows.iter().any(|w| same_quota(&r.quota, &w.quota))
+            };
+            data.last_good.retain(current);
+            data.readings.retain(current);
+            data.history
+                .retain(|_, samples| samples.iter().all(current));
+        }
         let snapshot = apply_read(
             &mut data,
             _binding,
@@ -261,7 +284,8 @@ fn store_read(
         }
         if let (Some(number), Some(_)) = (ticket, whole) {
             data.answered_seq = number;
-            // For a person only; no decision reads it.
+            // Age belongs to the accepted answer even if a newer failure
+            // kept its health. Tickets alone decide which answer wins.
             data.whole_asked_ms = data.last_observed_ms;
         }
         if whole.is_none()
@@ -271,7 +295,17 @@ fn store_read(
             data.failed_seq = number.max(data.failed_seq);
         }
         match commit_binding(&_state._state, &key, version, &data)? {
-            CommitOutcome::Done => return Ok((snapshot, true)),
+            CommitOutcome::Done => {
+                if !preserve_health && _read.reason.is_none() {
+                    crate::runtime_holds::reconcile_measured(
+                        _state._state.store(),
+                        &snapshot,
+                        _observed_at,
+                        !turn_sample,
+                    )?;
+                }
+                return Ok((snapshot, true));
+            }
             CommitOutcome::Conflict if attempt < COMMIT_ATTEMPTS => continue,
             CommitOutcome::Conflict => {
                 return Err(port_error(
@@ -424,39 +458,44 @@ pub(crate) fn paid_beyond_plan(
     )
 }
 
+/// A reported charge can block spending even after a failed refresh.
+/// Only a counter from this very attempt can authorize extra spending.
 pub(crate) fn pay_as_you_go_for_attempt(
     state: &Arc<dyn StatePorts>,
     binding: &rec::UsageBinding,
     attempt: &str,
-) -> Result<Option<(String, Option<u64>)>, WeftonError> {
+) -> Result<Option<(String, u64, bool)>, WeftonError> {
     let record = state
         .project_store(&binding.project_id)?
         .get(BINDINGS_COLLECTION, &binding_key(binding))?;
     let data = decode_binding(record.as_ref())?;
-    if data.pay_as_you_go_attempt.as_deref() != Some(attempt)
-        || data
+    let current = data.pay_as_you_go_attempt.as_deref() == Some(attempt)
+        && data
             .attempts
             .last()
-            .is_none_or(|latest| latest.attempt_id != attempt)
-    {
-        return Ok(None);
-    }
+            .is_some_and(|latest| latest.attempt_id == attempt);
     Ok(data
         .pay_as_you_go
-        .map(|mode| (mode, data.pay_as_you_go_used_cents)))
+        .zip(data.pay_as_you_go_used_cents)
+        .map(|(mode, cents)| (mode, cents, current)))
 }
 
-/// Whether the last accepted whole answer said the account holds no
-/// limited pool at all: shown as "no limit", never a failure, never
-/// holding a seat. `false` when nothing was ever accepted.
+/// An unlimited answer has no window to age out. Count its good hour
+/// from the last success, even if the vendor has since stopped answering.
 pub fn unlimited_answer(
     state: &Arc<dyn StatePorts>,
     binding: &rec::UsageBinding,
+    now: std::time::SystemTime,
 ) -> Result<bool, WeftonError> {
     let record = state
         .project_store(&binding.project_id)?
         .get(BINDINGS_COLLECTION, &binding_key(binding))?;
-    Ok(decode_binding(record.as_ref())?.unlimited)
+    let data = decode_binding(record.as_ref())?;
+    Ok(data.unlimited
+        && data
+            .whole_asked_ms
+            .and_then(|at| codec::time_to_millis(now).checked_sub(at))
+            .is_some_and(|age| (0..GOOD_READING_SECS as i64 * 1_000).contains(&age)))
 }
 
 /// The pools of the last accepted answer that could not be read.
@@ -608,6 +647,19 @@ pub(crate) fn last_turn_report(
         .map(|ms| UNIX_EPOCH + Duration::from_millis(ms)))
 }
 
+/// Finish a measured release interrupted after the project reading landed
+/// but before the host hold batch committed. Never use a stale snapshot.
+pub fn resume_release(
+    state: &Arc<dyn StatePorts>,
+    binding: &rec::UsageBinding,
+    now: std::time::SystemTime,
+) -> Result<(), WeftonError> {
+    let snapshot = snapshot_binding(state, binding)?;
+    let complete =
+        last_turn_report(state, binding)? != Some(snapshot.health.latest_attempt.observed_at_utc);
+    crate::runtime_holds::reconcile_measured(state.store(), &snapshot, now, complete)
+}
+
 pub fn history_retention_minutes(_check_minutes: u64) -> u64 {
     let lookback = 60u64.max(_check_minutes.saturating_mul(2));
     1440u64.max(lookback.saturating_add(_check_minutes))
@@ -737,8 +789,7 @@ struct BindingData {
     last_observed_ms: Option<i64>,
     /// When a turn last reported this source's use itself.
     last_turn_ms: Option<i64>,
-    /// When the newest whole answer taken in was asked for: for a person
-    /// only, no decision reads it.
+    /// When the accepted whole answer was requested, for its age only.
     whole_asked_ms: Option<i64>,
     /// How the plan bills work beyond it, where the source says.
     pay_as_you_go: Option<String>,
@@ -790,13 +841,23 @@ fn port_error(code: ErrorCode, message: &str) -> WeftonError {
 }
 
 fn binding_key(binding: &rec::UsageBinding) -> String {
-    format!(
-        "v1:{}:{}:{}:{}",
-        binding.project_id.len(),
-        binding.project_id,
-        binding.opaque_source_binding.len(),
-        binding.opaque_source_binding
-    )
+    source_key(&binding.project_id, &binding.opaque_source_binding)
+}
+
+fn source_key(project: &str, source: &str) -> String {
+    format!("v1:{}:{project}:{}:{source}", project.len(), source.len())
+}
+
+pub(crate) fn signin_rows(
+    state: &dyn StatePorts,
+    project: &str,
+    runtime: &str,
+) -> Result<Vec<rec::QuotaReading>, WeftonError> {
+    let key = source_key(project, &rec::signin_source_binding(runtime));
+    let row = state
+        .project_store(project)?
+        .get(BINDINGS_COLLECTION, &key)?;
+    Ok(decode_binding(row.as_ref())?.last_good)
 }
 
 fn history_key(quota: &rec::QuotaIdentity) -> String {

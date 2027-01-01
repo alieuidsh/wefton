@@ -20,19 +20,34 @@ pub struct Fixture {
 }
 
 pub fn setup(tag: &str) -> Fixture {
-    setup_with_segment_size(tag, 5_000_000)
-}
-
-pub fn setup_long_history(tag: &str) -> Fixture {
-    // Unkeyed appends validate the active segment on every write.
-    setup_with_segment_size(tag, 16 * 1024)
-}
-
-fn setup_with_segment_size(tag: &str, max_segment_bytes: u64) -> Fixture {
     let temp = tempfile::Builder::new()
         .prefix("F30 資料 ")
         .tempdir()
         .expect("acceptance temp dir");
+    setup_with_segment_size(tag, 5_000_000, temp)
+}
+
+pub fn setup_long_history(tag: &str) -> Fixture {
+    // Unkeyed appends validate the active segment on every write.
+    // Keep all the real syncs and rotations without queueing thousands
+    // of writes on the build disk when private tmpfs space is available.
+    use std::os::unix::fs::PermissionsExt;
+    let mut scratch = tempfile::Builder::new();
+    scratch
+        .prefix("F30 資料 ")
+        .permissions(std::fs::Permissions::from_mode(0o700));
+    let temp = scratch
+        .tempdir_in("/dev/shm")
+        .ok()
+        .filter(|dir| {
+            wefton_process::space_disk::disk_free_bytes(dir.path())
+                .is_some_and(|free| free >= 128 << 20)
+        })
+        .unwrap_or_else(|| scratch.tempdir().expect("long history temp dir"));
+    setup_with_segment_size(tag, 16 * 1024, temp)
+}
+
+fn setup_with_segment_size(tag: &str, max_segment_bytes: u64, temp: tempfile::TempDir) -> Fixture {
     let root = temp.path().canonicalize().expect("canonical data dir");
     // A scheduled pass writes audit events, which take the obligations lock
     // under locks/; create it the way bootstrap does for an installed data dir.

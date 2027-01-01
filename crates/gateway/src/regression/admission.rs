@@ -95,6 +95,122 @@ async fn crgateway_01_concurrent_retry_after() {
 }
 
 #[tokio::test]
+async fn overlapping_refusals_report_the_hold_the_route_enforces() {
+    use crate::state::{EntryHealth, EntryState, HealthSink};
+    #[derive(Debug, Default)]
+    struct Notes(Mutex<Option<EntryHealth>>);
+    impl HealthSink for Notes {
+        fn note(&self, _: &str, model: Option<&str>, health: EntryHealth) {
+            if model == Some("m") {
+                *self.0.lock().unwrap() = Some(health);
+            }
+        }
+    }
+
+    for late_status in [
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        // A slower in-flight response asks for a shorter pause.
+        let (seen, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let (s, g) = (seen.clone(), go.clone());
+        let stub = Stub::serve(move |i| {
+            let (s, g) = (s.clone(), g.clone());
+            async move {
+                let (status, delay) = if i == 1 {
+                    (late_status, "5")
+                } else {
+                    (StatusCode::TOO_MANY_REQUESTS, "600")
+                };
+                let mut response = (status, "{}").into_response();
+                response
+                    .headers_mut()
+                    .insert("retry-after", HeaderValue::from_static(delay));
+                if i == 1 {
+                    gated(s, g, response).await
+                } else {
+                    response
+                }
+            }
+        })
+        .await;
+        let notes = Arc::new(Notes::default());
+        let mut cfg = config(&[&stub]);
+        cfg.server.circuit_failure_threshold = 1;
+        cfg.server.circuit_base_cooldown_secs = 5;
+        let server = Server::new(cfg).await;
+        server.handle.set_health_sink(notes.clone());
+        let pending = tokio::spawn(server.post(CHAT, false).send());
+        wait(&seen).await;
+        let busy = server.post(CHAT, false).send().await.unwrap();
+        assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+        let first = notes.0.lock().unwrap().clone().unwrap();
+        go.notify_one();
+        let late = pending.await.unwrap().unwrap();
+        assert_eq!(
+            late.status(),
+            if late_status == StatusCode::TOO_MANY_REQUESTS {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::BAD_GATEWAY
+            }
+        );
+        let held = server.post(CHAT, false).send().await.unwrap();
+        assert_eq!(held.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(stub.calls().len(), 2);
+        let last = notes.0.lock().unwrap().clone().unwrap();
+        assert_eq!(last.state, EntryState::Waiting);
+        assert_eq!(last.reason, "rate-limited");
+        assert!(
+            last.until_unix.unwrap().abs_diff(first.until_unix.unwrap()) <= 1,
+            "{first:?} then {last:?}"
+        );
+
+        // Exercise each recovery order without sleeping for a cooldown.
+        let state = server.state();
+        let provider = &state.providers[0];
+        let model = provider.model_health.get("m");
+        let strategy = AdaptivePriorityStrategy::default();
+        *model.circuit.write().await = CircuitState::Open {
+            until: std::time::Instant::now() + Duration::from_secs(1200),
+        };
+        if late_status == StatusCode::TOO_MANY_REQUESTS {
+            *model.rate_limited_until.write().await = Some(std::time::Instant::now());
+            assert!(strategy.select_entry(&[(provider, "m")]).await.is_none());
+            let current = notes.0.lock().unwrap().clone().unwrap();
+            assert_eq!(current.reason, "circuit open");
+            assert!(current.until_unix > first.until_unix);
+        } else {
+            strategy
+                .feedback_entry(
+                    provider,
+                    "m",
+                    ProbeClaim::none(),
+                    Outcome::RateLimited,
+                    Some(Duration::ZERO),
+                )
+                .await;
+            assert_eq!(
+                notes.0.lock().unwrap().as_ref().unwrap().reason,
+                "circuit open"
+            );
+            strategy
+                .feedback_entry(provider, "m", ProbeClaim::none(), Outcome::Success, None)
+                .await;
+            let current = notes.0.lock().unwrap().clone().unwrap();
+            assert_eq!(current.reason, "rate-limited");
+            assert!(
+                current
+                    .until_unix
+                    .unwrap()
+                    .abs_diff(first.until_unix.unwrap())
+                    <= 1
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn crgateway_01_bounded_backoff() {
     let stub = Stub::fixed("ok").await;
     let state = build_app_state(config(&[&stub]), None).unwrap();

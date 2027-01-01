@@ -86,8 +86,8 @@ impl Gap {
                 "索引無法讀取：請執行 `wefton index build --force-full`",
             ),
             Self::NoIndex => (
-                "no index, matched by name only: run `wefton index build`",
-                "沒有索引，只做名稱比對：請執行 `wefton index build`",
+                "no index: run `wefton index build`",
+                "沒有索引：請執行 `wefton index build`",
             ),
             Self::DroppedFiles => (
                 "the index holds only the first files (file cap): search the rest with `git grep`",
@@ -224,6 +224,7 @@ pub(crate) struct Assessment<'a> {
     pub subcommand: FindSubcommand,
     pub query: &'a str,
     pub index_state: &'a str,
+    pub empty_answer: bool,
     pub base: Option<&'a OpenedGeneration>,
     pub overlay: Option<&'a OpenedGeneration>,
     /// The graph of the current tree, when the query had to build one.
@@ -355,8 +356,13 @@ pub(crate) fn assess(a: &Assessment<'_>, deadline: Deadline<'_>) -> (Vec<Gap>, O
     }
     if a.index_state == "bad" {
         gaps.push(Gap::BadIndex);
-    } else if a.base.is_none() && matches!(a.subcommand, S::Callers | S::Callees | S::Impact) {
-        // Without an index the live scan finds definitions and references, not the graph.
+    } else if a.base.is_none()
+        && structural
+        && (a.empty_answer || matches!(a.subcommand, S::Callers | S::Callees | S::Impact))
+    {
+        // A live scan can answer a definition or reference query, but an
+        // empty answer needs a way to build the missing index. Graph
+        // queries always need it, even when there are live matches.
         gaps.push(Gap::NoIndex);
     }
     let opened = || a.base.iter().chain(a.overlay.iter());
@@ -411,7 +417,7 @@ pub(crate) fn assess(a: &Assessment<'_>, deadline: Deadline<'_>) -> (Vec<Gap>, O
 /// True when a caller exists that two levels of callers do not reach.
 fn deeper_callers(conn: &Connection, query: &str) -> rusqlite::Result<bool> {
     let target = if query.contains("::") {
-        "(qualified_name=?1 OR qualified_name LIKE ?2)"
+        "(qualified_name=?1 OR substr(qualified_name,-length(?2))=?2)"
     } else {
         "(name=?1 AND ?2 IS NOT NULL)"
     };
@@ -425,7 +431,7 @@ fn deeper_callers(conn: &Connection, query: &str) -> rusqlite::Result<bool> {
              WHERE to_symbol_id IN hop2 AND from_symbol_id NOT IN
                  (SELECT id FROM hop0 UNION SELECT id FROM hop1 UNION SELECT id FROM hop2))"
     );
-    conn.query_row(&sql, params![query, format!("%::{query}")], |r| r.get(0))
+    conn.query_row(&sql, params![query, format!("::{query}")], |r| r.get(0))
 }
 
 /// What a reference needs to mean one of the definitions of one name.

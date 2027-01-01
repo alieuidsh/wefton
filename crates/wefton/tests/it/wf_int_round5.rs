@@ -804,6 +804,14 @@ fn real_iso_otherday_json_promote_replays_the_same_policy_skip() {
             .unwrap()
             .contains("not reviewed: review mode off")
     );
+    let status = ok(f.op(&json!({"v":1,"op":"status","batch":ready["batch"]})));
+    let summary = first["checkSummary"].as_str().unwrap();
+    assert!(
+        summary.contains("project check") && summary.contains(ready["tip"].as_str().unwrap()),
+        "{summary}"
+    );
+    assert!(!summary.contains("reviewed by"), "{summary}");
+    assert_eq!(status["checkSummary"], first["checkSummary"]);
     assert_eq!(first, ok(json_promote(&f, "publish", &ready, &f.base)));
     assert_eq!(
         f.git_repo(&["rev-parse", "main"]),

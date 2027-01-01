@@ -188,28 +188,9 @@ fn safety_round(
     if owner.is_none() {
         super::watchdog::sweep(runner, project, None)?;
     }
-    let result = super::control::run_legacy_round(runner, request, owner);
-    if owner.is_some() {
-        if let Err(error) = result {
-            if error.details.get("reason").and_then(json_str) == Some("runner_stopped") {
-                return Ok(());
-            }
-            // A gone or unreachable folder ends the safety round like any
-            // other: it is never swallowed into a background Ok.
-            if !matches!(
-                super::classify_store_error(&error),
-                super::StoreError::Other
-            ) {
-                return Err(error);
-            }
-            wefton_foundation::eprintln_clean!(
-                "wefton runner {project}: background round failed ({:?})",
-                error.code
-            );
-        }
-        return Ok(());
-    }
-    result
+    // The daemon boundary handles stops and failed rounds for both modes.
+    // Turning either into success here would publish a completed round.
+    super::control::run_legacy_round(runner, request, owner)
 }
 
 #[cfg(test)]

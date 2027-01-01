@@ -61,3 +61,93 @@ fn a_change_behind_a_link_is_named_and_no_reviewers_repair() {
         assert!(guarded.contains(&case.path), "{}", case.what);
     }
 }
+
+#[test]
+fn case_mismatched_link_targets_count_at_delivery_and_repair() {
+    for (place, target, path, alias) in [
+        (
+            ".github",
+            "PaYload",
+            "payload/copilot-instructions.md",
+            ".github/copilot-instructions.md",
+        ),
+        (
+            ".github",
+            "MIDDLE",
+            "payload/workflows/test.yml",
+            ".github/workflows/test.yml",
+        ),
+        ("AGENTS.md", "Payload/Rules", "payload/rules", "agents.md"),
+    ] {
+        let base = cases::Tree::from([
+            (place.into(), ("120000", target.into())),
+            ("middle".into(), ("120000", "PayLoad".into())),
+            (path.into(), ("100644", "before".into())),
+        ]);
+        let mut tip = base.clone();
+        tip.insert(path.into(), ("100644", "after".into()));
+        let mut git = |args: &[&str], input: Option<&[u8]>| {
+            cases::git(&base, &tip, args, input).ok_or_else(instructions::refused)
+        };
+        let changes = instructions::guarded_changes(&mut git, Some(BASE), TIP).unwrap();
+        let name = wc::host_files::read_as(path, alias);
+        assert!(
+            changes
+                .instructions
+                .iter()
+                .chain(changes.host.iter().map(|(name, _)| name))
+                .any(|kept| kept == &name),
+            "{changes:?}"
+        );
+        let guarded = instructions::Guarded::load(&mut git, TIP).unwrap();
+        assert!(guarded.contains(path), "{path}");
+        assert!(!guarded.contains("unrelated/file.rs"));
+    }
+}
+
+#[test]
+fn only_reachable_case_collisions_prevent_a_review_decision() {
+    for (target, ambiguous) in [("Missing", false), ("MIDDLE", true)] {
+        let tree = cases::Tree::from([
+            (".github".into(), ("120000", target.into())),
+            ("Middle".into(), ("120000", "one".into())),
+            ("middle".into(), ("120000", "two".into())),
+        ]);
+        let mut git = |args: &[&str], input: Option<&[u8]>| {
+            cases::git(&tree, &tree, args, input).ok_or_else(instructions::refused)
+        };
+        assert_eq!(
+            instructions::Guarded::load(&mut git, TIP).is_err(),
+            ambiguous
+        );
+    }
+}
+
+#[test]
+fn case_colliding_links_to_the_same_blob_keep_the_instruction_alias() {
+    let path = "payload/copilot-instructions.md";
+    let base = cases::Tree::from([
+        (".github".into(), ("120000", "MIDDLE".into())),
+        ("Middle".into(), ("120000", "payload".into())),
+        ("middle".into(), ("120000", "payload".into())),
+        (path.into(), ("100644", "before".into())),
+    ]);
+    let mut tip = base.clone();
+    tip.insert(path.into(), ("100644", "after".into()));
+    let mut git = |args: &[&str], input: Option<&[u8]>| {
+        cases::git(&base, &tip, args, input).ok_or_else(instructions::refused)
+    };
+    let changes = instructions::guarded_changes(&mut git, Some(BASE), TIP).unwrap();
+    assert_eq!(
+        changes.instructions,
+        [wc::host_files::read_as(
+            path,
+            ".github/copilot-instructions.md"
+        )]
+    );
+    assert!(
+        instructions::Guarded::load(&mut git, TIP)
+            .unwrap()
+            .contains(path)
+    );
+}

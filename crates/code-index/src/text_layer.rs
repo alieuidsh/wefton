@@ -497,10 +497,12 @@ fn hir_to_expr(hir: &Hir) -> PrefilterExpr {
                 }
             }
             flush(&mut lit_buf, &mut terms);
-            match terms.len() {
-                0 => PrefilterExpr::AnyFile,
-                1 => terms.pop().unwrap(),
-                _ => PrefilterExpr::All(terms),
+            // Even one required term can be only part of the group. In
+            // `(pub.)fn`, joining it to the next literal would require `pubfn`.
+            if terms.is_empty() {
+                PrefilterExpr::AnyFile
+            } else {
+                PrefilterExpr::All(terms)
             }
         }
         HirKind::Alternation(branches) => {

@@ -325,19 +325,21 @@ pub fn next_command(row: &Row) -> Option<String> {
 pub fn words(row: &Row, seat: Option<&str>, hold: Option<&Hold>, runner: Option<&str>) -> String {
     use State::*;
     let prefix = match row.broken_ms {
-        Some(ms) => format!("broken off at {} ({}), ", at(ms), row.cause),
+        Some(ms) => format!("broken off at {0} ({1}) / 於 {0} 中斷, ", at(ms), row.cause),
         None => String::new(),
     };
     let next = retry_command(row);
     let state = match row.state {
-        Done => "done".into(),
-        Unwanted => "no longer wanted".into(),
+        Done => "done / 已完成".into(),
+        Unwanted => "no longer wanted / 不再需要".into(),
         Stopped => match row.stop {
             Some(Stop::Daily) if row.starts.len() < CAP => {
-                format!("stopped after 12 starts in 24 hours, next: `{next}`")
+                format!(
+                    "stopped after 12 starts in 24 hours / 24 小時內已啟動 12 次而停止, next: `{next}`"
+                )
             }
             Some(Stop::Daily) => format!(
-                "stopped after 12 starts in 24 hours, next: run `{next}` after {}",
+                "stopped after 12 starts in 24 hours / 24 小時內已啟動 12 次而停止，請於 {0} 後重試, next: run `{next}` after {0}",
                 at(row
                     .starts
                     .iter()
@@ -346,30 +348,37 @@ pub fn words(row: &Row, seat: Option<&str>, hold: Option<&Hold>, runner: Option<
                     .unwrap_or_default()
                     .saturating_add(DAY))
             ),
-            Some(Stop::Legacy) => format!("stopped (from the version before), next: `{next}`"),
+            Some(Stop::Legacy) => {
+                format!("stopped (from the version before) / 舊版請求已停止, next: `{next}`")
+            }
             Some(Stop::Seat) => format!(
-                "stopped because the seat retired or changed, next: `{}`",
+                "stopped because the seat retired or changed / 席位已退役或變更，請求已停止, next: `{}`",
                 next_command(row).unwrap_or_default()
             ),
-            Some(Stop::Refusal) => format!("stopped after a refusal, next: `{next}`"),
-            _ => format!("stopped after 4 tries without progress, next: `{next}`"),
+            Some(Stop::Refusal) => {
+                format!("stopped after a refusal / 遭拒後已停止, next: `{next}`")
+            }
+            _ => format!(
+                "stopped after 4 tries without progress / 重試 4 次均無進展，已停止, next: `{next}`"
+            ),
         },
-        _ if let Some(reason) = seat.or(runner) => format!("waiting because {reason}"),
-        _ if let Some(hold) = hold.or(row.hold.as_ref()) => {
-            let until = hold
-                .until_ms
-                .map(|ms| format!(" until {}", at(ms)))
-                .unwrap_or_default();
-            format!("held{until} because {}", hold.cause)
-        }
-        Runs => "runs".into(),
-        Queued => "queued".into(),
+        _ if let Some(reason) = seat.or(runner) => format!("waiting because {reason} / 等待中"),
+        _ if let Some(hold) = hold.or(row.hold.as_ref()) => match hold.until_ms {
+            Some(ms) => format!(
+                "held until {0} because {1} / 暫停至 {0}",
+                at(ms),
+                hold.cause
+            ),
+            None => format!("held because {} / 暫停中", hold.cause),
+        },
+        Runs => "runs / 執行中".into(),
+        Queued => "queued / 已排隊".into(),
         Waits => format!(
-            "goes on by itself at {}, try {} of 4",
+            "goes on by itself at {0}, try {1} of 4 / 將於 {0} 自動繼續，第 {1} 次重試，共 4 次",
             at(row.next_ms.unwrap_or_default()),
             row.tries
         ),
-        Held => "held".into(),
+        Held => "held / 暫停中".into(),
     };
     format!("{prefix}{state}")
 }

@@ -246,6 +246,29 @@ fn g8_identical_reassign_writes_no_second_audit() {
 }
 
 #[test]
+fn successful_assignment_retry_clears_refusal_once() {
+    let fx = fixture(Some("off"), &[("rev-x", "openai")]);
+    assign(&fx, LEAD, "rev-x", false).unwrap();
+    fx.ports
+        .store
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields
+                .insert("reviewAssignRefusedState".into(), s("blocked"));
+            row.fields
+                .insert("reviewAssignRefusedAt".into(), s("earlier"));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    assign(&fx, LEAD, "rev-x", false).unwrap();
+    let cleared = task(&fx);
+    assert!(!cleared.fields.contains_key("reviewAssignRefusedState"));
+    assert!(!cleared.fields.contains_key("reviewAssignRefusedAt"));
+    assign(&fx, LEAD, "rev-x", false).unwrap();
+    assert_eq!(task(&fx), cleared);
+    assert_eq!(count(&fx, "review.assigned"), 1);
+}
+
+#[test]
 fn g9_verdict_replay_reads_the_collection_it_writes() {
     let fx = fixture(Some("off"), &[("rev-x", "openai")]);
     assign(&fx, LEAD, "rev-x", false).expect("assigned");
@@ -354,6 +377,8 @@ fn assign_persists_the_reported_diff_and_bounds_large_excerpts() {
     #[cfg(target_os = "linux")]
     {
         assert!(stored.contains("the diff is cut here"));
+        assert!(!stored.contains("no room on the data disk"), "{stored}");
+        assert!(!stored.contains("資料磁碟沒有空間"));
         assert!(stored.contains("z.txt"), "{stored}");
         assert!(stored.contains("2 changed entries: 1 shown as text, 1 noted"));
         let patch = assigned_diff_text(&fx_big);
@@ -374,6 +399,17 @@ fn assign_persists_the_reported_diff_and_bounds_large_excerpts() {
 #[test]
 fn assign_omits_diff_text_without_a_report_range() {
     let fx = fixture(None, &[("rev-c", "anthropic")]);
+    assign(&fx, LEAD, "rev-c", false).expect("assigned without a report range");
+    assert!(!task(&fx).fields.contains_key("diffText"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn assign_omits_diff_text_without_a_range_even_with_worktree_changes() {
+    let runner = Arc::new(wefton_process::worktree_git::GitRunAdapter);
+    let fx = fixture_with_ports(None, &[("rev-c", "anthropic")], runner.clone(), runner);
+    git_commit(&fx.work, "no range", &[("a.txt", "changed\n")]);
+    std::fs::write(fx.work.join("a.txt"), "dirty\n").unwrap();
     assign(&fx, LEAD, "rev-c", false).expect("assigned without a report range");
     assert!(!task(&fx).fields.contains_key("diffText"));
 }
@@ -576,4 +612,105 @@ fn override_keeps_requested_and_is_recorded() {
     );
     assert_eq!(count(&fx, "review.diversity_override"), 1);
     assert!(substitution_notices(&outcome).is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn assign_uses_the_repair_tip_even_when_worker_head_differs() {
+    use wefton_feature_ports::review::ReviewService;
+    for partitioned in [false, true] {
+        let runner = Arc::new(wefton_process::worktree_git::GitRunAdapter);
+        let fx = fixture_with_ports(
+            Some("require"),
+            &[("rev-c", "anthropic"), ("rev-d", "google")],
+            runner.clone(),
+            runner,
+        );
+        let base = git_head(&fx.work);
+        git_commit(
+            &fx.work,
+            "repair",
+            &[("a.txt", "repaired\n"), ("docs/b", "text\n")],
+        );
+        let repair = git_head(&fx.work);
+        git(
+            &fx.work,
+            &["update-ref", &format!("refs/wefton/repair/{TASK}"), &repair],
+        );
+        git_commit(&fx.work, "later", &[("a.txt", "later worker edit\n")]);
+        pin_base_tip(&fx, &base, &repair);
+        fx.ports
+            .store
+            .update("tasks", TASK, None, &mut |row| {
+                row.fields.insert("repairCommit".into(), s(&repair));
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+        if partitioned {
+            let assignments = [
+                ("p1", "source", "rev-c", "a.txt"),
+                ("p2", "docs", "rev-d", "docs/b"),
+            ]
+            .map(|(part, area, reviewer, file)| {
+                obj(vec![
+                    ("part", s(part)),
+                    ("area", s(area)),
+                    ("reviewer", s(reviewer)),
+                    ("files", JsonValue::Array(vec![s(file)])),
+                ])
+            });
+            fx.coordinator
+                .assign_partitioned_review(TASK, LEAD, &assignments)
+                .unwrap();
+            assert_eq!(field(&task(&fx), "reviewPartsOid"), s(&repair));
+        } else {
+            assign(&fx, LEAD, "rev-c", false).expect("assigned");
+            assert_eq!(
+                std::fs::read_to_string(assigned_copy_dir(&fx).join("a.txt")).unwrap(),
+                "repaired\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn review_start_failure_is_told_once_per_revision_and_ignored_after_dispatch() {
+    use wefton_feature_ports::review::ReviewService;
+    let fx = fixture(Some("off"), &[("rev-x", "openai")]);
+    let fail = || {
+        fx.coordinator
+            .note_start_failure(TASK, LEAD, "no room")
+            .unwrap()
+    };
+    fail();
+    fail();
+    assert_eq!(notices_to(&fx, "lead", "could not start").len(), 1);
+    fx.ports
+        .store
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields.insert(
+                "reportRevision".into(),
+                JsonValue::Number(JsonNumber::Unsigned(2)),
+            );
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    fail();
+    assert_eq!(notices_to(&fx, "lead", "could not start").len(), 2);
+    fx.ports
+        .store
+        .update("tasks", TASK, None, &mut |row| {
+            row.fields.insert(
+                "reportRevision".into(),
+                JsonValue::Number(JsonNumber::Unsigned(3)),
+            );
+            row.fields
+                .insert("reviewRequestMessageId".into(), s("sent"));
+            row.fields.remove("reviewSeatWait");
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    fail();
+    assert_eq!(notices_to(&fx, "lead", "could not start").len(), 2);
+    assert!(!task(&fx).fields.contains_key("reviewSeatWait"));
 }

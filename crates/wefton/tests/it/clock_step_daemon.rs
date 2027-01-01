@@ -16,28 +16,27 @@ fn a_clock_step_neither_loses_nor_doubles_the_daemon() {
     stop_by_decision(dir);
     // The step is simulated in the looking command only; no clock is touched.
     let typed = |words: &[&str], step: &str| {
-        let mut child = wefton_testkit::command_from(env!("CARGO_BIN_EXE_wefton"))
+        let stdout = tempfile::tempfile().unwrap();
+        let stderr = tempfile::tempfile().unwrap();
+        let child = wefton_testkit::command_from(env!("CARGO_BIN_EXE_wefton"))
             .args(words)
             .arg("--data-dir")
             .arg(dir)
             .env("WEFTON_RUNNER_AUTO_START", "1")
             .env("WEFTON_TEST_CLOCK_STEP_SECS", step)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stdout(stdout.try_clone().unwrap())
+            .stderr(stderr.try_clone().unwrap())
             .spawn()
             .unwrap();
-        // The 200 ms poll below outlasts the orphan reaper's age gate: only
-        // the note keeps the reaper from collecting the exited child first.
-        let _noted = wefton_testkit::testproc::NotedSpawn::note(&child);
-        let begin = std::time::Instant::now();
-        while child.try_wait().unwrap().is_none() {
-            assert!(
-                begin.elapsed() < Duration::from_secs(60),
-                "{words:?} did not return"
-            );
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned()
+        // Wait for the command's exit event, leaving the detached daemon alone.
+        let (status, expired) =
+            crate::harness::ext::wait_for_command(child, Duration::from_secs(60));
+        assert!(!expired, "{words:?} did not return");
+        let read = |file| {
+            String::from_utf8_lossy(&crate::harness::ext::command_output(file, 1 << 20))
+                .into_owned()
+        };
+        (status, read(stdout), read(stderr))
     };
     let holder = || {
         crate::harness::review_loop::bind(&dir.join("projects").join(PROJECT))
@@ -45,7 +44,9 @@ fn a_clock_step_neither_loses_nor_doubles_the_daemon() {
             .unwrap()
             .and_then(|row| row.fields.get("holder_pid").cloned())
     };
-    typed(&["runner", "start", "--project", PROJECT, "--daemon"], "0");
+    let start = ["runner", "start", "--project", PROJECT, "--daemon"];
+    let (started, _, error) = typed(&start, "0");
+    assert!(started.success(), "{error}");
     let begin = std::time::Instant::now();
     while !runner_running(dir) && begin.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(200));
@@ -53,16 +54,21 @@ fn a_clock_step_neither_loses_nor_doubles_the_daemon() {
     assert!(runner_running(dir), "detached daemon did not come up");
     let first = holder();
     for step in ["3", "-3", "28800", "-28800"] {
-        let status = typed(&["runner", "status", "--project", PROJECT], step);
+        let (_, status, _) = typed(&["runner", "status", "--project", PROJECT], step);
         assert!(
             status.contains("\"status\":\"running\"") && status.contains("\"alive\":true"),
             "step {step}: {status}"
         );
-        typed(&["runner", "start", "--project", PROJECT, "--daemon"], step);
-        std::thread::sleep(Duration::from_secs(1));
+        // The second start must have seen the live holder under the start lock.
+        let (duplicate, _, error) = typed(&start, step);
+        assert!(
+            !duplicate.success() && error.contains("runner_already_running"),
+            "step {step}: {error}"
+        );
         assert_eq!(holder(), first, "step {step}: a second daemon took over");
     }
-    typed(&["runner", "stop", "--project", PROJECT], "28800");
+    let (stopped, _, error) = typed(&["runner", "stop", "--project", PROJECT], "28800");
+    assert!(stopped.success(), "{error}");
     let begin = std::time::Instant::now();
     while runner_running(dir) && begin.elapsed() < Duration::from_secs(90) {
         std::thread::sleep(Duration::from_millis(500));

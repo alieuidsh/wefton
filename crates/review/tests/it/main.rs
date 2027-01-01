@@ -8,6 +8,8 @@ pub mod acceptance;
 pub mod acp_g13_review_copy_acceptance;
 pub mod brk_hostgitfix_p1;
 pub mod copytruth;
+#[cfg(target_os = "linux")]
+pub mod credname_acceptance;
 pub mod dg_packets;
 pub mod dg_rvcopy;
 pub mod dg_rvro;

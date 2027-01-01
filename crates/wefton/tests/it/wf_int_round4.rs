@@ -198,6 +198,15 @@ fn real_iso_resolution_review_then_gate_and_promote() {
     waive_members_for_promote(&f, &[TASK_CONFLICT, TASK_CLEAN]);
     let out = promote(&f, &ready);
     assert!(out.status.success(), "{}", transcript(&out));
+    let answer = transcript(&out);
+    assert!(
+        answer.contains(&format!("reviewed by {REVIEWER}")),
+        "{answer}"
+    );
+    assert!(
+        !answer.contains("no review recorded for the landed commit"),
+        "{answer}"
+    );
     let (told, _) = wefton_state_ports::leader_inbox::peek(&f.project, PROJECT);
     assert!(
         told.iter()

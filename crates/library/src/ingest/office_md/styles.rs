@@ -157,6 +157,31 @@ fn format_excel_datetime(
     }
 }
 
+// Bracketed units measure the full interval, including whole days. Handle
+// them before stripping format modifiers or interpreting "mm" as a month.
+fn elapsed_time(days: f64, code: &str) -> Option<String> {
+    if !(0.0..=2_958_465.0).contains(&days) {
+        return None;
+    }
+    let lower = code.strip_prefix('[')?.to_ascii_lowercase();
+    let (unit, rest) = lower.split_once(']')?;
+    let width = unit.len();
+    let seconds = (days * 86_400.0).round() as u64;
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    Some(match (unit, rest) {
+        ("h" | "hh", ":mm:ss") => {
+            format!("{hours:0width$}:{:02}:{:02}", minutes % 60, seconds % 60)
+        }
+        ("h" | "hh", ":mm") => format!("{hours:0width$}:{:02}", minutes % 60),
+        ("h" | "hh", "") => format!("{hours:0width$}"),
+        ("m" | "mm", ":ss") => format!("{minutes:0width$}:{:02}", seconds % 60),
+        ("m" | "mm", "") => format!("{minutes:0width$}"),
+        ("s" | "ss", "") => format!("{seconds:0width$}"),
+        _ => return None,
+    })
+}
+
 fn strip_format_literals(code: &str) -> String {
     let mut out = String::with_capacity(code.len());
     let mut chars = code.chars().peekable();
@@ -242,6 +267,9 @@ pub(crate) fn format_xlsx_number_with_epoch(
         return raw.to_owned();
     };
     let primary = code.split(';').next().unwrap_or(code).trim();
+    if let Some(elapsed) = elapsed_time(val, primary) {
+        return elapsed;
+    }
     if matches!(num_fmt_id, 14..=17) {
         if let Some(s) = format_excel_datetime(val, true, false, false, date1904) {
             return s;

@@ -92,6 +92,7 @@ fn io_err(err: impl ToString) -> WeftonError {
 pub fn write_role_l2_page(
     role: &str,
     offset_raw: Option<&str>,
+    max_bytes_raw: Option<&str>,
     json_output: bool,
     out: &mut dyn std::io::Write,
 ) -> Result<ExitCode, WeftonError> {
@@ -100,6 +101,7 @@ pub fn write_role_l2_page(
         &[],
         role,
         offset_raw,
+        max_bytes_raw,
         json_output,
         out,
     )
@@ -111,12 +113,26 @@ pub fn write_role_l2_page_for(
     selectors: &[(&str, Option<&str>)],
     role: &str,
     offset_raw: Option<&str>,
+    max_bytes_raw: Option<&str>,
     json_output: bool,
     out: &mut dyn std::io::Write,
 ) -> Result<ExitCode, WeftonError> {
     let offset = parse_offset(offset_raw)?;
+    let max_bytes =
+        crate::project_memory_command::parse_max_bytes(max_bytes_raw)?.min(L2_PAGE_MAX_BYTES);
+    let mut flags = selectors.to_vec();
+    if let Some(raw) = max_bytes_raw {
+        flags.push(("max-bytes", Some(raw)));
+    }
     if !json_output {
-        let page = l2_details_page_for(texts, role, offset, L2_PAGE_MAX_BYTES - 1, selectors)?;
+        let mut page = l2_details_page_for(texts, role, offset, max_bytes, &flags)?;
+        if page.text.len() == max_bytes && !page.text.ends_with('\n') {
+            // A zero cap selects the default in l2_details_page_for.
+            if max_bytes == 1 {
+                return Err(page_too_small());
+            }
+            page = l2_details_page_for(texts, role, offset, max_bytes - 1, &flags)?;
+        }
         if page.text.ends_with('\n') {
             write!(out, "{}", page.text).map_err(io_err)?;
         } else {
@@ -125,10 +141,8 @@ pub fn write_role_l2_page_for(
         return Ok(ExitCode::Success);
     }
 
-    // Shrink page body cap until serialized JSON + trailing newline fits strictly within 8 KiB.
-    let mut cap = L2_PAGE_MAX_BYTES.saturating_sub(256);
-    loop {
-        let page = l2_details_page_for(texts, role, offset, cap, selectors)?;
+    write_json_page(max_bytes, out, |cap| {
+        let page = l2_details_page_for(texts, role, offset, cap, &flags)?;
         let value = serde_json::json!({
             "role": page.role,
             "offset": page.offset,
@@ -138,27 +152,53 @@ pub fn write_role_l2_page_for(
             "nextPageHint": page.next_page_hint,
             "text": page.text,
         });
-        let encoded = serde_json::to_string(&value).map_err(io_err)?;
-        if encoded.len() < L2_PAGE_MAX_BYTES {
-            writeln!(out, "{encoded}").map_err(io_err)?;
-            return Ok(ExitCode::Success);
+        Ok(value)
+    })
+}
+
+fn page_too_small() -> WeftonError {
+    task_error(
+        "l2_page_cap_too_small",
+        "Increase --max-bytes to fit a complete L2 page",
+        "請提高 --max-bytes 以容納完整的 L2 分頁",
+    )
+}
+
+// Try the complete tail first. Cutting it can add a continuation twice
+// (in the text and in nextPageHint). For cut pages, search the actual
+// encoded sizes, including escaping and the final newline.
+fn write_json_page(
+    max_bytes: usize,
+    out: &mut dyn std::io::Write,
+    render: impl Fn(usize) -> Result<serde_json::Value, WeftonError>,
+) -> Result<ExitCode, WeftonError> {
+    let (mut low, mut high) = (1, max_bytes);
+    let mut cap = high;
+    let mut best = None;
+    while low <= high {
+        match render(cap) {
+            Ok(value) => {
+                let encoded = serde_json::to_string(&value).map_err(io_err)?;
+                if encoded.len() < max_bytes {
+                    best = Some(encoded);
+                    low = cap + 1;
+                } else {
+                    high = cap - 1;
+                }
+            }
+            Err(err)
+                if matches!(err.details.get("reason"), Some(JsonValue::String(reason))
+                if matches!(reason.as_str(), "l2_page_cap_too_small" | "project_memory_cap_too_small")) =>
+            {
+                low = cap + 1;
+            }
+            Err(err) => return Err(err),
         }
-        let excess = encoded.len() + 1 - L2_PAGE_MAX_BYTES;
-        let step = excess.max(64);
-        if cap <= step + 256 {
-            return Err(WeftonError {
-                code: ErrorCode::InvalidInput,
-                message:
-                    "L2 JSON response cannot fit within 8 KiB cap / L2 JSON 回應超過 8 KiB 上限"
-                        .into(),
-                details: BTreeMap::from([(
-                    "reason".into(),
-                    JsonValue::String("l2_page_cap_too_small".into()),
-                )]),
-            });
-        }
-        cap -= step;
+        cap = low.midpoint(high);
     }
+    let encoded = best.ok_or_else(page_too_small)?;
+    writeln!(out, "{encoded}").map_err(io_err)?;
+    Ok(ExitCode::Success)
 }
 
 fn task_error(reason: &str, en: &str, zh: &str) -> WeftonError {
@@ -341,22 +381,24 @@ pub(crate) fn write_memory_l2_page_for_caller(
     let max_bytes = crate::project_memory_command::parse_max_bytes(max_bytes_raw)?;
     let state = crate::project_memory_command::open_memory_state(&context.data_dir)?;
     let entries = wefton_projects::project_memory::list_memory(&state, &project_id, caller)?;
+    let data_dir = crate::project_memory_command::page_data_dir(context);
     if !json_output {
         return crate::project_memory_command::write_plain_page(
             &entries,
             &project_id,
             offset,
             max_bytes,
+            data_dir,
             out,
         );
     }
-    let mut cap = max_bytes.saturating_sub(256).max(64);
-    loop {
-        let page = wefton_session_rules::project_memory::render_memory_page(
+    write_json_page(max_bytes, out, |cap| {
+        let page = wefton_session_rules::project_memory::render_memory_page_for(
             &entries,
             &project_id,
             offset,
             cap,
+            data_dir,
         )?;
         let value = serde_json::json!({
             "projectId": page.project_id,
@@ -367,25 +409,6 @@ pub(crate) fn write_memory_l2_page_for_caller(
             "nextPageHint": page.next_page_hint,
             "text": page.text,
         });
-        let encoded = serde_json::to_string(&value).map_err(io_err)?;
-        if encoded.len() < max_bytes {
-            writeln!(out, "{encoded}").map_err(io_err)?;
-            return Ok(ExitCode::Success);
-        }
-        let excess = encoded.len() + 1 - max_bytes;
-        let step = excess.max(64);
-        if cap <= step + 64 {
-            return Err(WeftonError {
-                code: ErrorCode::InvalidInput,
-                message:
-                    "memory L2 JSON response cannot fit within --max-bytes / 記憶體 L2 JSON 回應超過 --max-bytes 上限"
-                        .into(),
-                details: BTreeMap::from([(
-                    "reason".into(),
-                    JsonValue::String("l2_page_cap_too_small".into()),
-                )]),
-            });
-        }
-        cap -= step;
-    }
+        Ok(value)
+    })
 }

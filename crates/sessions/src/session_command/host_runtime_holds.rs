@@ -782,9 +782,18 @@ pub(super) fn ledger_refusal(
     error: WeftonError,
     hold: &wefton_feature_ports::usage::QuotaHold,
 ) -> WeftonError {
+    let mut error = with_ledger_details(error, hold);
+    error.message = hold.hint.clone();
+    error
+}
+
+/// Preserve the same quota evidence when a caller supplies its own display text.
+pub(crate) fn with_ledger_details(
+    error: WeftonError,
+    hold: &wefton_feature_ports::usage::QuotaHold,
+) -> WeftonError {
     use wefton_feature_ports::usage::QuotaHoldSource;
     let mut error = with_ledger_reset(error, hold.resets_at);
-    error.message = hold.hint.clone();
     error
         .details
         .insert("exhausted".into(), JsonValue::Bool(hold.exhausted));
@@ -1191,6 +1200,67 @@ mod ledger_reset_tests {
     use super::*;
     use crate::runtime_pool_holds::quota_reset_at as hold_reset_at;
     use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn short_answer_keeps_both_fresh_account_and_model_limits() {
+        use wefton_contracts::turn_contract::{CleanupStatus, TurnResult, TurnStatus};
+        let mut graph = wefton_feature_ports::compose::service_graph(1).unwrap();
+        let host = crate::session_command::host_turn_tests::admitted_host_full(
+            &mut graph,
+            "worker",
+            None,
+            None,
+            false,
+            "runtime.r",
+            None,
+        );
+        let key = crate::turn_admission::TurnAdmissionKey {
+            project_id: "p1".into(),
+            runtime_plugin_id: "runtime.r".into(),
+            agent_id: "a1".into(),
+            actor: "agent:a1".into(),
+            model: None,
+            attempt: 1,
+            ignore_quota: false,
+        };
+        let mut answer = TurnResult {
+            ok: true,
+            status: TurnStatus::Completed,
+            reply: Some("done".into()),
+            turn_id: "short-two-limits".into(),
+            runtime_session_id: "s1".into(),
+            duration_ms: 1,
+            cleanup: CleanupStatus::VerifiedStopped,
+            failure_class: None,
+            failure_detail: None,
+            failure_retry_after_ms: None,
+            reason: None,
+            request_message_ids: vec!["m1".into()],
+            addressed_message_ids: vec![],
+            quota_windows: vec![],
+            exit_code: None,
+            os_error_code: None,
+            usage: None,
+            refusals: vec![],
+        };
+        assert!(short_answer(&answer));
+        let pool = &host.ready.pool;
+        check_short_answer(&host.coordinator, &key, pool, &mut answer);
+        assert_eq!(answer.status, TurnStatus::Failed);
+        assert!(answer.reply.is_none());
+        let limits = refusal_limits(&answer, pool, UNIX_EPOCH);
+        assert_eq!(limits.len(), 2);
+        assert_eq!(limits[0].model_scope, None);
+        assert_eq!(
+            limits[0].resets_at,
+            Some(UNIX_EPOCH + Duration::from_secs(60))
+        );
+        assert_eq!(limits[1].model_scope.as_deref(), Some("alias"));
+        assert_eq!(
+            limits[1].resets_at,
+            Some(UNIX_EPOCH + Duration::from_secs(120))
+        );
+    }
 
     fn refusal() -> WeftonError {
         WeftonError {

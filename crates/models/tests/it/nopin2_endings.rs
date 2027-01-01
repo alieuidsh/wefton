@@ -195,3 +195,39 @@ fn missing_effort_vocabulary_keeps_model_names_intact() {
     assert_eq!(ids, ["x-high", "x-max"]);
     assert!(rows.iter().all(|row| row.efforts.is_empty()));
 }
+
+#[test]
+fn hyphenated_levels_keep_the_whole_vendor_spelling() {
+    for help in [
+        "--effort (possible values: low, extra-high)",
+        "--effort <low|extra-high>",
+    ] {
+        let levels = listed_efforts(help).unwrap();
+        assert_eq!(levels, ["low", "extra-high"]);
+        let rows = parse_discovery_levels(
+            DiscoveryParser::TabEffortLines,
+            "x-v2-low\tX (Low)\nx-v2-extra-high\tX ( Extra-High )\nx-v2-extra-high\tOther (High)\n",
+            "agy",
+            Some(&levels),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].cli_id, "x-v2");
+        assert_eq!(rows[0].efforts, ["low", "extra-high"]);
+        assert_eq!(rows[1].cli_id, "x-v2-extra-high");
+        assert!(rows[1].efforts.is_empty());
+    }
+}
+
+#[test]
+fn community_listing_alone_cannot_make_model_names_into_levels() {
+    let rows = parse_discovery(
+        DiscoveryParser::TabEffortLines,
+        "x-pro\tX (Pro)\nx-mini\tX (Mini)\n",
+        "unverified.demo",
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].cli_id, "x-pro");
+    assert_eq!(rows[1].cli_id, "x-mini");
+}

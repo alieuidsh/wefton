@@ -269,3 +269,62 @@ fn writer(conn: &Connection) -> wefton_storage::st_store::LibraryDb {
     .unwrap()
     .unwrap()
 }
+
+#[cfg(all(debug_assertions, unix))]
+#[test]
+fn model_load_without_receipt_and_damage_in_a_spaced_path() {
+    use std::fs;
+    use wefton_library::parts;
+    let tmp = tempfile::tempdir().unwrap();
+    if std::env::var_os("WEFTON_TEST_MODEL_LOAD").is_none() {
+        // Only this child uses the stand-in catalog, even under cargo test.
+        let catalog = tmp.path().join("parts.json");
+        let document = serde_json::json!({"parts": [{
+            "key": parts::TEXT_MODEL, "name": "test model", "files": [{
+                "url":"http://127.0.0.1:1/model", "dest":"model", "bytes":4,
+                "sha256":Sha256::digest(b"good").iter().map(|b| format!("{b:02x}")).collect::<String>()
+            }]
+        }]});
+        fs::write(&catalog, document.to_string()).unwrap();
+        let mut child = wefton_process::test_guard::ChildGuard::spawn(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "model_load_without_receipt_and_damage_in_a_spaced_path",
+                ])
+                .env("WEFTON_TEST_MODEL_LOAD", "1")
+                .env(parts::ENV_CATALOG, catalog),
+        )
+        .unwrap();
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                return;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let data = tmp.path().join("a / / b");
+    fs::create_dir_all(data.join("model.receipt")).unwrap();
+    let path = data.join("model");
+    fs::write(&path, b"good").unwrap();
+    let value = parts::load_unchanged(&data, parts::TEXT_MODEL, || Ok(42)).unwrap();
+    assert_eq!(value, 42);
+    assert!(data.join("model.receipt").is_dir());
+    fs::write(&path, b"oops").unwrap();
+    let err =
+        parts::load_unchanged::<()>(&data, parts::TEXT_MODEL, || panic!("damaged")).unwrap_err();
+    assert!(wefton_library::embed::is_model_integrity(&err));
+    let (en, zh) = err.message.split_once(" / ").unwrap();
+    assert!(
+        en.contains(r"a\x20/\x20/ b/model.damaged") && en.contains("set aside"),
+        "{en}"
+    );
+    assert!(
+        zh.contains(r"a\x20/\x20/ b/model.damaged") && zh.contains("已移到"),
+        "{zh}"
+    );
+    assert!(!zh.contains("set aside") && !zh.contains(" / "), "{zh}");
+}

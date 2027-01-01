@@ -346,6 +346,17 @@ fn timer_alert_for(dir: &Path, key: &str) -> wefton_state_ports::store::StoredRe
 fn r1_initial_fail_rework_to_author_continue() {
     let (_root, dir) = setup_dir();
     seed_project(&dir, None, true, false, &[TASK]);
+    bind(&dir.join("projects").join(PROJECT))
+        .update("tasks", TASK, None, &mut |record| {
+            record.fields.insert(
+                "brief".into(),
+                text(
+                    "GOAL: repair the file\nLIMITS:\nKeep the offline parser.\nCHECKS: run locally",
+                ),
+            );
+            Ok(Some(record.clone()))
+        })
+        .unwrap();
     let assigned = assign(&dir, TASK, REVIEWER);
     let req = assigned["review_request"]["message_id"]
         .as_str()
@@ -357,6 +368,9 @@ fn r1_initial_fail_rework_to_author_continue() {
     assert_eq!(msg.fields["contextPolicy"], text("continue"));
     let body = body_json(&msg);
     assert!(body.contains("first-finding"), "{body}");
+    let prompt = body_text(&msg);
+    assert!(prompt.contains("Keep the offline parser."), "{prompt}");
+    assert!(!prompt.contains("CHECKS: run locally"), "{prompt}");
     assert!(!body.contains("prior-conversation-marker"), "{body}");
 }
 

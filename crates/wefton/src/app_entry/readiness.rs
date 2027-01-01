@@ -69,6 +69,14 @@ pub(crate) struct Readiness {
     notice: Option<String>,
 }
 
+/// Keep an implicit directory bare unless a command cannot name it.
+/// In that case all renderers need the path to offer rename advice.
+pub(crate) fn command_dir(context: &GlobalContext) -> Option<&Path> {
+    (matches!(context.data_source.as_str(), "flag" | "env")
+        || super::paid_models::untypeable(&context.data_dir))
+    .then_some(context.data_dir.as_path())
+}
+
 impl Readiness {
     pub(crate) fn ready(&self) -> bool {
         self.state == Need::Ready
@@ -91,6 +99,7 @@ impl Readiness {
         lang: &Language,
     ) -> String {
         if let Need::Platform(code) = &self.state
+            && self.command != super::paid_models::RENAME_DATA_DIR
             && let Some(item) = faults.iter().find(|item| item.code == code.as_str())
         {
             let mut lines = self.screen_head(lang);
@@ -245,19 +254,6 @@ impl Readiness {
         {
             lines.push(super::platform_check::faults::cause(code, lang));
         }
-        if self.state == Need::NoProgram
-            && self
-                .command
-                .starts_with("wefton setup fetch --runtime openai.codex")
-        {
-            lines.push(
-                t!(
-                    "To choose another tool, replace openai.codex with meta.muse, google.agy, xai.grok or github.copilot.",
-                    "若要選用其他工具，請將 openai.codex 換成 meta.muse、google.agy、xai.grok 或 github.copilot。"
-                )
-                .to_owned(),
-            );
-        }
         if matches!(self.state, Need::NoProgram | Need::Missing(_)) {
             lines.push(t!(
                 "Wefton downloads about 60 to 565 MB for each vendor you choose and leaves your own programs alone.",
@@ -288,6 +284,14 @@ impl Readiness {
     /// rerun when running it again changes nothing.
     pub(crate) fn next_lines(&self, lang: &Language) -> Vec<String> {
         let next = wefton_cli::ui_text::pick_lang(lang.clone(), "Next: ", "下一步：");
+        if self.command == super::paid_models::RENAME_DATA_DIR {
+            let advice = wefton_cli::ui_text::pick_lang(
+                lang.clone(),
+                super::paid_models::RENAME_DATA_DIR,
+                super::paid_models::RENAME_DATA_DIR_ZH,
+            );
+            return vec![format!("{next}{advice}")];
+        }
         match &self.state {
             Need::Platform(code) => platform_next_lines(code, "", None, lang, &self.command),
             // Initial stays the pasteable setup command: on a fresh
@@ -350,8 +354,7 @@ impl Readiness {
     }
 
     pub(crate) fn in_context(self, context: &GlobalContext) -> Self {
-        let selected = context.data_source == "flag" || context.data_source == "env";
-        self.with_dir(selected.then_some(context.data_dir.as_path()))
+        self.with_dir(command_dir(context))
     }
 
     /// The next step uses the opened project unless the person pinned another.
@@ -365,6 +368,8 @@ impl Readiness {
         let Some(data) = data else { return self };
         if super::paid_models::untypeable(data) {
             self.command = super::paid_models::RENAME_DATA_DIR.to_owned();
+            self.program = None;
+            self.next_hint = None;
             return self;
         }
         let dir = super::paid_models::dir_flag(data);
@@ -376,7 +381,10 @@ impl Readiness {
 
     fn members(&self) -> String {
         let mut out = format!("\"ready\":{}", self.ready());
-        if !self.ready() || self.next_hint.is_some() {
+        if !self.ready()
+            || self.next_hint.is_some()
+            || self.command == super::paid_models::RENAME_DATA_DIR
+        {
             out.push_str(",\"next\":");
             out.push_str(&serde_json::Value::from(self.command.as_str()).to_string());
         }
@@ -387,7 +395,7 @@ impl Readiness {
         if let Some(part) = self.not_known {
             out.push_str(&format!(",\"notKnown\":[\"{part}\"]"));
         }
-        if matches!(self.state, Need::Untried | Need::NoReply) {
+        if self.state == Need::Untried {
             out.push_str(",\"notTried\":[\"sandbox\",\"sign_in\"]");
         }
         out
@@ -860,15 +868,32 @@ fn program_need(data: &Path) -> Need {
             return crate::login_command::observe(data, id).need;
         }
     }
+    // A download can precede setup, or be left over from an earlier choice.
+    let selected = super::n01_project::saved_setup_answers(data).and_then(|answers| {
+        answers["runtime"]
+            .as_str()
+            .map(wefton_contracts::runtime_list::aliases::canonical_runtime_id)
+            .filter(|id| !id.is_empty())
+    });
+    if let Some(id) = selected.as_deref()
+        && id != "pi.pi"
+    {
+        return if setup_flow::login_tool_name(id).is_some() {
+            Need::Missing(id.into())
+        } else {
+            Need::NoProgram
+        };
+    }
+    if rows
+        .iter()
+        .any(|row| row.id == "pi.pi" && row.state == PluginState::Disabled)
+    {
+        return Need::NoProgram;
+    }
     if super::n01_setup::newest_present_fetched(data, "pi.pi").is_some() {
         return Need::Admission("pi.pi".into());
     }
-    if super::n01_project::saved_setup_answers(data)
-        .is_some_and(|answers| answers["runtime"] == "pi.pi")
-    {
-        return Need::Missing("pi.pi".into());
-    }
-    Need::NoProgram
+    selected.map_or(Need::NoProgram, Need::Missing)
 }
 
 #[cfg(windows)]
@@ -1114,11 +1139,13 @@ pub fn refusal_screen(
 }
 
 pub(crate) fn status(report: &str, context: &GlobalContext, json: bool) -> String {
-    if !terminal(json)
-        && let Ok(store) =
-            crate::app_entry::n01_status::open_store(&context.data_dir, context.data_dir.clone())
+    if let Ok(store) =
+        crate::app_entry::n01_status::open_store(&context.data_dir, context.data_dir.clone())
         && let Ok(Some(pause)) = wefton_state_ports::effects::current(&store)
     {
+        if terminal(json) {
+            return wefton_contracts::outside_text::Screen::line(pause.message());
+        }
         let suspension = serde_json::json!({
             "suspended": true, "since": pause.since, "by": pause.actor,
             "resume": pause.resume, "message": pause.message(),
@@ -1159,28 +1186,45 @@ fn checkable(data: &Path, id: &str) -> bool {
         .is_some_and(|(outcome, _)| outcome.class() != "unknown")
 }
 
+fn readiness_projects(data: &Path) -> Vec<String> {
+    use wefton_state_ports::store::StorePort;
+    let Ok(store) = crate::app_entry::n01_status::open_store(data, data.to_path_buf()) else {
+        return Vec::new();
+    };
+    // All projects, not the first page: a reply in the 65th project
+    // is still a try. Sixteen pages of 64 bound the walk.
+    let mut projects = Vec::new();
+    let mut after = String::new();
+    for _ in 0..16 {
+        let Ok(page) = store.list_page("projects", &after, 64) else {
+            return Vec::new();
+        };
+        let last = page.last().map(|row| row.id.clone());
+        let short = page.len() < 64;
+        projects.extend(page.into_iter().map(|row| row.id));
+        match (last, short) {
+            (_, true) => break,
+            (Some(id), false) => after = id,
+            (None, false) => break,
+        }
+    }
+    projects.retain(|id| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
+    projects
+}
+
 #[cfg(target_os = "linux")]
 fn has_any_task(data: &Path) -> bool {
     use wefton_state_ports::store::{Bounded, StorePort};
     if !data.join("sandbox.json").is_file() {
         return false;
     }
-    let Ok(store) = crate::app_entry::n01_status::open_store(data, data.to_path_buf()) else {
-        return false;
-    };
-    let Ok(projects) = store.list_page("projects", "", 64) else {
-        return false;
-    };
-    for project in projects {
-        let id = project.id;
-        if id.is_empty()
-            || id.len() > 128
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            continue;
-        }
+    for id in readiness_projects(data) {
         let dir = data.join("projects").join(&id);
         if !dir.is_dir() {
             continue;
@@ -1222,39 +1266,10 @@ enum TryState {
 fn latest_try(data: &Path) -> TryState {
     use wefton_foundation::core_error::JsonValue;
     use wefton_state_ports::store::{Bounded, StorePort};
-    let Ok(store) = crate::app_entry::n01_status::open_store(data, data.to_path_buf()) else {
-        return TryState::None;
-    };
-    // All projects, not the first page: a reply in the 65th project
-    // is still a try. Sixteen pages of 64 bound the walk.
-    let mut projects = Vec::new();
-    let mut after = String::new();
-    for _ in 0..16 {
-        let Ok(page) = store.list_page("projects", &after, 64) else {
-            return TryState::None;
-        };
-        let last = page.last().map(|row| row.id.clone());
-        let short = page.len() < 64;
-        projects.extend(page);
-        match (last, short) {
-            (_, true) => break,
-            (Some(id), false) => after = id,
-            (None, false) => break,
-        }
-    }
     let mut good: Option<String> = None;
     let mut early: Option<String> = None;
-    for project in projects {
-        let id = project.id;
-        if id.is_empty()
-            || id.len() > 128
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            continue;
-        }
-        let dir = data.join("projects").join(&id);
+    for id in readiness_projects(data) {
+        let dir = data.join("projects").join(id);
         if !dir.is_dir() {
             continue;
         }
@@ -1548,6 +1563,28 @@ mod tests {
         // A folder no shell word can name gets no command, only one sentence.
         let renamed = line("/tmp/wefton-pisetup-r4-\n".into(), "flag");
         assert_eq!(renamed, crate::app_entry::paid_models::RENAME_DATA_DIR);
+        for source in ["default", "pointer", "env", "flag"] {
+            let context = context("folder\n".into(), source);
+            for need in [
+                Need::Login("openai.codex".into()),
+                Need::Unknown("project"),
+                Need::Platform("shell_git_too_old".into()),
+                Need::Answers("wefton setup".into()),
+            ] {
+                let answer = decide(need, None).in_context(&context);
+                for (lang, advice) in [
+                    (Language::En, crate::app_entry::paid_models::RENAME_DATA_DIR),
+                    (
+                        Language::ZhTw,
+                        crate::app_entry::paid_models::RENAME_DATA_DIR_ZH,
+                    ),
+                ] {
+                    let lines = answer.next_lines(&lang);
+                    assert_eq!(lines.len(), 1);
+                    assert!(lines[0].ends_with(advice), "{lines:?}");
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -1733,15 +1770,21 @@ mod tests {
         assert!(!others.is_empty());
         for lang in [Language::En, Language::ZhTw] {
             let screen = found.screen(&lang);
-            let line = screen
-                .lines()
-                .find(|line| {
-                    line.contains(&format!("replace {first} with"))
-                        || line.contains(&format!("將 {first} 換成"))
-                })
+            let mut choices = screen.lines().filter(|line| {
+                line.contains(&format!("replace {first} with"))
+                    || line.contains(&format!("將 {first} 換成"))
+            });
+            let line = choices
+                .next()
                 .unwrap_or_else(|| panic!("{lang:?}: {screen}"));
+            assert!(choices.next().is_none(), "{lang:?}: {screen}");
+            let mut remaining = line;
             for other in &others {
                 assert_eq!(line.matches(other).count(), 1, "{lang:?}: {screen}");
+                remaining = remaining
+                    .split_once(other)
+                    .unwrap_or_else(|| panic!("{lang:?}: {screen}"))
+                    .1;
             }
         }
     }
@@ -2163,6 +2206,13 @@ mod tests {
         let found = assess_inner(&context, Some(Need::Ready), true);
         assert_eq!(found.state, Need::NoReply);
         assert!(!found.ready());
+        let status: serde_json::Value =
+            serde_json::from_str(&format!("{{{}}}", found.members())).unwrap();
+        assert!(status.get("notTried").is_none());
+        assert!(
+            wefton_contracts::outside_text::Screen::readiness(&status)
+                .contains("Not ready / 尚未就緒")
+        );
         // One sentence, and never "signed in" beside the unproven proof.
         for lang in [Language::En, Language::ZhTw] {
             let screen = found.screen(&lang);
@@ -2208,7 +2258,50 @@ mod tests {
                 },
             )
             .unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::write(data.join("sandbox.json"), "{}").unwrap();
+            assert!(!has_any_task(data));
+            pstore
+                .insert(
+                    "tasks",
+                    &InsertRecord {
+                        id: "task65".into(),
+                        fields: Default::default(),
+                    },
+                )
+                .unwrap();
+            assert!(has_any_task(data));
+        }
         assert_eq!(latest_try(data), TryState::Good);
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::write(data.join("sandbox.json"), "{}").unwrap();
+            pstore
+                .insert(
+                    "tasks",
+                    &InsertRecord {
+                        id: "task".into(),
+                        fields: Default::default(),
+                    },
+                )
+                .unwrap();
+            let context = GlobalContext {
+                data_dir: data.to_owned(),
+                data_source: "flag".into(),
+                actor: None,
+                project: None,
+                json_output: false,
+                platform: "linux".into(),
+            };
+            let answer = assess(&context, Some(Need::Untried));
+            assert!(answer.next_hint.is_none());
+            assert!(
+                answer.command.contains("wefton doctor"),
+                "{}",
+                answer.command
+            );
+        }
     }
 
     #[test]

@@ -148,7 +148,10 @@ fn unreadable_sentence(
         }
     }
     if let Some((en, zh)) = not_readable_since_halves(runtime, snapshot) {
-        return format!("{en}; try again with `{retry}` / {zh}；請執行 `{retry}` 重試");
+        let evidence = wefton_usage::quota_note::evidence(runtime, None, snapshot.observed_at_utc);
+        return format!(
+            "{en}; try again with `{retry}` / {zh}；請執行 `{retry}` 重試。 {evidence}"
+        );
     }
     format!(
         "{runtime}: the last read failed ({}); try again with `{retry}` / {runtime}：上次讀取失敗（{}）；請執行 `{retry}` 重試",
@@ -221,23 +224,24 @@ fn stale_sentence(
     retry: &str,
     now: std::time::SystemTime,
 ) -> String {
+    let evidence = wefton_usage::quota_note::evidence(runtime, snapshot.readings.first(), now);
     let latest = &snapshot.health.latest_attempt;
     if latest.status == wefton_contracts::usage_records::ReadAttemptStatus::Failed
         && latest.observed_at_utc == now
     {
         let why = latest.reason.as_deref().unwrap_or("usage_read_failed");
         return format!(
-            "{runtime}: the read just now failed ({why}); the last stored reading is shown with its age; try again with `{retry}` / {runtime}：剛才的讀取失敗（{why}）；最後一次儲存的讀數如下並附年齡；請執行 `{retry}` 重試"
+            "{runtime}: the read just now failed ({why}); the last stored reading is shown with its age; try again with `{retry}` / {runtime}：剛才的讀取失敗（{why}）；最後一次儲存的讀數如下並附年齡；請執行 `{retry}` 重試。 {evidence}"
         );
     }
     if let Some((en, zh)) = not_readable_since_halves(runtime, snapshot) {
         return format!(
-            "{en}; the last stored reading is shown with its age; try again with `{retry}` / {zh}；最後一次儲存的讀數如下並附年齡；請執行 `{retry}` 重試"
+            "{en}; the last stored reading is shown with its age; try again with `{retry}` / {zh}；最後一次儲存的讀數如下並附年齡；請執行 `{retry}` 重試。 {evidence}"
         );
     }
     let why = latest.reason.as_deref().unwrap_or("usage_read_failed");
     format!(
-        "{runtime}: the read just now failed ({why}); the last stored reading is shown with its age; try again with `{retry}` / {runtime}：剛才的讀取失敗（{why}）；最後一次儲存的讀數如下並附年齡；請執行 `{retry}` 重試"
+        "{runtime}: the read just now failed ({why}); the last stored reading is shown with its age; try again with `{retry}` / {runtime}：剛才的讀取失敗（{why}）；最後一次儲存的讀數如下並附年齡；請執行 `{retry}` 重試。 {evidence}"
     )
 }
 
@@ -580,6 +584,22 @@ fn write_task_costs(
     Ok(())
 }
 
+// Share the diagnostic code with task show. Raw store errors may contain
+// paths or other details that do not belong in a task view.
+pub(crate) fn task_cost_reason(error: &WeftonError) -> &str {
+    match error.details.get("reason") {
+        Some(JsonValue::String(reason))
+            if (1..=128).contains(&reason.len())
+                && reason
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
+        {
+            reason
+        }
+        _ => "usage_task_cost_unavailable",
+    }
+}
+
 fn add_task_cost_json(
     output: &mut serde_json::Value,
     scores: &Result<Option<Vec<TaskResultCost>>, WeftonError>,
@@ -599,7 +619,10 @@ fn add_task_cost_json(
                     .collect(),
             );
         }
-        Err(_) => output["task_costs"] = serde_json::json!("not known"),
+        Err(error) => {
+            output["task_costs"] = serde_json::Value::Null;
+            output["task_costs_reason"] = serde_json::json!(task_cost_reason(error));
+        }
         _ => {}
     }
 }
@@ -706,7 +729,7 @@ fn run_bare(
             let unlimiteds: Vec<bool> = snapshots
                 .iter()
                 .map(|snap| {
-                    wefton_usage::read_state::unlimited_answer(&state.state, &snap.binding)
+                    wefton_usage::read_state::unlimited_answer(&state.state, &snap.binding, now)
                         .unwrap_or(false)
                 })
                 .collect();

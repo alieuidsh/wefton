@@ -345,17 +345,20 @@ fn pace_routing_live_invalid_limits_refuse_plan() {
 #[test]
 fn pace_routing_live_unparseable_settings_refuse_plan() {
     let (_root, ctx) = project_with_two_working();
-    // This usage section passes limits validation but fails usage
-    // settings parsing (fallback daily limit above the settings
-    // ceiling). The plan must fail loudly, not drop the reserve.
+    // HUSAGE unified the fallback daily cap ceiling across limits,
+    // settings and admission: above MAX_FALLBACK_TURNS_PER_DAY the
+    // section fails limits validation, and settings parsing refuses
+    // it too. Either way the plan must fail loudly, not drop the reserve.
     use wefton_foundation::core_error::JsonNumber;
-    write_limits_usage(
-        &ctx,
-        JsonValue::Object(std::collections::BTreeMap::from([(
-            "fallback_turns_per_day".to_string(),
-            JsonValue::Number(JsonNumber::Signed(2_000_000)),
-        )])),
-    );
+    use wefton_usage_rules::pacing_settings::MAX_FALLBACK_TURNS_PER_DAY;
+    let over = JsonValue::Number(JsonNumber::Signed((MAX_FALLBACK_TURNS_PER_DAY + 1) as i64));
+    let section = JsonValue::Object(std::collections::BTreeMap::from([(
+        "fallback_turns_per_day".to_string(),
+        over,
+    )]));
+    // Settings parsing still refuses the value on its own layer.
+    assert!(wefton_usage_rules::pacing_settings::resolve_usage_settings(Some(&section)).is_err());
+    write_limits_usage(&ctx, section);
     save_usage_for(&ctx, "github.copilot", "weekly", 90.0, 2 * 3600);
     save_usage_for(&ctx, "openai.codex", "weekly", 20.0, 6 * 24 * 3600);
     let error = plan_result(&ctx, &["--file", "src/lib.rs"]).expect_err("plan must refuse");
@@ -366,8 +369,8 @@ fn pace_routing_live_unparseable_settings_refuse_plan() {
     );
     assert_eq!(
         error.details.get("reason"),
-        Some(&JsonValue::String("usage_settings_invalid".to_string())),
-        "refusal carries the invalid-settings reason: {:?}",
+        Some(&JsonValue::String("usage_limits_read_failed".to_string())),
+        "refusal carries the read-failure reason: {:?}",
         error.details
     );
 }

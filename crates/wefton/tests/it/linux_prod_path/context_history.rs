@@ -167,7 +167,8 @@ fn real_iso_session_run_reads_an_inline_project_flag_over_a_tie() {
     );
     close(&mut services);
     let selector = format!("--project={D05_OTHER_PROJECT}");
-    let output = wefton_testkit::command_from(env!("CARGO_BIN_EXE_wefton"))
+    let mut command = wefton_testkit::command_from(env!("CARGO_BIN_EXE_wefton"));
+    command
         .current_dir(&workspace)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -175,9 +176,13 @@ fn real_iso_session_run_reads_an_inline_project_flag_over_a_tie() {
         .stdin(std::process::Stdio::null())
         .args(["session", "run", "--once", "--agent", "nobody"])
         .args(["--actor", "human:test", selector.as_str(), "--data-dir"])
-        .arg(&root)
-        .output()
-        .unwrap();
+        .arg(&root);
+    wefton_testkit::test_lang::pin_child_lang_after_clear(&mut command);
+    assert!(command.get_envs().any(
+        |(name, value)| name == wefton_testkit::RUNNER_AUTO_START_ENV
+            && value == Some(std::ffi::OsStr::new("0"))
+    ));
+    let output = command.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     assert!(!stderr.contains("missing input: project"), "{stderr}");

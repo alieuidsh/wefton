@@ -156,20 +156,8 @@ pub(super) fn extract_docx_markdown(
                             }
                         }
                         "t" => in_text += 1,
-                        "tab" => {
-                            if in_tc {
-                                cell_text.push(' ');
-                            } else {
-                                para_text.push(' ');
-                            }
-                        }
-                        "br" | "cr" => {
-                            if in_tc {
-                                cell_text.push(' ');
-                            } else {
-                                para_text.push('\n');
-                            }
-                        }
+                        "tab" => para_text.push(' '),
+                        "br" | "cr" => para_text.push(if in_tc { ' ' } else { '\n' }),
                         _ => {}
                     }
                 }
@@ -278,6 +266,11 @@ pub(super) fn extract_pptx_slides(
     sink: &mut Sink,
     deadline: Instant,
 ) -> Result<(), &'static str> {
+    // Only infer part numbers for decks without any slide relationships.
+    // Once present, the links identify which slides actually own notes.
+    let infer_notes = !parts
+        .keys()
+        .any(|name| name.starts_with("ppt/slides/_rels/"));
     for (idx, slide_name) in slide_names.iter().enumerate() {
         let slide_num = idx + 1;
         let bytes = parts.get(slide_name).ok_or(CODE_CORRUPT)?;
@@ -293,7 +286,9 @@ pub(super) fn extract_pptx_slides(
             sink.push(&mut out, line)?;
             sink.push(&mut out, "\n")?;
         }
-        if let Some(notes_part) = resolve_slide_notes_part(parts, slide_name, deadline)? {
+        if let Some(notes_part) =
+            resolve_slide_notes_part(parts, slide_name, infer_notes, deadline)?
+        {
             let notes_bytes = parts.get(&notes_part).ok_or(CODE_CORRUPT)?;
             let notes_xml = std::str::from_utf8(notes_bytes).map_err(|_| CODE_CORRUPT)?;
             let (_, note_lines) = extract_slide_text(notes_xml, deadline)?;
@@ -323,6 +318,7 @@ pub(super) fn extract_pptx_slides(
 fn resolve_slide_notes_part(
     parts: &BTreeMap<String, Vec<u8>>,
     slide_name: &str,
+    infer_notes: bool,
     deadline: Instant,
 ) -> Result<Option<String>, &'static str> {
     let base = slide_name.rsplit('/').next().ok_or(CODE_CORRUPT)?;
@@ -352,9 +348,10 @@ fn resolve_slide_notes_part(
             }
             Ok(())
         })?;
-        if found.is_some() {
-            return Ok(found);
-        }
+        return Ok(found);
+    }
+    if !infer_notes {
+        return Ok(None);
     }
     let Some(file_num) = slide_file_number(slide_name) else {
         return Ok(None);

@@ -603,6 +603,22 @@ impl Registry {
             let mut active_kw_backend = "fts5".to_owned();
             let mut fallback: Option<String> = None;
 
+            // A numbered location restricts every source of hits, including
+            // perfect vector matches and keyword hits in unrelated documents,
+            // when it names only a position or when that position has no
+            // matching chunk. A topic query for an existing position instead
+            // leads with the position and still cites topic matches elsewhere.
+            let locations = match &location {
+                Some(loc) if loc.numbered() || request.mode != FindMode::Vector => {
+                    loc.candidates(&conn).map_err(db_err)?
+                }
+                _ => Vec::new(),
+            };
+            let strict = location
+                .as_ref()
+                .is_some_and(|loc| loc.numbered() && (loc.position_only() || locations.is_empty()));
+            let in_scope = |id| !strict || locations.iter().any(|&(candidate, _)| candidate == id);
+
             if request.mode != FindMode::Vector {
                 let mut kw_hits: Option<Vec<crate::keyword::KeywordHit>> = None;
                 if wants_tantivy {
@@ -663,14 +679,13 @@ impl Registry {
                 let mut scores = kw_hits
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|h| in_scope(h.chunk_id))
                     .map(|h| (h.chunk_id, (h.score, Some(h))))
                     .collect::<BTreeMap<_, _>>();
                 let best = scores.values().map(|v| v.0).fold(0.0, f64::max);
                 let scale = if best > 0.0 { best } else { 1.0 };
-                if let Some(loc) = &location {
-                    for (id, weight) in loc.candidates(&conn).map_err(db_err)? {
-                        scores.entry(id).or_default().0 += scale * weight;
-                    }
+                for &(id, weight) in &locations {
+                    scores.entry(id).or_default().0 += scale * weight;
                 }
                 for (chunk_id, (mut score, hit)) in scores {
                     let Some(meta) = load_chunk_meta(&conn, chunk_id, hit.as_ref())? else {
@@ -727,6 +742,9 @@ impl Registry {
                 let mut media_hit_added = false;
                 if let Ok(media_index) = crate::media::MediaIndex::load(&conn) {
                     for hit in media_index.search(qvec, CANDIDATE_LIMIT) {
+                        if !in_scope(hit.chunk_id) {
+                            continue;
+                        }
                         media_hit_added = true;
                         // A text similarity floor does not apply to sound or images.
                         media_match |= hit.score > 0.0;
@@ -763,6 +781,9 @@ impl Registry {
                     "empty"
                 } else {
                     for (chunk_id, cos) in idx_ref.search(qvec, CANDIDATE_LIMIT) {
+                        if !in_scope(chunk_id) {
+                            continue;
+                        }
                         let key = (record.id.clone(), chunk_id);
                         if let Some(&existing) = index_map.get(&key) {
                             // A picture or a sound keeps the score of what is
@@ -820,6 +841,9 @@ impl Registry {
         // Scanned pages awaiting transcription have vectors of an empty
         // prompt. They cannot supply a passage or establish relevance.
         candidates.retain(|c| !c.snippet.trim().is_empty());
+        if let Some(loc) = &location {
+            candidates.retain(|c| loc.permits(&c.path, &c.heading_path));
+        }
         let mut close = media_match;
         let mut kw_norm =
             min_max_normalize(&candidates.iter().map(|c| c.raw_kw).collect::<Vec<_>>());

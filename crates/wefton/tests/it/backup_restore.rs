@@ -435,7 +435,7 @@ fn refuse_fingerprint_resigned_backup(size: usize) {
 #[cfg(target_os = "linux")]
 #[test]
 fn backup_stays_within_a_tiny_file_limit() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::disk_scratch::data_dir();
     let data = tmp.path().join("data");
     fs::create_dir(&data).unwrap();
     let db = rusqlite::Connection::open(data.join("wefton.db")).unwrap();
@@ -778,4 +778,99 @@ fn real_iso_personask_mcp_signed_restore_requires_person() {
         "{reply}"
     );
     assert_eq!(fs::read_dir(data).unwrap().count(), 0);
+}
+
+#[test]
+fn backup_legacy_retry_counts_only_the_acceptance_after_the_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backup = tmp.path().join("backup");
+    fs::create_dir(&backup).unwrap();
+    let fixture = tmp.path().join("fixture");
+    fs::write(&fixture, [9; 32]).unwrap();
+    let db = rusqlite::Connection::open(backup.join("state.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE example(value TEXT)")
+        .unwrap();
+    drop(db);
+    let entry = |name: &str| {
+        let bytes = fs::read(backup.join(name)).unwrap();
+        serde_json::json!({"name":name,"bytes":bytes.len(),"sha256":hex(&Sha256::digest(&bytes))})
+    };
+    let manifest = |files: Vec<serde_json::Value>, padding: usize| {
+        let value = serde_json::json!({"createdAt":"2026-11-18T00:00:00.000Z","files":files,"hmac":"00".repeat(32)});
+        let mut encoded = serde_json::to_vec(&value).unwrap();
+        encoded.resize(encoded.len() + padding, b' ');
+        fs::write(backup.join("manifest.json"), encoded).unwrap();
+    };
+    let run = |target: &std::path::Path| {
+        crate::harness::ext::wefton_command()
+            .args(["backup", "restore"])
+            .arg(&backup)
+            .arg("--key-file")
+            .arg(&fixture)
+            .arg("--data-dir")
+            .arg(target)
+            .args(["--accept-unverified", "--actor", "human:test"])
+            .output()
+            .unwrap()
+    };
+    // A larger file table must not make a retry silently skip the repair.
+    // Padding exercises the same read limit without creating hundreds of files.
+    manifest(vec![entry("state.sqlite")], 65536);
+    let first = tmp.path().join("first");
+    assert!(run(&first).status.success());
+    let active = first.join("audit.log");
+    let inherited = fs::read(&active).unwrap();
+    fs::remove_file(&active).unwrap();
+    assert!(!run(&first).status.success());
+    assert!(
+        fs::read_to_string(&active)
+            .unwrap()
+            .contains("accepted_unverified")
+    );
+
+    // A successful append can sit beyond the first MiB of the active log.
+    // Whitespace after a valid row leaves its contents unchanged.
+    let mut long = inherited.clone();
+    long.pop();
+    long.resize(1024 * 1024 + 1, b' ');
+    long.push(b'\n');
+    fs::write(&active, &long).unwrap();
+    assert!(!run(&first).status.success());
+    assert_eq!(fs::metadata(&active).unwrap().len(), long.len() as u64);
+
+    // Another restore inherits the earlier acceptance in its history. Lose
+    // just the new append and repeat twice. Only the first retry can add it.
+    fs::write(backup.join("audit.log"), &inherited).unwrap();
+    manifest(vec![entry("state.sqlite"), entry("audit.log")], 0);
+    let second = tmp.path().join("second");
+    assert!(run(&second).status.success());
+    let active = second.join("audit.log");
+    fs::write(&active, &inherited).unwrap();
+    for _ in 0..2 {
+        assert!(!run(&second).status.success());
+        let history = fs::read_to_string(&active).unwrap();
+        assert_eq!(
+            history
+                .matches("backup.restore.accepted_unverified")
+                .count(),
+            2
+        );
+        assert_eq!(history.matches("\"repaired\":true").count(), 1);
+    }
+
+    // A failed acceptance write still leaves completed data on disk.
+    fs::write(backup.join("audit.log"), b"invalid history\n").unwrap();
+    manifest(vec![entry("state.sqlite"), entry("audit.log")], 0);
+    let damaged = tmp.path().join("damaged");
+    let out = run(&damaged);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && error.contains("acceptance record failed"),
+        "{out:?}"
+    );
+    assert!(
+        !error.contains("remove it") && !error.contains("did not finish"),
+        "{error}"
+    );
+    assert!(damaged.join("wefton.db").is_file());
 }

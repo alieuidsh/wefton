@@ -405,9 +405,37 @@ impl LinuxAuthorizationPort for RuntimeAuthorizationOwner {
             }
             let isolated_login = r.mode == "acp" && self.manifest.as_ref().is_some_and(|m| m.login.linux_dir.is_some());
             let canonical = wefton_contracts::runtime_list::aliases::canonical_runtime_id(&r.runtime_id);
-            if !isolated_login {
-                crate::login_holder::check_rights(data, &canonical)
-                    .map_err(|_| fail(r, crate::login_holder::BAD_RIGHTS))?;
+            if !isolated_login && crate::login_holder::check_rights(data, &canonical).is_err() {
+                // A concurrent outside renewal replaces the holder file
+                // between open and judgement (a default ACL ignores the
+                // renewing child's umask). Good at the
+                // first look: go on, the seed checks again under the
+                // lock. Bad at the first look: judge only under the
+                // shared vendor lock, after a fresh open and stat; the
+                // guard drops before ensure_fresh/seed take their own
+                // (one process never holds two flocks on one file).
+                // Past the bounded wait the verdict is busy, never bad
+                // rights: without the lock no rights verdict is given.
+                // SharedReadOnly has no renewal writer, so its check
+                // stays immediate.
+                if crate::login_holder::seat_mode(&canonical)
+                    == Some(crate::login_holder::SeatMode::SharedReadOnly)
+                {
+                    return Err(fail(r, crate::login_holder::BAD_RIGHTS));
+                }
+                match crate::login_holder::lock_holder(
+                    data,
+                    &canonical,
+                    false,
+                    crate::login_holder::COPY_WAIT,
+                    crate::login_holder::LockCaller::Turn,
+                ) {
+                    Ok(_recheck) => {
+                        crate::login_holder::check_rights(data, &canonical)
+                            .map_err(|_| fail(r, crate::login_holder::BAD_RIGHTS))?;
+                    }
+                    Err(busy) => return Err(login_refusal(r, &busy)),
+                }
             }
             if !isolated_login && canonical.as_str() == "meta.muse"
                 && !wefton_execution_ports::person_login::wefton_login_primary_file("meta.muse", data)

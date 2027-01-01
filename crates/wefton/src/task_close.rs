@@ -40,6 +40,24 @@ fn keep_strict_review_wait(
     Ok(())
 }
 
+// The report committed before we tried to notify the leader. A failed
+// notification must not invite a second report or replace the JSON receipt.
+fn write_saved_report(
+    row: wefton_state_ports::store::StoredRecord,
+    wait: Result<(), WeftonError>,
+    out: &mut dyn std::io::Write,
+) -> Result<(), WeftonError> {
+    if let Err(error) = wait {
+        use wefton_contracts::outside_text::{Outside, Screen};
+        let detail = Screen::inline(Outside::read(error.message), 1024);
+        let id = Screen::label(Outside::read(&row.id));
+        wefton_foundation::eprintln_clean!(
+            "Report saved for {id}. Could not confirm whether the task is waiting for a reviewer. Check review status before proceeding. / 任務 {id} 的報告已儲存，無法確認是否正在等待審查者，請先檢查審查進度。 {detail}"
+        );
+    }
+    write_task(row, false, out)
+}
+
 pub type CheckEnvFactory = Arc<
     dyn Fn(
             &std::path::Path,
@@ -202,7 +220,7 @@ fn worker_report_head_ok(summary: &str) -> bool {
 fn worker_report_help(out: &mut dyn std::io::Write) -> Result<ExitCode, WeftonError> {
     writeln!(
         out,
-        "task report files nothing in a turn. End your turn with exactly this line:\nTASK_REPORT <task-id>: <status> <summary>\nIf the task is too big, stop and use `wefton task ask` once with the proposed parts in plain words. Otherwise use COMPLETE for finished work, PARTIAL while work remains. / 回合內的 task report 不登記任何內容：請以 TASK_REPORT 行作結。"
+        "task report files nothing in a turn. End your turn with exactly this line:\nTASK_REPORT <task-id>: <status> <summary>\nOrdered work is not too big: commit each finished step and continue. A PARTIAL with commits and named remaining work starts the next turn. Ask `wefton task ask` once only if parts need different people, conflict, or the brief’s limit cannot hold; do not repeat after an answer. Use COMPLETE for finished work. / 回合內的 task report 不登記任何內容：請以 TASK_REPORT 行作結。有先後順序的工作不算太大：每完成一步就提交並繼續。PARTIAL 列出已提交與剩餘工作後，下一回合會開始。只有各部分需要不同的人、互相矛盾或無法遵守簡報限制時，才用 `wefton task ask` 提問一次；得到答案後不要再問。完成工作用 COMPLETE。"
     )
     .map_err(|e| WeftonError {
         code: ErrorCode::IoError,
@@ -715,6 +733,9 @@ fn dispatch_inner(
                     ) {
                         fields.insert("answerNoChange".to_string(), JsonValue::Bool(true));
                     }
+                    if let Some(value) = row.fields.get("second_look_of") {
+                        fields.insert("second_look_of".to_string(), value.clone());
+                    }
                     JsonValue::Object(fields)
                 })
                 .collect();
@@ -740,9 +761,14 @@ fn dispatch_inner(
             } else {
                 ""
             };
+            let advisory = if row.fields.contains_key("second_look_of") {
+                " (second look)"
+            } else {
+                ""
+            };
             writeln!(
                 out,
-                "task {} {} tier={} assignee={} blocked={}{}",
+                "task {} {} tier={} assignee={} blocked={}{}{}",
                 row.id,
                 field(row, "state").unwrap_or("-"),
                 field(row, "tier")
@@ -750,6 +776,7 @@ fn dispatch_inner(
                 field(row, "assignee").unwrap_or("-"),
                 matches!(row.fields.get("blocked"), Some(JsonValue::Bool(true))),
                 no_change,
+                advisory,
             )
             .map_err(|_| error("cannot write the task list / 無法寫出任務清單"))?;
         }
@@ -1122,6 +1149,16 @@ fn dispatch_inner(
             },
         })?
     };
+    if !show
+        && state
+            .project_store(&project)?
+            .get("tasks", id)?
+            .is_some_and(|row| !wefton_feature_ports::task_wait::delivery_task(&row))
+    {
+        return Err(error(
+            "The runner manages independent reviews / 獨立審查由執行器管理",
+        ));
+    }
     if show {
         if cli_project
             .as_deref()
@@ -1172,6 +1209,10 @@ fn dispatch_inner(
         if raw {
             return Ok(ExitCode::Success);
         }
+        let reads = (
+            state.store().hold_read_connection(),
+            store.hold_read_connection(),
+        );
         if scoped_agent.is_none() {
             crate::task_reply_file::show_legacy_replies(store, &mut row, &project)?;
             // A paused assignment has no turn outcome yet. Show its empty
@@ -1214,6 +1255,9 @@ fn dispatch_inner(
         }
         task_create::enrich_mod_fields(state.as_ref(), &project, &mut row)?;
         task_create::show_deadline(&mut row);
+        let summary = crate::check_summary::task_view(store, &row);
+        row.fields
+            .insert("checkSummary".into(), JsonValue::String(summary));
         #[cfg(target_os = "linux")]
         task_create::show_acceptance(state.as_ref(), &project, &mut row)?;
         let whole_replies =
@@ -1360,11 +1404,14 @@ fn dispatch_inner(
                     JsonValue::Number(JsonNumber::Unsigned(score.map_or(0, |score| score.turns))),
                 );
             }
-            Err(_) => {
-                for field in ["result_cost", "turns"] {
-                    row.fields
-                        .insert(field.into(), JsonValue::String("not known".into()));
-                }
+            Err(error) => {
+                row.fields
+                    .insert("result_cost".into(), JsonValue::String("not known".into()));
+                row.fields.insert("turns".into(), JsonValue::Null);
+                row.fields.insert(
+                    "result_cost_reason".into(),
+                    JsonValue::String(crate::usage_command::task_cost_reason(&error).into()),
+                );
             }
             Ok(None) => {}
         }
@@ -1375,11 +1422,13 @@ fn dispatch_inner(
             Arc::new(wefton_process::worktree_git::GitRunAdapter),
         );
         wefton_review::review_copy::project_task_view(&copies, &mut row);
+        drop(reads);
         if crate::next_commands::person_reads(
             crate::next_commands::json_flag(context, args),
             scoped_agent.is_some(),
         ) {
             task_settlement::write_task_text(&row, &whole_replies, out)?;
+            crate::guide_hint::printed();
             writeln!(out, "Next / 下一步:").map_err(crate::n01_session_command::io_failure)?;
             for line in &next_lines {
                 let mut screen = wefton_contracts::outside_text::Screen::default();
@@ -1454,14 +1503,16 @@ fn dispatch_inner(
             // in CloseRequest), so only a borrow moves into the waive call.
             let reason = reason
                 .as_deref()
-                .ok_or_else(|| error("task waive-checks requires --reason"))?;
+                .ok_or_else(|| error("task waive-checks requires --reason / task waive-checks 需要以 --reason 說明豁免原因"))?;
             let row =
                 crate::n01_commands::waive_report_checks(root_state, &project, id, actor, reason)?;
             write_task(row, true, out)?;
             return Ok(ExitCode::Success);
         }
         #[cfg(not(target_os = "linux"))]
-        return Err(error("task waive-checks requires the Linux check runner"));
+        return Err(error(
+            "task waive-checks requires the Linux check runner / task waive-checks 需要 Linux 檢查執行程式",
+        ));
     }
     let graph = wefton_feature_ports::compose::service_graph_with_profile(
         1,
@@ -1722,21 +1773,27 @@ fn dispatch_inner(
                 reported.report_revision,
             )
         };
-        let strict_review = if scoped_agent.is_none() && actor.starts_with("agent:") {
+        let review_wait = || -> Result<(), WeftonError> {
+            if !actor.starts_with("agent:") {
+                return Ok(());
+            }
+            #[cfg(target_os = "linux")]
+            if check_result.is_err() {
+                return Ok(());
+            }
             let row = load()?;
             let plan_full = matches!(row.fields.get("reviewPlan"), Some(JsonValue::Object(plan)) if matches!(plan.get("review"), Some(JsonValue::String(mode)) if mode == "full"));
+            if !plan_full || field(&row, "state") != Some("REPORTED") {
+                return Ok(());
+            }
             let policy = root_state.store().get("projects", &project)?;
-            plan_full
-                && field(&row, "state") == Some("REPORTED")
-                && policy.as_ref().is_some_and(|row| {
-                    wefton_feature_ports::launch_judge::diversity(row.fields.get("policy"))
-                        == Some("require")
-                })
-        } else {
-            false
-        };
-        #[cfg(target_os = "linux")]
-        if strict_review && check_result.is_ok() {
+            if !policy.as_ref().is_some_and(|row| {
+                wefton_feature_ports::launch_judge::diversity(row.fields.get("policy"))
+                    == Some("require")
+            }) {
+                return Ok(());
+            }
+            #[cfg(target_os = "linux")]
             crate::n01_session_command::with_services_no_bootstrap(
                 context,
                 Some(&project),
@@ -1744,9 +1801,7 @@ fn dispatch_inner(
                     keep_strict_review_wait(handles, state.store(), &project, &reported.id)
                 },
             )?;
-        }
-        #[cfg(windows)]
-        if strict_review {
+            #[cfg(windows)]
             crate::win_check::win_with_services_inner(
                 context,
                 Some(&project),
@@ -1756,8 +1811,14 @@ fn dispatch_inner(
                     keep_strict_review_wait(handles, state.store(), &project, &reported.id)
                 },
             )?;
-        }
-        write_task(load()?, scoped_agent.is_some(), out)?;
+            Ok(())
+        };
+        let wait = review_wait();
+        let mut row = load()?;
+        let summary = crate::check_summary::task_view(state.store(), &row);
+        row.fields
+            .insert("checkSummary".into(), JsonValue::String(summary));
+        write_saved_report(row, wait, out)?;
         out.flush().map_err(|e| WeftonError {
             code: ErrorCode::IoError,
             message: e.to_string(),
@@ -2300,11 +2361,17 @@ fn dispatch_inner(
         let upstream = waived_dependency
             .as_deref()
             .ok_or_else(|| error("--depends-on is required"))?;
-        wefton_messages::task_lifecycle::waive_dependency(&tasks, id, upstream, actor)?;
-        writeln!(
-            out,
-            "{id}: waived closed predecessor {upstream} / 已豁免關閉的前置任務"
-        )
+        if wefton_messages::task_lifecycle::waive_dependency(&tasks, id, upstream, actor)? {
+            writeln!(
+                out,
+                "{id}: waived closed predecessor {upstream} / 已豁免關閉的前置任務"
+            )
+        } else {
+            writeln!(
+                out,
+                "{id}: no remaining dependency on {upstream} / 已無此相依任務"
+            )
+        }
         .map_err(|e| error(&e.to_string()))?;
         return Ok(ExitCode::Success);
     }
@@ -2658,13 +2725,19 @@ fn dispatch_inner(
         || matches!(closed.state, wefton_contracts::proto_vocab::TaskState::Done))
         && let Ok(store) = root_state.project_store(&project)
         && let Ok(Some(row)) = store.get("tasks", &closed.id)
-        && let Some((by, reason)) =
-            wefton_feature_ports::messages::review_waiver_for_current(&row.fields)
     {
-        note.push_str(&format!(
-            "\n{} not reviewed: waived by {by}: {reason}",
-            closed.id
-        ));
+        if field(&row, "tip").is_some() && !answer_only {
+            note.push('\n');
+            note.push_str(&crate::check_summary::task_view(store, &row));
+        }
+        if let Some((by, reason)) =
+            wefton_feature_ports::messages::review_waiver_for_current(&row.fields)
+        {
+            note.push_str(&format!(
+                "\n{} not reviewed: waived by {by}: {reason}",
+                closed.id
+            ));
+        }
     }
     let merged_text = merged.map_or("unknown", |value| if value { "true" } else { "false" });
     writeln!(out, "{} {:?} merged={merged_text}", closed.id, closed.state).map_err(|e| {
@@ -2820,6 +2893,26 @@ mod close_mapping_tests {
     use super::*;
 
     #[test]
+    fn failed_reviewer_wait_still_returns_the_saved_report() {
+        let row = wefton_state_ports::store::StoredRecord {
+            id: "task_saved".into(),
+            version: 7,
+            fields: [("state".into(), JsonValue::String("REPORTED".into()))].into(),
+        };
+        let mut output = Vec::new();
+        write_saved_report(
+            row,
+            Err(error("reviewer list exceeds its limit")),
+            &mut output,
+        )
+        .unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(receipt["id"], "task_saved");
+        assert_eq!(receipt["state"], "REPORTED");
+        assert_eq!(receipt["version"], 7);
+    }
+
+    #[test]
     fn close_mapping_quotes_recovery_command_values() {
         let error = WeftonError {
             code: ErrorCode::IntegrityFailure,
@@ -2909,6 +3002,23 @@ mod winlift_report;
 #[cfg(test)]
 mod worker_gate_tests {
     use super::*;
+
+    #[test]
+    fn report_help_explains_ordered_work_in_both_languages() {
+        let mut output = Vec::new();
+        worker_report_help(&mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        for phrase in [
+            "Ordered work is not too big",
+            "commit each finished step",
+            "do not repeat after an answer",
+            "有先後順序的工作不算太大",
+            "每完成一步就提交",
+            "得到答案後不要再問",
+        ] {
+            assert!(text.contains(phrase), "missing {phrase}");
+        }
+    }
 
     fn context(actor: &str) -> GlobalContext {
         GlobalContext {

@@ -229,6 +229,38 @@ fn rt04_effort_unknown_refusal() {
 }
 
 #[test]
+fn session_model_uses_the_spelling_from_the_live_answer() {
+    use wefton_transports::acp_manifest::{ManifestSource, parse_manifest};
+    let _lock = subprocess_lock();
+    let (_graph, transport, mut request) = transport_fixture("listed-model");
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "../../../../../wefton/tests/it/fixtures/acp_demo.json"
+    ))
+    .unwrap();
+    doc["launch"]["args"] = json!([
+        "-u",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/it/fixtures/acp/agent.py"
+        ),
+        "listed-model"
+    ]);
+    let manifest = parse_manifest(&doc.to_string(), ManifestSource::DataDir).unwrap();
+    let transport = transport.with_manifest(manifest, None);
+    request.runtime_id = "unverified.demo".into();
+    request.model = wefton_contracts::wire_model::WireModelId::resolve(
+        request.runtime_id.as_str(),
+        &[],
+        Some("MODEL-A"),
+    );
+    let id = transport.open_runtime(&request).unwrap();
+    assert_eq!(
+        prompt(&transport, &id, None)["config"],
+        json!([config(&id, "model", "Model-A")])
+    );
+}
+
+#[test]
 fn mapped_restart_with_model_and_recovery() {
     use wefton_transports::acp_manifest::{ManifestSource, parse_manifest};
     let _lock = subprocess_lock();
@@ -258,7 +290,7 @@ fn mapped_restart_with_model_and_recovery() {
     request.model = wefton_contracts::wire_model::WireModelId::resolve(
         request.runtime_id.as_str(),
         &[],
-        Some("fixture-model"),
+        Some("FIXTURE-MODEL"),
     );
     request.effort = Some("low".into());
     let id = transport.open_runtime(&request).unwrap();

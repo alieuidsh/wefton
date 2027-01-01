@@ -86,8 +86,23 @@ fn load_running(
         let (activity, has_verified_activity) = (legacy_activity, false);
         let idle = now.saturating_sub(activity);
         let pid = field_pid(&r, "pid").unwrap_or(0);
-        let shortening_context =
-            field(&r, "shortening_context").and_then(|v| json_bool(&v)) == Some(true);
+        // Clearing the display hint is best effort. Only suppress silence
+        // while this run's compaction still has its initial receipt alone.
+        let shortening_context = if field(&r, "shortening_context").and_then(|v| json_bool(&v))
+            == Some(true)
+            && let (Some(run), Some(message)) =
+                (field_str(&r, "run_id"), field_str(&r, "message_id"))
+        {
+            wefton_usage::accounting::compaction_in_progress(
+                runner._state.project_store(project_id)?,
+                project_id,
+                &agent,
+                &run,
+                &message,
+            )?
+        } else {
+            false
+        };
         let silent_too_long = !shortening_context
             && (!runner.typed_liveness || has_verified_activity)
             && idle >= super::stall::stalled_threshold_ms(runner);
@@ -102,7 +117,15 @@ fn load_running(
                         && now.saturating_sub(worked) < super::stall::stalled_threshold_ms(runner)
                 });
         let work = if silent_too_long {
-            super::tree_activity::shows_work(runner, project_id, &agent, pid, turn_started, now)?
+            super::tree_activity::shows_work(
+                runner,
+                project_id,
+                &agent,
+                pid,
+                turn_started,
+                field_u64(&r, "tool_since_ms"),
+                now,
+            )?
         } else {
             None
         };
@@ -156,6 +179,9 @@ fn blocker_first_line(summary: Option<&str>) -> String {
 }
 
 fn waiting_row(row: &StoredRecord, project_id: &str) -> Option<crate::runner_svc::WaitingOnHuman> {
+    if row.fields.contains_key("second_look_of") {
+        return None;
+    }
     if row
         .fields
         .get("projectId")
@@ -349,16 +375,13 @@ pub(super) fn runner_status_impl(
     // no notice is queued and no delivery is claimed.
     let mut overdue: Vec<(String, String, u64, u64)> = Vec::new();
     for row in &task_rows {
-        if field_str(row, "projectId").as_deref() != Some(project_id) {
+        if field_str(row, "projectId").as_deref() != Some(project_id)
+            || row.fields.contains_key("second_look_of")
+            || !wefton_state_ports::reminders::task_open(&row.fields)
+        {
             continue;
         }
         let state = field_str(row, "state").unwrap_or_default();
-        if !matches!(
-            state.as_str(),
-            "READY" | "ASSIGNED" | "IN_PROGRESS" | "REPORTED"
-        ) {
-            continue;
-        }
         open += 1;
         // Every open state counts by name: only rows past the open filter
         // reach here, so ASSIGNED and READY tasks stand beside IN_PROGRESS
@@ -479,6 +502,9 @@ pub(super) fn runner_status_impl(
     )?);
     // A wait for another reason also says when the sign-in could not be checked.
     for row in &mut waiting {
+        if matches!(row.reason, WaitingReason::AgentMissing) {
+            continue;
+        }
         // A stored row need not name the runtime; the agent record does.
         let runtime = match &row.runtime {
             Some(runtime) => Some(runtime.clone()),

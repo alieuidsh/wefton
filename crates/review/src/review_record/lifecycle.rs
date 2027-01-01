@@ -70,6 +70,7 @@ fn check_replay(
         "repairError",
         "patchSkip",
         "reviewedOid",
+        "reviewerModel",
         "reviewer_tier",
         "author_tier",
         "advisory",
@@ -110,7 +111,12 @@ fn match_current(
     request: &RecordRequest,
 ) -> Result<StoredRecord, CheckError> {
     let assigned = string(&task.fields, "reviewRequestMessageId");
-    let id = request.request_message_id.as_deref().or(assigned);
+    let part_request = crate::review::parts::part_request(
+        &task.fields,
+        &request.reviewer_agent_id,
+        request.request_message_id.as_deref(),
+    )?;
+    let id = part_request.as_deref().or(assigned);
     let mismatch = || {
         CheckError::refused(
             task,

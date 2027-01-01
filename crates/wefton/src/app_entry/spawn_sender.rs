@@ -5,6 +5,7 @@ use wefton_foundation::core_error::{ErrorCode, WeftonError};
 
 pub(super) struct Wanted<'a> {
     pub(super) from: Option<&'a str>,
+    pub(super) request_id: Option<&'a str>,
     pub(super) actor: &'a str,
     pub(super) project: &'a str,
     /// The new agent is a leader and takes the lead before its first turn.
@@ -32,7 +33,26 @@ pub(super) fn settle(
                 "agent spawn sender {from} is not an agent of this project: pass --from <agentId> of one, or leave --from out; no agent was created / agent spawn 的寄件者 {from} 不是此專案的 agent：請以 --from 指定專案內的 agentId，或不要加 --from；尚未建立任何 agent"
             )));
         }
-        return Ok(None);
+        if record
+            .as_ref()
+            .and_then(|value| text_of(value, "status"))
+            .as_deref()
+            == Some("RETIRED")
+        {
+            // An already queued first turn can still be replayed after
+            // its sender retired. Spawn and ask verify the original claim.
+            if let Some(request) = wanted.request_id
+                && agents
+                    .claimed_spawn(project, request, wanted.actor)?
+                    .is_some()
+            {
+                return Ok(Some(id));
+            }
+            return Err(refusal(format!(
+                "agent spawn sender {from} is retired. Choose a live --from seat or omit --from / 寄件者 {from} 已退役。請用 --from 指定在席代理或省略 --from"
+            )));
+        }
+        return Ok(Some(id));
     }
     if let Some(actor_id) = wefton_policy_rules::rbac::agent_id_of(wanted.actor) {
         // One word for one thing: the guide's seat name counts as the actor.

@@ -111,6 +111,7 @@ pub(in crate::task_lifecycle) struct SeatTip {
 /// holds and which untracked files it holds: none of them stop the
 /// report, and the report names them. Only uncommitted changes to
 /// tracked files still refuse it.
+// gitrepo-reviewed: clean_tip_counted
 pub(in crate::task_lifecycle) fn clean_tip_counted(
     tasks: &TaskLifecycle,
     agent: &StoredRecord,
@@ -239,23 +240,20 @@ pub(in crate::task_lifecycle) fn clean_tip_counted(
     require_observed_tip(expected, &before)?;
     check_branch()?;
     use wefton_feature_ports::review_freshness::{
-        repair_commit, repair_merge_command, repair_return_tip,
+        repair_commit, repair_merge_instructions, repair_return_tip,
     };
     let returned = repair_return_tip(&task.fields);
     if let Some(repair) = returned.or_else(|| repair_commit(&task.fields))
         && run(path, &["merge-base", "--is-ancestor", repair, &before])?.exit_code != 0
     {
-        let command = match returned {
-            Some(tip) => format!("git merge --ff-only {tip}"),
-            None => repair_merge_command(&task.id).ok_or_else(unconfirmed)?,
-        };
+        let command = repair_merge_instructions(&task.id, &task.fields).ok_or_else(unconfirmed)?;
         return Err(wefton_feature_ports::CheckError::refused(
             &before,
             refuse(
                 ErrorCode::Conflict,
                 "report_missing_repair",
                 &format!(
-                    "Run this command in your task sandbox before reporting again / 請在任務沙盒內執行下列指令後再回報：\n{command}"
+                    "Run this command in your task sandbox before reporting again / 請在任務沙盒內執行下列指令後再回報。若分支已分歧，請保留自己的提交，使用 merge 或 rebase 整合修補，解決衝突並檢查結果後再回報。\n{command}"
                 ),
             ),
         ));

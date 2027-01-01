@@ -830,6 +830,37 @@ fn h7_cap_compacts_oldest_settled_record() {
 }
 
 #[test]
+fn overflow_failure_survives_other_bindings_and_delayed_success() {
+    let (health, store, _) = harness();
+    fill_slots(
+        &health,
+        &store,
+        candidate_store_cap() as usize,
+        "pending",
+        true,
+    );
+    let binding = bind("first", "openai.codex");
+    let other = bind("second", "openai.codex");
+    let failure = failure_read(ReadFailureReason::ReadFailure, ReadStage::Query);
+    for target in [&binding, &other] {
+        record_attempt_with_ticket(&health, target, &failure, fixture_now(), 2).unwrap();
+    }
+    record_attempt_with_ticket(&health, &binding, &success_read(), fixture_now(), 1).unwrap();
+    let status = binding_status(&store, "first").unwrap();
+    assert_eq!(entry_str(&status, "status").as_deref(), Some("failed"));
+    record_attempt_with_ticket(&health, &binding, &failure, fixture_now(), 2).unwrap();
+    assert_eq!(overflow_suppressed(&store), 2);
+    for target in [&binding, &other] {
+        record_attempt_with_ticket(&health, target, &success_read(), fixture_now(), 3).unwrap();
+        let status = binding_status(&store, &target.opaque_source_binding).unwrap();
+        assert_eq!(
+            status.get("last_success_at"),
+            Some(&time_json(fixture_now()))
+        );
+    }
+}
+
+#[test]
 fn h7_all_pending_backpressures_store_full() {
     let (health, store, _) = harness();
     fill_slots(&health, &store, 512, "pending", true);

@@ -100,6 +100,11 @@ pub(super) fn apply_read(
         if !failed {
             health.last_success_at = Some(observed_at);
         }
+    } else if !failed && health.last_success_at.is_none_or(|at| at < observed_at) {
+        // A success with an older ticket keeps the newer failure's
+        // attempt, but the success still happened: without it the fresh
+        // rows it brought would read Invalid and could never bind.
+        health.last_success_at = Some(observed_at);
     }
     data.health = Some(health.clone());
     if !preserve_health {

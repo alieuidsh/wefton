@@ -108,17 +108,20 @@ fn sources() -> Vec<PathBuf> {
         root.join("SECURITY.md"),
         root.join("crates/cli/src/help_detail.rs"),
     ];
-    let docs = root.join("docs");
-    if let Ok(entries) = std::fs::read_dir(&docs) {
-        let mut names: Vec<PathBuf> = entries
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .collect();
-        names.sort();
-        out.extend(
-            names
-                .into_iter()
-                .filter(|path| path.extension().is_some_and(|ext| ext == "md")),
-        );
+    let mut dirs = vec![root.join("docs")];
+    let mut entries = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            entries += 1;
+            assert!(entries <= 10_000, "too many entries under docs");
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "md") {
+                out.push(entry.path());
+            }
+        }
     }
     let locale_text = root.join("assets/locales/text");
     if let Ok(entries) = std::fs::read_dir(&locale_text) {
@@ -248,8 +251,12 @@ fn help_detail_commands(text: &str) -> Vec<String> {
 fn collect_commands() -> Vec<(String, String)> {
     let mut collected = Vec::new();
     for path in sources() {
-        let text = std::fs::read_to_string(&path)
+        use std::io::Read;
+        let mut text = String::new();
+        std::fs::File::open(&path)
+            .and_then(|file| file.take(2 << 20).read_to_string(&mut text))
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        assert!(text.len() < 2 << 20, "oversized source: {}", path.display());
         let commands = if path
             .file_name()
             .is_some_and(|name| name == "help_detail.rs")
@@ -881,7 +888,11 @@ fn run_printed_shard(shard: &[(String, Vec<String>)]) -> (usize, bool, usize, Ve
             fx.queue_notice(&filled_ref, checked);
         }
         let timeout = Duration::from_secs(if waiting { 10 } else { 25 });
-        let in_project_hint = source.contains("/assets/locales/")
+        // The return to builtin in the mod walkthrough relies on an
+        // already selected actor. Exercise that line with the guide defaults.
+        let in_project_hint = (std::path::Path::new(source).ends_with("docs/extending/mod.md")
+            && filled_ref.starts_with(&["mod", "use", "builtin"]))
+            || source.contains("/assets/locales/")
             || (source.contains("/crates/") && !source.ends_with("crates/cli/src/help_detail.rs"));
         let (ok, text) = if in_project_hint {
             let output = run_printed(fx.command_contract(&filled), timeout);
@@ -1073,6 +1084,27 @@ fn new_runtime_repair_commands_run_as_filled() {
     let project = fx.project.clone();
     let repo = fx.repo.to_str().unwrap().to_owned();
     let lead = format!("agent:{LEAD}");
+    // Use the emitted lines, including their quoting. Only the actor is
+    // for the reader to choose.
+    let set_model =
+        wefton_contracts::launch_answer::set_model_repair(WORKER, Some("gpt-5.6-terra"), None);
+    let effort = wefton_contracts::acp_live_facts::no_effort_sentence("grok");
+    let repair = effort.split('`').nth(1).expect("effort repair command");
+    for line in [set_model.as_str(), repair] {
+        let mut words = shlex::split(line).expect("quoted repair");
+        assert_eq!(words.first().map(String::as_str), Some("wefton"), "{line}");
+        let actor = words
+            .iter_mut()
+            .find(|word| {
+                matches!(
+                    word.as_str(),
+                    wefton_contracts::launch_answer::REPAIR_ACTOR | "human:<name>"
+                )
+            })
+            .expect("repair actor");
+        *actor = "human:tester".into();
+        run_contract_case(&fx, &words[1..], line, false);
+    }
     let cases: &[(&str, Vec<String>)] = &[
         (
             "waiting review assigns without naming a reviewer",
@@ -1208,18 +1240,6 @@ fn new_runtime_repair_commands_run_as_filled() {
             ],
         ),
         (
-            "launch repair sets the model",
-            vec![
-                "agent".into(),
-                "set-model".into(),
-                WORKER.into(),
-                "--model".into(),
-                "gpt-5.6-terra".into(),
-                "--actor".into(),
-                "human:tester".into(),
-            ],
-        ),
-        (
             "vendor advice sets its mode",
             vec![
                 "settings".into(),
@@ -1297,16 +1317,6 @@ fn new_runtime_repair_commands_run_as_filled() {
                 "xai.grok".into(),
                 "--defaults".into(),
                 "--confirm".into(),
-            ],
-        ),
-        (
-            "grok effort repair parses",
-            vec![
-                "maintenance".into(),
-                "--only".into(),
-                "models".into(),
-                "--actor".into(),
-                "human:tester".into(),
             ],
         ),
         (
@@ -1427,6 +1437,13 @@ fn printed_command_deadline_reaps_the_timed_out_child() {
 #[test]
 fn printed_command_sources_are_covered() {
     let collected = collect_commands();
+    assert!(
+        collected.iter().any(|(path, command)| {
+            std::path::Path::new(path).ends_with("docs/extending/command.md")
+                && command == "wefton optimize --help"
+        }),
+        "missing command from nested docs"
+    );
     let mut per_source: BTreeMap<String, usize> = BTreeMap::new();
     for (source, _) in &collected {
         *per_source.entry(source.clone()).or_insert(0) += 1;

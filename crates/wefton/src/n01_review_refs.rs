@@ -338,6 +338,7 @@ fn local_ancestry(git: &Git<'_>, path: &Path, expected: &str, candidate: &str) -
 impl Git<'_> {
     /// Whose repository a call in `cwd` runs for: the project record's own
     /// folder runs as the project, every other folder as a seat of it.
+    // gitrepo-reviewed: whose
     fn whose(&self, cwd: &Path) -> wefton_foundation::git_repo::GitRepo {
         use wefton_foundation::git_repo::GitRepo;
         let whose = if cwd == self.repo.as_path() {
@@ -867,6 +868,15 @@ pub(super) fn run_integrate_with_stdin(
     integrate::run_json_with_stdin(flags, context, stdin_override, out, port)
 }
 
+// A waiver cannot supply a missing commit. Answer-only reports have
+// their own close step and need no commit to promote.
+fn waiver_without_tip(row: &StoredRecord) -> bool {
+    matches!(row.fields.get("reviewWaiver"), Some(JsonValue::Object(_)))
+        && !field(row, "tip").is_some_and(is_oid)
+        && wefton_feature_ports::task_wait::delivery_step(row)
+            == wefton_feature_ports::task_wait::DeliveryStep::PromoteWork
+}
+
 /// Whether the task row carries no fresh PASS at its tip: the mirror of the
 /// plan's `review_stale` deferral, for the stopped-promote next lines.
 fn task_needs_review(row: &StoredRecord) -> bool {
@@ -904,6 +914,16 @@ fn print_stopped_next(
         let row = project_store
             .get("tasks", task)?
             .ok_or_else(reviewed_mismatch)?;
+        if let Some(line) = crate::next_commands::after_promotion(
+            state.state.as_ref(),
+            project,
+            &row,
+            &leader,
+            &context.data_dir,
+            &context.data_source,
+        ) {
+            return Ok(vec![line]);
+        }
         let worker = match row.fields.get("assignee") {
             Some(JsonValue::String(assignee)) => Some(format!("agent:{assignee}")),
             _ => None,
@@ -972,10 +992,9 @@ fn print_stopped_next(
                     None => vec![crate::next_commands::missing_restack_worktree_line()],
                 }
             }
-            _ if row.fields.contains_key("reviewRequestMessageId") => {
-                // A review is already pending (a join review the host
-                // asked for by itself, or a hand assign): the leader
-                // watches, not assigns again.
+            _ if row.fields.contains_key("reviewRequestMessageId") || waiver_without_tip(&row) => {
+                // Inspect pending reviews and missing commits before
+                // recommending another assignment or waiver.
                 vec![wefton_foundation::next_command::next_line(
                     &crate::next_commands::show_words(
                         task,
@@ -1368,7 +1387,6 @@ pub(super) fn run(
                         "Promoted batch {branch} from {expected} to {tip} / 已推進批次{zh_branch} (reason=batch_promoted)"
                     )
                 };
-                #[cfg(target_os = "linux")]
                 if let Ok(store) = state.state.project_store(project) {
                     body.push('\n');
                     body.push_str(&crate::check_summary::promotion(store, batch, &tip));

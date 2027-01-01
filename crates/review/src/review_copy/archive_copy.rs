@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 
+use wefton_contracts::review_wait::{HiddenFact, HiddenKind};
 use wefton_execution_ports::process::GitRunPort;
 use wefton_foundation::core_error::ErrorCode;
 use wefton_foundation::core_error::JsonNumber;
@@ -22,6 +23,7 @@ use super::REVIEW_COPY_DIRNAME;
 use super::REVIEW_COPY_RETAINED_DIRNAME;
 use super::ReviewCopies;
 use super::ReviewCopy;
+use super::WithheldPaths;
 use super::acquire_directory;
 use super::base_manifest;
 use super::binding::{commit_binding, owner_store, reserve_binding};
@@ -278,12 +280,29 @@ pub(super) fn create_copy(
     #[cfg(windows)]
     let report = owner_store(_copies)?.get("tasks", &_request.task_id)?;
     #[cfg(windows)]
-    let native = report
+    let report_revision = report
+        .as_ref()
+        .and_then(|row| crate::review_assign::lifecycle::unsigned(&row.fields, "reportRevision"));
+    #[cfg(windows)]
+    let source = report
+        .as_ref()
+        .map(|row| {
+            candidate_report(row, |id| {
+                crate::review_assign::lifecycle::task(
+                    owner_store(_copies)?,
+                    &_copies._project_id,
+                    id,
+                )
+            })
+        })
+        .transpose()?;
+    #[cfg(windows)]
+    let native = source
         .as_ref()
         .filter(|report| report.fields.contains_key("winCandidate"))
         .map(|report| {
             let candidate = WindowsReviewCandidate::from_report(&_copies._project_id, report)?;
-            if candidate.revision != _request.report_revision
+            if report_revision != Some(_request.report_revision)
                 || oid != Some(candidate.tip)
                 || request_id.is_none()
             {
@@ -487,6 +506,7 @@ pub(super) fn create_copy(
             }
         })
     };
+    let omitted = std::cell::Cell::new(omit_sample(&WithheldPaths::new()));
     let materialize = || {
         materialize(
             fs,
@@ -500,6 +520,7 @@ pub(super) fn create_copy(
                 .as_ref()
                 .map(|trust| trust.repo())
                 .ok_or_else(not_git_worktree)?,
+            &omitted,
         )
     };
     #[cfg(windows)]
@@ -512,6 +533,7 @@ pub(super) fn create_copy(
                 (&copy_dir, &copy_identity),
                 (&_request.data_dir, _request.max_bytes),
                 files,
+                &omitted,
             )
         } else {
             materialize()
@@ -547,30 +569,10 @@ pub(super) fn create_copy(
         written?;
         closed
     })();
-    if descriptor_written.is_err() {
-        return Err(full_disk_instead(
-            fs,
-            &_request.data_dir,
-            fail(
-                ErrorCode::IoError,
-                "Review copy descriptor cannot be written".to_string(),
-                vec![],
-            ),
-        ));
-    }
-    if base_manifest::write_base_manifest(fs, &envelope, &copy_dir, &work_canon, _request.max_bytes)
-        .is_err()
-    {
-        return Err(full_disk_instead(
-            fs,
-            &_request.data_dir,
-            fail(
-                ErrorCode::IoError,
-                "Review copy base manifest cannot be written".to_string(),
-                vec![],
-            ),
-        ));
-    }
+    let disk = super::CopyDisk { fs, dir: &data_dir };
+    descriptor_written.map_err(|error| disk.write_error(Path::new(DESCRIPTOR_NAME), error))?;
+    base_manifest::write_base_manifest(fs, &envelope, &copy_dir, &work_canon, _request.max_bytes)
+        .map_err(|error| disk.write_error(Path::new(base_manifest::BASE_MANIFEST_NAME), error))?;
     if let Some(replay) = replay {
         let work = acquire_directory(fs, &copy_dir)?;
         if work.identity() != copy_identity {
@@ -645,6 +647,7 @@ pub(super) fn create_copy(
             .map(|entry| entry.split('\0').next().unwrap_or(entry).to_string())
             .collect(),
         left_out: skipped,
+        omitted: Some(omitted.into_inner()),
         copied_bytes: copied,
         reviewer_agent_id: _request.reviewer_agent_id.clone(),
         report_revision: _request.report_revision,
@@ -698,6 +701,31 @@ fn git_unavailable(detail: &str) -> WeftonError {
         ),
         vec![("reason".to_string(), s("git_command_failed"))],
     )
+}
+
+/// The omission fact: the first eight in tree order with their true
+/// kinds, and the true counts of all.
+fn omit_sample(withheld: &WithheldPaths) -> HiddenFact {
+    let mut paths = Vec::new();
+    let (mut own, mut builtin) = (0, 0);
+    for (path, kind) in withheld {
+        match kind {
+            Some(HiddenKind::OwnRule) => own += 1,
+            Some(HiddenKind::BuiltInRule) => builtin += 1,
+            _ => {}
+        }
+        if paths.len() < 8
+            && let Some(kind) = kind
+        {
+            paths.push((path.clone(), *kind));
+        }
+    }
+    HiddenFact {
+        paths,
+        total: withheld.len(),
+        own_total: own,
+        builtin_total: builtin,
+    }
 }
 
 fn archive_invalid() -> WeftonError {
@@ -791,13 +819,16 @@ fn recorded_commit(copies: &ReviewCopies, task_id: &str) -> Result<Option<String
 }
 
 /// Materialize a reported repair into a host-owned directory for checks.
+/// The copy shows what the worker's place shows; the second answer names
+/// the red-listed files whose content it hides, with whether the person's
+/// own list hides them, so the run can say them back.
 pub(crate) fn check_snapshot(
     fs: &dyn FilesystemPort,
     git: &dyn GitRunPort,
     data: &Path,
     worker: &Path,
     tip: &str,
-) -> Result<crate::review_repo::ScopedReviewRepo, WeftonError> {
+) -> Result<(crate::review_repo::ScopedReviewRepo, Vec<(String, bool)>), WeftonError> {
     let trust = crate::review_repo::ScopedReviewRepo::create_with_git(git, fs, data, worker)?;
     let snapshot = trust.repo().dir().join("wt");
     let identity = entry_identity(fs, &snapshot)?;
@@ -809,7 +840,7 @@ pub(crate) fn check_snapshot(
          read: &mut wefton_execution_ports::process::GitReader<'_>| {
             streamed(git, trust.repo(), args, input, read, &made)
         };
-    from_git::copy_commit(
+    let (_, _, withheld, _) = from_git::copy_commit(
         fs,
         &mut reader,
         &from_git::Commit {
@@ -820,8 +851,25 @@ pub(crate) fn check_snapshot(
         (&snapshot, &identity),
         super::review_copy_max_bytes(),
         None,
+        true,
     )?;
-    Ok(trust)
+    // Whether the person's own list hides each withheld file: judged again
+    // against the built-in catalogue alone, where the own list is absent.
+    use wefton_code_index::exclusions::{ExclusionConfig, ExclusionEngine};
+    let catalogue = ExclusionEngine::compile(&ExclusionConfig {
+        data_dir: Some(data.to_path_buf()),
+        catalogue_only: true,
+        ..Default::default()
+    })?;
+    let canon = worker.canonicalize().unwrap_or_else(|_| worker.into());
+    let owned = withheld
+        .into_iter()
+        .map(|(path, _)| {
+            let own = catalogue.red_verdict(worker, &canon, &path).is_none();
+            (path, own)
+        })
+        .collect();
+    Ok((trust, owned))
 }
 
 /// Run git in our repository, feeding it `input`, and give its output to `read`.
@@ -914,6 +962,7 @@ pub fn export_head(
         (destination, &entry_identity(fs, destination)?),
         super::review_copy_max_bytes(),
         Some(&BaseInstructions::whole_commit()),
+        false,
     )
     .map(|_| ())
 }
@@ -1016,6 +1065,53 @@ mod winlift_review {
                 ("winCandidate".into(), JsonValue::Object(witness)),
             ]
             .into(),
+        }
+    }
+
+    #[test]
+    fn second_look_windows_candidate_binds_original_report_and_private_request() {
+        use crate::review_assign::lifecycle::number;
+        let mut original = report();
+        let mut sample = original.clone();
+        sample.id = "task_00000000000000000000000000000004".into();
+        sample.fields.remove("winCandidate");
+        sample.fields.insert("reportRevision".into(), number(1));
+        sample.fields.insert("second_look_of".into(), s(TASK));
+        sample.fields.insert("sampleReview".into(), s("pass-id"));
+        original.fields.insert(
+            "reviews".into(),
+            JsonValue::Array(vec![JsonValue::Object(
+                [
+                    ("id".into(), s("pass-id")),
+                    ("reportRevision".into(), number(2)),
+                    ("verdict".into(), s("PASS")),
+                    ("reviewedOid".into(), s(TIP)),
+                ]
+                .into(),
+            )]),
+        );
+        let source = candidate_report(&sample, |id| {
+            assert_eq!(id, TASK);
+            Ok(original.clone())
+        })
+        .unwrap();
+        let candidate = WindowsReviewCandidate::from_report(PROJECT, &source).unwrap();
+        assert_eq!(candidate.task, TASK);
+        assert_eq!(candidate.revision, 2);
+        for key in [
+            "tip",
+            "sampleReview",
+            "base",
+            "assignee",
+            "projectId",
+            "second_look_of",
+        ] {
+            let mut moved = sample.clone();
+            moved.fields.insert(key.into(), s("changed"));
+            assert!(
+                candidate_report(&moved, |_| Ok(original.clone())).is_err(),
+                "{key}"
+            );
         }
     }
 

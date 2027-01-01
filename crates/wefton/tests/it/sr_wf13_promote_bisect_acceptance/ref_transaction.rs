@@ -26,6 +26,7 @@ fn prepared(checked_out: bool) -> (Fixture, String, String) {
 #[test]
 fn real_iso_ref_transaction_bare_retries_after_killed_writer() {
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let (f, base, tip) = prepared(false);
@@ -62,6 +63,7 @@ fn real_iso_ref_transaction_bare_retries_after_killed_writer() {
 #[test]
 fn real_iso_ref_transaction_bare_reports_all_foreign_locks() {
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let (f, base, _) = prepared(false);
@@ -95,6 +97,7 @@ fn real_iso_ref_transaction_status_reports_promotion_running() {
     use std::io::Write as _;
 
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let (f, base, tip) = prepared(true);
@@ -224,6 +227,7 @@ fn wait_for_marker(marker: &Path, timeout: Duration) -> bool {
 #[test]
 fn real_iso_ref_transaction_timeout_cannot_publish_after_unchanged() {
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let (f, base, _) = prepared(true);
@@ -258,6 +262,7 @@ fn real_iso_ref_transaction_timeout_cannot_publish_after_unchanged() {
 #[test]
 fn real_iso_ref_transaction_lost_commit_reply_is_success() {
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     for checked_out in [true, false] {
@@ -287,6 +292,7 @@ fn real_iso_ref_transaction_lost_commit_reply_is_success() {
 #[test]
 fn real_iso_ref_transaction_published_checkout_replays_after_head_lock() {
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let (f, base, tip) = prepared(true);
@@ -324,6 +330,7 @@ fn real_iso_ref_transaction_published_checkout_replays_after_head_lock() {
 #[test]
 fn real_iso_ref_transaction_preserves_replaced_lock() {
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let (f, base, _) = prepared(true);
@@ -357,6 +364,7 @@ fn real_iso_ref_transaction_preserves_replaced_lock() {
 #[test]
 fn real_iso_ref_transaction_replay_settles_unknown_outcome() {
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     for kill_owner in [false, true] {

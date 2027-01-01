@@ -45,7 +45,9 @@ pub(crate) fn is_snapshot_payload_name(name: &str) -> bool {
     if is_transient_snapshot_name(name) {
         return false;
     }
-    if let Some(base) = parts.last_mut() {
+    if !is_checkout_file(name)
+        && let Some(base) = parts.last_mut()
+    {
         *base = snapshot_payload_basename(base);
     }
     match parts.as_slice() {
@@ -65,15 +67,24 @@ pub(crate) fn is_snapshot_payload_name(name: &str) -> bool {
     }
 }
 
-fn is_transient_snapshot_name(name: &str) -> bool {
+/// Files in a seat's checkout are project content. Names like Cargo.lock
+/// and fixtures ending in .new are ordinary files there, even before commit.
+fn is_checkout_file(name: &str) -> bool {
+    name.starts_with("worktrees/")
+        && name.split('/').nth(3).is_some()
+        && !super::create_snapshot::regenerable_backup_path(name)
+}
+
+pub(super) fn is_transient_snapshot_name(name: &str) -> bool {
     let base = name.rsplit('/').next().unwrap_or(name);
     base.ends_with("-wal")
         || base.ends_with("-shm")
-        || base.ends_with(".lock")
-        || base.ends_with(".tmp")
-        || base.ends_with(".new")
-        || base.ends_with(".cut")
         || base.contains(".restore-aside")
+        || (!is_checkout_file(name)
+            && (base.ends_with(".lock")
+                || base.ends_with(".tmp")
+                || base.ends_with(".new")
+                || base.ends_with(".cut")))
 }
 
 fn snapshot_payload_basename(base: &str) -> &str {

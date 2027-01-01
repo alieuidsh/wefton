@@ -49,7 +49,7 @@ impl SessionCoordinator {
             }
         }
         let check_login = self._retained_backend.is_some() && resource_claim.is_none();
-        let outcome = run_host_until_launch(
+        let mut outcome = run_host_until_launch(
             request,
             || {
                 let identity = host_resolution::resolve(
@@ -317,7 +317,7 @@ impl SessionCoordinator {
                                     ),
                                 );
                             }
-                            fresh_worktree::reset_for_fresh_turn(
+                            let reset = fresh_worktree::reset_for_fresh_turn(
                                 self,
                                 &request,
                                 identity,
@@ -464,7 +464,15 @@ impl SessionCoordinator {
                                     .insert("runtime_cleanup".into(), JsonValue::String(cleanup));
                             }
                             let (mut outcome, closed, unsettled) = match invoked {
-                                Ok((outcome, closed, unsettled)) => {
+                                Ok((mut outcome, closed, unsettled)) => {
+                                    if let Some((moved_to, show_command)) =
+                                        reset.moved_to.zip(reset.show_command)
+                                    {
+                                        outcome.notices.push(wefton_feature_ports::sessions::SessionHostNotice::WorktreeMoved {
+                                            moved_to,
+                                            show_command,
+                                        });
+                                    }
                                     (Ok(outcome), closed, unsettled)
                                 }
                                 Err(error) => (Err(error), None, None),
@@ -529,7 +537,7 @@ impl SessionCoordinator {
             },
         )?;
         if claim.is_none() {
-            host_poll::poll_more_turns(self, request)?;
+            host_poll::poll_more_turns(self, request, &mut outcome)?;
         }
         Ok(outcome)
     }
@@ -635,8 +643,9 @@ impl wefton_feature_ports::sessions::SessionService for SessionCoordinator {
             scoped.agent = identity.agent_id;
         }
         let request = &scoped;
-        if let Some(result) = stall_dispatch::run_queued_by_run_id(self, request)? {
-            return host_poll::poll_more_turns(self, request).map(|()| result);
+        if let Some(mut result) = stall_dispatch::run_queued_by_run_id(self, request)? {
+            host_poll::poll_more_turns(self, request, &mut result)?;
+            return Ok(result);
         }
         if let Some(result) = stall_dispatch::run_next_bound(self, request)? {
             return Ok(result);

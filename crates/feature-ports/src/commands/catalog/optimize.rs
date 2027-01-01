@@ -31,7 +31,7 @@ pub(super) const GROUP: GroupSpec = GroupSpec {
     windows: WindowsRoute::Native,
     windows_listed: true,
     routes: &[
-        RouteSpec::new("optimize", OPTIMIZE).positional("<configure|status|stop|resume|release>").about("configure, status, stop, resume or release (experimental) / 設定、狀態、停止、繼續或解除暫停（實驗中）"),
+        RouteSpec::new("optimize", OPTIMIZE).positional("<configure|status|stats|stop|resume|release>").about("configure, status, review stats, stop, resume or release (experimental) / 設定、狀態、審查統計、停止、繼續或解除暫停（實驗中）"),
         RouteSpec::new("optimize report", OPTIMIZE_REPORT).about("compare task outcomes by tier / 按任務等級比較成果"),
     ],
 };

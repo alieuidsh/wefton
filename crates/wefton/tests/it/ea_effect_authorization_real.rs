@@ -840,6 +840,45 @@ fn ea_effect_suspension_invalidates_an_issued_run_and_only_a_person_can_resume()
 // The installed command must not acquire a second way to send around the
 // guarded dispatcher. Include new production modules, even in new crates.
 // A new transport adapter needs an explicit review of its callers here.
+//
+/// Byte end of the guard call starting at `call`: the offset just past the
+/// `)` matching its opening `(`. Runs on whitespace-stripped source, so
+/// only string skipping applies (a stripped line comment has no end).
+fn turn_start_call_end(src: &str, call: usize) -> usize {
+    let bytes = src.as_bytes();
+    let open = src[call..].find('(').expect("call has args") + call;
+    let mut depth = 0usize;
+    let mut i = open;
+    let mut string = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if string {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => string = true,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    panic!("unbalanced call at {call}")
+}
+
 #[test]
 fn ea_effect_suspension_every_vendor_entry_has_a_start_guard() {
     use std::io::Read;
@@ -952,7 +991,28 @@ fn ea_effect_suspension_every_vendor_entry_has_a_start_guard() {
                 "sessions/src/session_command/host_launch.rs" => {
                     &[".open_runtime(", ".resume_runtime(", gate]
                 }
-                "sessions/src/session_command/host_retained.rs" => &["backend.spawn(", gate],
+                "sessions/src/session_command/host_retained.rs" => {
+                    // Order, not co-occurrence: the spawn must run after the
+                    // pre-check closes and before the re-check opens, inside
+                    // neither guard. Counting the three strings stays green
+                    // when the spawn moves out of order, so pin the shape.
+                    let gates: Vec<_> = src.match_indices(gate).map(|(at, _)| at).collect();
+                    let spawn = src.find("backend.spawn(").unwrap();
+                    assert_eq!(
+                        gates.len(),
+                        2,
+                        "attach keeps a pre-check and a post-spawn re-check"
+                    );
+                    assert!(
+                        gates[0] < spawn && spawn < gates[1],
+                        "spawn must sit between the two start guards in {relative}"
+                    );
+                    assert!(
+                        turn_start_call_end(&src, gates[0]) < spawn,
+                        "spawn must sit outside the pre-check, not under the lock, in {relative}"
+                    );
+                    &["backend.spawn(", gate, gate]
+                }
                 "sessions/src/session_command/host_turn.rs" => {
                     assert!(src.contains("journal.guard(") && src.contains("Some(guard),"));
                     &["dispatch_supervised_observed("]

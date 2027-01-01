@@ -242,6 +242,7 @@ impl Gate {
             let results = run_checks(
                 executor,
                 &RunChecksRequest {
+                    hidden: None,
                     space_id: self.leader.clone(),
                     root: path.into(),
                     temp_parent: self.temp_parent.clone(),
@@ -607,6 +608,7 @@ mod tests {
             infra_error,
             stdout_tail: None,
             stderr_tail: None,
+            hidden: None,
             output_truncated: false,
             source_hash: None,
             applied: None,

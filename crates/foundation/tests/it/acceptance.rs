@@ -630,3 +630,11 @@ fn f2_new_id_distinct_values() {
         .collect();
     assert_eq!(ids.len(), 1000);
 }
+
+#[test]
+// gitrepo-reviewed: listjoin_person_argument_a
+fn listjoin_person_argument_a() {
+    let path = std::path::Path::new("/listjoin-person-a");
+    let repo = wefton_foundation::git_repo::GitRepo::person_argument(path);
+    assert_eq!(repo.known_source(), Some(path));
+}

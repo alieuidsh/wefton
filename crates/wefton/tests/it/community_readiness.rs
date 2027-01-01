@@ -41,6 +41,90 @@ fn run_json(cmd: &mut Command) -> Value {
     serde_json::from_slice(&output.stdout).expect("status speaks JSON")
 }
 
+fn terminal_status(home: &Path, data: &Path) -> String {
+    let mut cmd = wefton_testkit::command_from("/usr/bin/script");
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("WEFTON_LANG", "en")
+        .env("WEFTON_RUNNER_AUTO_START", "0")
+        .env("CLI", env!("CARGO_BIN_EXE_wefton"))
+        .env("DATA", data)
+        .args([
+            "-qefc",
+            r#"exec "$CLI" status --data-dir "$DATA""#,
+            "/dev/null",
+        ]);
+    let output = crate::harness::ext::run_command_timeout(&mut cmd, Duration::from_secs(30))
+        .expect("terminal status");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn status_human_before_setup_names_the_missing_default_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let mut cmd = command(Path::new(env!("CARGO_BIN_EXE_wefton")), home.path());
+    cmd.args(["status", "--human"]);
+    let output =
+        crate::harness::ext::run_command_timeout(&mut cmd, Duration::from_secs(30)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let expected = home.path().join(".local/share/wefton");
+    assert!(text.contains(expected.to_str().unwrap()), "{text}");
+    assert_eq!(text.matches("wefton setup").count(), 1, "{text}");
+    assert!(!expected.exists());
+}
+
+#[test]
+fn terminal_status_shows_the_same_suspension_and_resume_as_json() {
+    use wefton_foundation::core_error::JsonValue;
+    use wefton_state_ports::store::{InsertRecord, StorePort};
+    use wefton_storage::st_store::{FileStoreOptions, open_file_store};
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("paused project");
+    fs::create_dir(&data).unwrap();
+    open_file_store(FileStoreOptions {
+        dir: data.clone(),
+        lock_timeout: Duration::from_secs(10),
+        max_cache_bytes: 0,
+    })
+    .insert(
+        "effect-authorization",
+        &InsertRecord {
+            id: "current".into(),
+            fields: [
+                ("suspended".into(), JsonValue::Bool(true)),
+                (
+                    "suspendedBy".into(),
+                    JsonValue::String("human:tester".into()),
+                ),
+                (
+                    "suspendedAt".into(),
+                    JsonValue::String("2026-12-30T12:00:00Z".into()),
+                ),
+            ]
+            .into(),
+        },
+    )
+    .unwrap();
+    let status = run(
+        Path::new(env!("CARGO_BIN_EXE_wefton")),
+        home.path(),
+        &data,
+        &["status"],
+    );
+    let resume = status["next"].as_str().unwrap();
+    assert!(resume.contains("resume-effects") && resume.contains("paused project"));
+    let text = terminal_status(home.path(), &data);
+    assert!(
+        text.contains("suspended") && text.contains("human:tester"),
+        "{text}"
+    );
+    assert_eq!(text.matches(resume).count(), 1, "{text}");
+    assert!(!text.contains("Next: wefton setup"), "{text}");
+}
+
 #[test]
 fn real_iso_community_login_moves_readiness_forward() {
     let temp = tempfile::tempdir().unwrap();
@@ -272,6 +356,11 @@ fn real_iso_status_says_not_tried_before_any_turn() {
         serde_json::json!(["sandbox", "sign_in"]),
         "{status}"
     );
+    let screen = terminal_status(&home, &data);
+    assert!(
+        screen.contains("Not tried yet") && !screen.contains("Ready."),
+        "{screen}"
+    );
     assert!(
         status["next"]
             .as_str()
@@ -293,6 +382,34 @@ fn real_iso_status_says_not_tried_before_any_turn() {
     let projects = store(data.clone()).list_page("projects", "", 2).unwrap();
     assert_eq!(projects.len(), 1);
     let project = store(data.join("projects").join(&projects[0].id));
+    // One proven reply followed by an unanswered turn is no longer
+    // ready, but the human status must not say nobody ever tried.
+    for (id, at, early) in [
+        ("answered", "2026-12-28T00:00:01Z", false),
+        ("unanswered", "2026-12-28T00:00:02Z", true),
+    ] {
+        project
+            .insert(
+                "settled-replies",
+                &InsertRecord {
+                    id: id.into(),
+                    fields: std::collections::BTreeMap::from([
+                        ("settled_at".into(), JsonValue::String(at.into())),
+                        ("early".into(), JsonValue::Bool(early)),
+                    ]),
+                },
+            )
+            .unwrap();
+    }
+    let mut cmd = command(cli, &home);
+    cmd.args(["status", "--human", "--data-dir"]).arg(&data);
+    let output =
+        super::harness::ext::run_command_timeout(&mut cmd, Duration::from_secs(30)).unwrap();
+    let human = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && human.contains("Not ready / 尚未就緒"),
+        "{output:?}"
+    );
     for index in 0..2100 {
         project
             .insert(

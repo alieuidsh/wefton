@@ -430,6 +430,16 @@ pub(super) fn record_reply_delivery_failure(
     at: &str,
     turn_id: &str,
 ) -> Result<(), RecordFailure> {
+    write_row(
+        store,
+        ids,
+        REPLY_DELIVERY,
+        delivery_failure(ids, at, turn_id).fields,
+    )
+    .map_err(|error| RecordFailure::row(REPLY_DELIVERY, error))
+}
+
+fn delivery_failure(ids: &RunIds, at: &str, turn_id: &str) -> InsertRecord {
     let mut fields = common(
         ids,
         REPLY_DELIVERY,
@@ -439,8 +449,23 @@ pub(super) fn record_reply_delivery_failure(
         "reply_delivery_failed",
     );
     fields.insert("turnId".into(), text(turn_id));
-    write_row(store, ids, REPLY_DELIVERY, fields)
-        .map_err(|error| RecordFailure::row(REPLY_DELIVERY, error))
+    InsertRecord {
+        id: row_id(ids, REPLY_DELIVERY),
+        fields,
+    }
+}
+
+pub(super) fn undeliverable_turn(
+    ids: &RunIds,
+    at: &str,
+    turn_id: &str,
+) -> Result<wefton_state_ports::store::AuditedChange, WeftonError> {
+    let mut record = delivery_failure(ids, at, turn_id);
+    bound_row(&mut record.fields)?;
+    Ok(wefton_state_ports::store::AuditedChange::Insert {
+        collection: COLLECTION.to_owned(),
+        record,
+    })
 }
 
 fn lower_debug(value: &impl std::fmt::Debug) -> String {

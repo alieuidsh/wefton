@@ -7,6 +7,28 @@ fn put(path: &Path, text: &str) {
 }
 
 #[test]
+fn uninstall_explains_why_the_program_stays_in_the_selected_language() {
+    use wefton_cli::cli_output::Language;
+    let mut plan = Plan::default();
+    plan.program(Path::new("/copy"), Path::new("/data"))
+        .unwrap();
+    for (language, expected) in [
+        (
+            Language::En,
+            "Left alone: /copy (not recorded by install.sh, or changed since)",
+        ),
+        (
+            Language::ZhTw,
+            "保留不動： /copy (install.sh 未記錄此程式，或程式在安裝後已變更)",
+        ),
+    ] {
+        let mut out = Vec::new();
+        show_left(&plan, language, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().trim(), expected);
+    }
+}
+
+#[test]
 fn a_moved_or_hand_made_mark_proves_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -632,6 +654,7 @@ fn real_iso_a_sandboxed_child_is_passed_over() {
     // against a folder nobody uses, so only this test's own child can
     // appear.
     if !sandbox_available() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let root = tempfile::tempdir().unwrap();

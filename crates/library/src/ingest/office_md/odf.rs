@@ -380,11 +380,14 @@ fn extract_ods_stream(
                             .max(1);
                         cell_attr_val = attr_value(attrs, "office:value");
                     }
-                    ("text", "tab") if in_cell => {
-                        let _ = append_bounded(&mut cell_text, " ", MAX_CELL_TEXT_BYTES);
-                    }
-                    ("text", "line-break") if in_cell => {
-                        let _ = append_bounded(&mut cell_text, " ", MAX_CELL_TEXT_BYTES);
+                    ("text", "tab" | "line-break" | "s" | "p")
+                        if in_cell && !cell_text.is_empty() =>
+                    {
+                        let fits = append_bounded(&mut cell_text, " ", MAX_CELL_TEXT_BYTES);
+                        if !fits {
+                            size_capped.set(true);
+                            cap_hit.get_or_insert(CODE_CAP_SIZE);
+                        }
                     }
                     _ => {}
                 }
@@ -545,7 +548,7 @@ fn extract_odp_stream(
                     }
                     ("presentation", "notes") => in_notes = true,
                     ("text", "p") | ("text", "h") => para.clear(),
-                    ("text", "tab") => {
+                    ("text", "tab" | "s") => {
                         let _ = append_bounded(&mut para, " ", MAX_PARA_TEXT_BYTES);
                     }
                     ("text", "line-break") => {

@@ -512,7 +512,22 @@ pub(crate) fn collect_binding_for_turn(
             }
             stored
         }
-        None => crate::read_state::record_read(&query._read_state, binding, &read, now)?,
+        None => {
+            let (stored, taken) = crate::read_state::store_read(
+                &query._read_state,
+                binding,
+                &read,
+                now,
+                false,
+                None,
+                None,
+                None,
+            )?;
+            if !taken {
+                return Ok(stored);
+            }
+            stored
+        }
     };
     match ticket {
         Some(number) => {

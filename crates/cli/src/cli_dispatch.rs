@@ -26,27 +26,6 @@ pub fn scan_global_argv(
     Ok(selected)
 }
 
-fn help_command_word(argv: &[String]) -> Option<&str> {
-    let mut iter = argv.iter();
-    if argv.first().is_some_and(|s| s == "help") {
-        iter.next();
-    }
-    while let Some(arg) = iter.next() {
-        if arg == "--help" || arg == "-h" || arg == "help" {
-            continue;
-        }
-        if arg == "--data-dir" {
-            iter.next();
-            continue;
-        }
-        if arg.starts_with('-') {
-            continue;
-        }
-        return Some(arg.as_str());
-    }
-    None
-}
-
 /// The line under a usage refusal.
 const USAGE_HINT: &str = "run \"wefton --help\" for usage";
 
@@ -117,32 +96,14 @@ pub fn dispatch(
     let specs = _registry.commands();
     if help {
         let topic = crate::cli_help::help_topic(_argv);
-        // The topic stops at the first flag, so `--help <command>` leaves an
-        // empty topic. Fall back to the first positional word so a command
-        // hiding behind flag-first help is still validated.
-        let candidate = help_command_word(_argv).or_else(|| topic.first().map(String::as_str));
+        let candidate = topic.first().map(String::as_str);
         let known = candidate.is_none_or(|word| {
             specs
                 .iter()
                 .any(|spec| spec.group.split_whitespace().next() == Some(word))
         });
         if known {
-            // `--help <command>` leaves `topic` empty because the topic stops
-            // at the first flag; render that command's help instead of the
-            // full usage list.
-            let fallback;
-            let resolved: &[String] = if topic.is_empty() {
-                match candidate {
-                    Some(word) => {
-                        fallback = vec![word.to_owned()];
-                        &fallback
-                    }
-                    None => &topic,
-                }
-            } else {
-                &topic
-            };
-            let text = crate::cli_help::help_text(_registry, resolved, lang.clone());
+            let text = crate::cli_help::help_text(_registry, &topic, lang.clone());
             _stdout.write_all(text.as_bytes()).map_err(sink_error)?;
             return Ok(ExitCode::Success);
         }
@@ -183,12 +144,23 @@ pub fn dispatch(
         return Ok(ExitCode::UsageError);
     };
     if command.starts_with('-') && command != "--version" && command != "-v" {
-        let example =
-            wefton_foundation::next_command::PrintedCommand::wefton(&["status"]).arg(command);
-        let message = format!("{command} must come after the command word, for example: {example}");
+        // An arbitrary leading option may require a value or not belong
+        // to status at all. Demonstrate the order with a valid read.
+        let flag = command.split('=').next().unwrap_or(command);
+        let example = wefton_foundation::next_command::PrintedCommand::wefton(&["status"])
+            .arg(if flag == "--human" {
+                "--human"
+            } else {
+                "--json"
+            })
+            .opt_flag(
+                "data-dir",
+                selected.as_deref().and_then(std::path::Path::to_str),
+            );
+        let message = format!("{flag} must come after the command word, for example:");
         writeln!(
             _stderr,
-            "error: {}\n{}",
+            "error: {} {example}\n{}",
             human(json, &message, || text_table::localize("", &message)),
             human(json, USAGE_HINT, || text_table::localize("", USAGE_HINT)),
         )

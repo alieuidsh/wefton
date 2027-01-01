@@ -125,9 +125,12 @@ fn launch_identity_over(
             .and_then(|project| get(project, key, false))
             .or_else(|| get(Path::new("/"), key, true))
     };
-    match (setting("user.name"), setting("user.email")) {
-        (Some(name), Some(email)) => GitIdentity { name, email },
-        _ => wefton_identity(agent),
+    if let Some(name) = setting("user.name")
+        && let Some(email) = setting("user.email")
+    {
+        GitIdentity { name, email }
+    } else {
+        wefton_identity(agent)
     }
 }
 
@@ -1841,6 +1844,7 @@ mod worker_source_tests {
     use super::*;
 
     #[test]
+    // gitrepo-reviewed: source_validation_rejects_changed_head_and_redirected_git_environment
     fn source_validation_rejects_changed_head_and_redirected_git_environment() {
         let dir = std::env::temp_dir().join(format!(
             "wefton-worker-source-{}-{}",
@@ -2118,8 +2122,14 @@ pub fn create_private_git_copy(
         // The destination is wefton's own fresh folder, held by the filling guard
         // below: case (d), no known folder needed. The source keeps the caller's value.
         let fresh = wefton_foundation::git_repo::GitRepo::wefton_made();
+        // A local fetch needs the source repository's object format, even for depth one.
+        let object_format = match expected.head.len() {
+            40 => "--object-format=sha1",
+            64 => "--object-format=sha256",
+            _ => return Err(invalid()),
+        };
         for args in [
-            vec!["init", "-q"],
+            vec!["init", "-q", object_format],
             vec!["fetch", "--depth", "1", "--", repo, &expected.head],
             vec!["checkout", "--detach", "FETCH_HEAD"],
         ] {
@@ -2229,6 +2239,7 @@ mod launch_identity_tests {
     }
 
     #[test]
+    // gitrepo-reviewed: a_linked_worktree_and_a_forged_tree_both_commit_as_the_project_says
     fn a_linked_worktree_and_a_forged_tree_both_commit_as_the_project_says() {
         if !crate::host_git::bubblewrap_usable() {
             eprintln!("SKIP launch identity: bwrap is not installed");
@@ -2305,6 +2316,7 @@ mod launch_identity_tests {
     /// R8 identity: the project is a linked worktree, and the launch identity is read
     /// from its verified settings through the record value.
     #[test]
+    // gitrepo-reviewed: linked_project_identity_is_read_through_the_record_value
     fn linked_project_identity_is_read_through_the_record_value() {
         let root =
             std::env::temp_dir().join(format!("wefton-launch-id-linked-{}", std::process::id()));
@@ -2338,6 +2350,27 @@ mod launch_identity_tests {
     }
 
     #[test]
+    fn email_alone_leaves_both_fields_to_the_worker_identity() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".gitconfig"),
+            "[user]\nemail = a@example.invalid\n",
+        )
+        .unwrap();
+        let env = [
+            ("HOME".into(), home.path().to_str().unwrap().to_owned()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ]
+        .into();
+        let fresh = wefton_foundation::git_repo::GitRepo::wefton_made();
+        assert_eq!(
+            launch_identity_over(env, &fresh, "agent_1"),
+            wefton_execution_ports::git_identity::wefton_identity("agent_1")
+        );
+    }
+
+    #[test]
+    // gitrepo-reviewed: persons_own_settings_are_read_without_a_repository
     fn persons_own_settings_are_read_without_a_repository() {
         if !crate::host_git::bubblewrap_usable() {
             eprintln!("SKIP launch identity: bwrap is not installed");
@@ -2404,6 +2437,7 @@ mod seat_known_tests {
     /// cannot affect construction: the constructors take stored values, never content.
     #[cfg(unix)]
     #[test]
+    // gitrepo-reviewed: constructors_ignore_hostile_worktree_content
     fn constructors_ignore_hostile_worktree_content() {
         use wefton_foundation::git_repo::{GitRepoCase, VerifiedGitFolder};
         let root = std::env::temp_dir().join(format!("wefton-r8-fifo-{}", std::process::id()));
@@ -2480,6 +2514,7 @@ mod seat_known_tests {
     // A seat's worktree works through the production entry: with the project's known folder
     // git answers as outside; without it the command is refused, naming the folder.
     #[test]
+    // gitrepo-reviewed: seat_worktree_runs_git_with_the_known_folder
     fn seat_worktree_runs_git_with_the_known_folder() {
         let outside = root("seat");
         let main = outside.join("main");

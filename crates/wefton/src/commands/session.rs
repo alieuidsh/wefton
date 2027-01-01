@@ -585,6 +585,9 @@ pub(crate) mod recovery {
             }
         };
         results.retain(|result| {
+            if wefton_sessions::sessions::recovery_provider::unidentified_evidence(result) {
+                return true;
+            }
             !result.items.iter().any(|item| {
                 released.iter().any(|r| {
                     field(r, "work") == Some(&item.work_identity_ref)

@@ -4534,6 +4534,7 @@ fn join_refusals_ask_twice_then_tell_the_leader_once() {
     let asks = inbox(&rig.state, "a1");
     assert_eq!(asks.len(), 1, "the first refusal asks again at once");
     assert_eq!(message_kind(&asks[0]), "worker_completion");
+    assert!(message_text(&asks[0]).contains("手動解決衝突並執行 CHECKS"));
     assert!(
         message_text(&asks[0]).contains(&redo),
         "the ask carries the full redo command: {}",
@@ -4681,6 +4682,7 @@ fn join_refusals_ask_twice_then_tell_the_leader_once() {
     assert_eq!(notices.len(), 1, "the leader hears the third refusal once");
     assert_eq!(message_kind(&notices[0]), "worker_report_unregistered");
     assert!(message_text(&notices[0]).contains("合併遭拒絕"));
+    assert!(message_text(&notices[0]).contains("手動解決衝突並執行 CHECKS"));
     assert!(
         message_text(&notices[0]).contains(&redo),
         "the leader hears the complete command: {}",
@@ -6219,6 +6221,37 @@ impl wefton_feature_ports::review::ReviewService for ReviewerFaultStub {
     ) -> Result<JsonValue, WeftonError> {
         Err(failure(ErrorCode::Unsupported, "assign_review"))
     }
+    fn record_review_checked(
+        &self,
+        task_id: &str,
+        actor: &str,
+        reviewer: &str,
+        verdict: &str,
+        summary: Option<&str>,
+        request: Option<&str>,
+    ) -> Result<wefton_feature_ports::FilingOutcome, WeftonError> {
+        if self.code.load(Ordering::SeqCst) == u8::MAX - 1 {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            return Err(WeftonError {
+                code: ErrorCode::InvalidInput,
+                message: "Finding field `evidence_ref` is required / 必須提供 `evidence_ref`"
+                    .into(),
+                details: [(
+                    "reason".into(),
+                    JsonValue::String("invalid_finding_evidence_ref".into()),
+                )]
+                .into(),
+            });
+        }
+        if self.code.load(Ordering::SeqCst) == u8::MAX && verdict == "PASS" {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            return Ok(wefton_feature_ports::FilingOutcome::Refused {
+                reason: "review_repair_scope".into(),
+            });
+        }
+        self.record_review(task_id, actor, reviewer, verdict, summary, request)
+            .map(wefton_feature_ports::FilingOutcome::Filed)
+    }
     fn record_review(
         &self,
         task_id: &str,
@@ -6484,6 +6517,237 @@ fn seed_reviewer_state(state: &run_host_launch_support::State) {
             },
         )
         .unwrap();
+}
+
+#[test]
+fn named_report_refusal_replay_keeps_one_notice_per_recipient_after_reassignment() {
+    let rig = kept_setup(FAULT_DISK);
+    let state = &rig.rig.state;
+    seed_reviewer_state(state);
+    let store = &state.project;
+    store
+        .update("turn-intents", "turn_rev", None, &mut |row| {
+            row.fields.insert(
+                "reply".into(),
+                JsonValue::String(format!("TASK_REPORT t1: COMPLETE tip={K_T1} done")),
+            );
+            Ok(None)
+        })
+        .unwrap();
+    let intent = store.get("turn-intents", "turn_rev").unwrap().unwrap();
+    for holder in ["worker1", "worker2"] {
+        store
+            .update("tasks", "t1", None, &mut |row| {
+                row.fields
+                    .insert("assignee".into(), JsonValue::String(holder.into()));
+                // The reviewer seed leaves t1 REPORTED, which refuses the
+                // replay's sends; the refused-report replay needs an open task.
+                row.fields
+                    .insert("state".into(), JsonValue::String("IN_PROGRESS".into()));
+                Ok(None)
+            })
+            .unwrap();
+        if holder == "worker2" {
+            store
+                .insert(
+                    "turn-intents",
+                    &InsertRecord {
+                        id: intent.id.clone(),
+                        fields: intent.fields.clone(),
+                    },
+                )
+                .unwrap();
+        }
+        kept_sweep_at(&rig, 60_000);
+        assert!(kept_intents(state).is_empty(), "{:?}", kept_intents(state));
+        for recipient in ["a1", "lead"] {
+            let notices = kept_inbox(state, recipient)
+                .into_iter()
+                .filter(|row| row.id != "req1")
+                .collect::<Vec<_>>();
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(
+                matches!(notices[0].fields.get("body"), Some(JsonValue::Object(body))
+                if body.get("kind") == Some(&JsonValue::String("report_not_registered".into()))
+                && matches!(body.get("text"), Some(JsonValue::String(t)) if t.contains("worker1")))
+            );
+        }
+    }
+}
+
+#[test]
+fn refused_scope_pass_asks_the_bound_reviewer_once_on_replay() {
+    let rig = kept_setup(FAULT_DISK);
+    let state = &rig.rig.state;
+    seed_reviewer_state(state);
+    let store = &state.project;
+    store
+        .update("tasks", "t1", None, &mut |row| {
+            row.fields.remove("reviews");
+            row.fields
+                .insert("assignee".into(), JsonValue::String("worker".into()));
+            Ok(None)
+        })
+        .unwrap();
+    store
+        .update("messages", "req1", None, &mut |row| {
+            row.fields
+                .insert("from".into(), JsonValue::String("lead".into()));
+            Ok(None)
+        })
+        .unwrap();
+    let intent = store.get("turn-intents", "turn_rev").unwrap().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let session = reviewer_kept_setup(
+        state.clone(),
+        rig.rig.owner.clone(),
+        rig.faults.clone(),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU8::new(u8::MAX)),
+        calls.clone(),
+        rig.rig.clock.clone(),
+    );
+    rig.rig.clock.millis.store(60_000, Ordering::SeqCst);
+    for replay in [false, true] {
+        if replay {
+            store
+                .insert(
+                    "turn-intents",
+                    &InsertRecord {
+                        id: intent.id.clone(),
+                        fields: intent.fields.clone(),
+                    },
+                )
+                .unwrap();
+        }
+        session.register_pending_reports("p1").unwrap();
+        assert!(kept_intents(state).is_empty(), "{:?}", kept_intents(state));
+        let questions = kept_inbox(state, "a1")
+            .into_iter()
+            .filter(|row| row.id != "req1")
+            .collect::<Vec<_>>();
+        assert_eq!(questions.len(), 1, "{questions:?}");
+        let fields = &questions[0].fields;
+        assert_eq!(
+            fields.get("correlation_id"),
+            Some(&JsonValue::String("req1".into()))
+        );
+        assert!(matches!(fields.get("body"), Some(JsonValue::Object(body))
+            if body.get("kind") == Some(&JsonValue::String("verdict_correction".into()))
+            && matches!(body.get("text"), Some(JsonValue::String(t)) if t.contains("Restore") && t.contains("FAIL"))));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn invalid_part_finding_asks_once_names_field_and_waits_for_changed_answer() {
+    let rig = kept_setup(FAULT_DISK);
+    let state = &rig.rig.state;
+    seed_reviewer_state(state);
+    let store = &state.project;
+    store
+        .update("tasks", "t1", None, &mut |row| {
+            row.fields.remove("reviews");
+            row.fields
+                .insert("assignee".into(), JsonValue::String("worker".into()));
+            row.fields.insert(
+                "reviewPartsRevision".into(),
+                JsonValue::Number(JsonNumber::Unsigned(1)),
+            );
+            let copy = row.fields["reviewCopy"].clone();
+            let part = JsonValue::Object(
+                [
+                    ("area".into(), JsonValue::String("docs".into())),
+                    ("reviewer".into(), JsonValue::String("a1".into())),
+                    ("request".into(), JsonValue::String("req1".into())),
+                    ("copy".into(), copy),
+                ]
+                .into(),
+            );
+            let mut other = match part.clone() {
+                JsonValue::Object(p) => p,
+                _ => unreachable!(),
+            };
+            other.insert("reviewer".into(), JsonValue::String("a2".into()));
+            other.insert("request".into(), JsonValue::String("req2".into()));
+            row.fields.insert(
+                "reviewParts".into(),
+                JsonValue::Object(
+                    [("p1".into(), part), ("p2".into(), JsonValue::Object(other))].into(),
+                ),
+            );
+            Ok(None)
+        })
+        .unwrap();
+    store
+        .update("messages", "req1", None, &mut |row| {
+            row.fields
+                .insert("from".into(), JsonValue::String("lead".into()));
+            Ok(None)
+        })
+        .unwrap();
+    let intent = store.get("turn-intents", "turn_rev").unwrap().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let code = Arc::new(AtomicU8::new(u8::MAX - 1));
+    let session = reviewer_kept_setup(
+        state.clone(),
+        rig.rig.owner.clone(),
+        rig.faults.clone(),
+        Arc::new(AtomicBool::new(false)),
+        code.clone(),
+        calls.clone(),
+        rig.rig.clock.clone(),
+    );
+    rig.rig.clock.millis.store(60_000, Ordering::SeqCst);
+    for replay in [false, true, true] {
+        if replay {
+            store
+                .insert(
+                    "turn-intents",
+                    &InsertRecord {
+                        id: intent.id.clone(),
+                        fields: intent.fields.clone(),
+                    },
+                )
+                .unwrap();
+        }
+        session.register_pending_reports("p1").unwrap();
+        assert!(kept_intents(state).is_empty());
+    }
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "unchanged invalid answer is not retried"
+    );
+    let questions = kept_inbox(state, "a1")
+        .into_iter()
+        .filter(|r| r.id != "req1")
+        .collect::<Vec<_>>();
+    assert_eq!(questions.len(), 1);
+    assert!(
+        matches!(questions[0].fields.get("body"), Some(JsonValue::Object(body))
+        if matches!(body.get("text"), Some(JsonValue::String(t)) if t.contains("evidence_ref")))
+    );
+    let task = store.get("tasks", "t1").unwrap().unwrap();
+    assert!(wefton_feature_ports::review_intake_failure::current(&task.fields).is_some());
+    code.store(0, Ordering::SeqCst);
+    let mut corrected = intent.fields.clone();
+    for field in ["reply", "finalAnswer"] {
+        if let Some(JsonValue::String(reply)) = corrected.get_mut(field) {
+            reply.push_str(" corrected evidence");
+        }
+    }
+    store
+        .insert(
+            "turn-intents",
+            &InsertRecord {
+                id: intent.id,
+                fields: corrected,
+            },
+        )
+        .unwrap();
+    session.register_pending_reports("p1").unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "changed answer is tried");
 }
 
 /// Table test: every step of the way (refusal row, send, audit, verdict)

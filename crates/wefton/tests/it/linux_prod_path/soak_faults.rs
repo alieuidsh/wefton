@@ -393,27 +393,48 @@ fn real_iso_soak_fault_sleep() {
     assert!(pid > 1, "runner PID must name the child");
     let mut stat = fs::File::open(format!("/proc/{pid}/stat")).expect("open runner stat");
     let mut observe = || {
-        let until = std::time::Instant::now() + Duration::from_secs(60);
-        while std::time::Instant::now() < until {
-            stat.rewind().expect("rewind runner stat");
-            let mut line = String::new();
-            (&mut stat)
-                .take(4096)
-                .read_to_string(&mut line)
-                .expect("read runner stat");
-            let state = line
-                .rsplit_once(") ")
-                .and_then(|(_, rest)| rest.chars().next());
-            assert!(
-                !matches!(state, None | Some('Z' | 'X' | 'x')),
-                "runner left the observation"
-            );
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        stat.rewind().expect("rewind runner stat");
+        let mut line = String::new();
+        (&mut stat)
+            .take(4096)
+            .read_to_string(&mut line)
+            .expect("read runner stat");
+        let state = line
+            .rsplit_once(") ")
+            .and_then(|(_, rest)| rest.chars().next());
+        assert!(
+            !matches!(state, None | Some('Z' | 'X' | 'x')),
+            "runner left the observation"
+        );
     };
-    observe();
+    // Two completed rounds put the initial maintenance and the first
+    // idle interval behind us. Keep measuring a whole minute after that.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let store = project_reader(&fault.root);
+    loop {
+        observe();
+        let control = store
+            .get("runner-control", PROJECT)
+            .unwrap()
+            .expect("holder");
+        assert_eq!(control.fields["holder_pid"], number(u64::from(pid)));
+        if matches!(control.fields.get("holder_rounds_done"),
+            Some(JsonValue::Number(JsonNumber::Unsigned(n))) if *n >= 2)
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "runner did not warm up: {control:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let cpu_before = wefton_cpu_ms(&fault.root);
     let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        observe();
+        std::thread::sleep(Duration::from_secs(1));
+    }
     observe();
     let cpu_ms = wefton_cpu_ms(&fault.root).saturating_sub(cpu_before);
     let observed = started.elapsed().as_secs_f64();

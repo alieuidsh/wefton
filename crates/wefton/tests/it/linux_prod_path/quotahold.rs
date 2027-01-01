@@ -65,6 +65,10 @@ fn setup_leader(run: &mut Run) -> String {
 
 fn start_runner(run: &Run, actor: &str) {
     run.command(&["runner", "stop", "--project", PROJECT, "--actor", actor]);
+    launch_runner(run, actor);
+}
+
+fn launch_runner(run: &Run, actor: &str) {
     run.typed(&[
         "runner",
         "start",
@@ -197,12 +201,10 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
     );
     start_runner(&run, &actor);
 
+    // Give each role its own short real window, starting after seat setup.
+    // The reviewer window includes the Codex author's turn as well.
     // 1. WORKER: hold, notice (once, local time), status, restart while held, reset, one resume with half work.
-    let reset_worker = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 25;
+    let reset_worker = epoch_secs() + 12;
     let wtask = create_task(
         &run,
         &actor,
@@ -267,10 +269,11 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
     // Runner restart while held: hold survives, no second start before reset.
     let runs_before = run.rows("runs").len();
     run.typed(&["runner", "stop", "--project", PROJECT, "--actor", &actor]);
-    start_runner(&run, &actor);
+    launch_runner(&run, &actor);
     let hold_after = wait_for_muse_hold(&run, &actor);
     assert_eq!(hold_after["next_eligible_ms"].as_u64(), Some(expected_ms));
-    std::thread::sleep(Duration::from_secs(2));
+    run.wait_rounds(&actor, 4);
+    assert!(epoch_secs() < reset_worker, "missed the held window");
     assert_eq!(
         run.rows("runs").len(),
         runs_before,
@@ -295,23 +298,19 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
     );
 
     // 2. REVIEWER: hold, restart while held, reset, one resume.
-    let reset_rev = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 25;
+    // Author on Codex so cross-vendor rule lets Muse review it.
+    let ceng = spawn_seat(
+        &run,
+        &["--project", PROJECT, "--actor", &actor],
+        ["ceng", "worker", RUNTIME, MODEL, "low"],
+    );
+    let reset_rev = epoch_secs() + 16;
     let rtask = create_task(
         &run,
         &actor,
         &format!(
             "TIER: T2\nGOAL: Add size. QUOTAHOLD-FAIL-RESET:{reset_rev}\nENTRIES: textkit/size.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
-    );
-    // Author on Codex so cross-vendor rule lets Muse review it.
-    let ceng = spawn_seat(
-        &run,
-        &["--project", PROJECT, "--actor", &actor],
-        ["ceng", "worker", RUNTIME, MODEL, "low"],
     );
     run.typed(&[
         "agent",
@@ -346,7 +345,7 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
         Some(reset_rev * 1000)
     );
     run.typed(&["runner", "stop", "--project", PROJECT, "--actor", &actor]);
-    start_runner(&run, &actor);
+    launch_runner(&run, &actor);
     let _ = wait_for_muse_hold(&run, &actor);
     run.passed(&rtask);
     let after_r = status_json(&run, &actor);
@@ -358,11 +357,7 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
     );
 
     // 3. DISPATCHER: hold, restart while held, reset, one resume.
-    let reset_disp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 25;
+    let reset_disp = epoch_secs() + 12;
     let dtask = create_task(
         &run,
         &actor,
@@ -390,7 +385,7 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
         Some(reset_disp * 1000)
     );
     run.typed(&["runner", "stop", "--project", PROJECT, "--actor", &actor]);
-    start_runner(&run, &actor);
+    launch_runner(&run, &actor);
     let _ = wait_for_muse_hold(&run, &actor);
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
@@ -435,19 +430,98 @@ fn wait_for_codex_hold(run: &Run, actor: &str) -> serde_json::Value {
     panic!("openai.codex quota hold never appeared:\n{}", run.picture());
 }
 
-/// Rows of a host-store collection, for scheduler state the project store
-/// never sees (the held-quota-read claims, the step schedule). The store is
-/// opened directly, like the tests that own the schedule rows do.
-fn host_rows(run: &Run, collection: &str) -> Vec<String> {
-    use wefton_state_ports::store::StorePort;
-    let store =
-        wefton_storage::st_store::open_file_store(wefton_storage::st_store::FileStoreOptions {
+fn host_store(run: &Run) -> wefton_storage::st_store::FileStore {
+    wefton_storage::st_store::open_pinned_file_store(
+        &wefton_storage::st_must_exist::pin_data_dir(&run.root).unwrap(),
+        wefton_storage::st_store::FileStoreOptions {
             dir: run.root.clone(),
-            lock_timeout: std::time::Duration::from_secs(5),
+            lock_timeout: Duration::from_secs(5),
             max_cache_bytes: 0,
-        });
-    match store.list(collection, &|_| true) {
-        Ok(rows) => rows
+        },
+    )
+}
+
+const SCHEDULE: &str = "runner-runtime-schedule";
+const STEP: &str = "held-quota-read";
+
+/// A retry marker means the effects of the pass may still be in flight.
+fn wait_quota_pass(run: &Run, after: u64) {
+    let store = host_store(run);
+    let _reader = store.hold_read_connection();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let row = store.get(SCHEDULE, STEP).unwrap();
+        if row.as_ref().is_some_and(|row| {
+            row.version > after
+                && row.fields.contains_key("last_ok")
+                && !row.fields.contains_key("retry_at")
+        }) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "quota pass never settled: {row:?}\n{}",
+            run.picture()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Age only the daemon's one-minute maintenance cadence. The durable pool
+/// claim, vendor deadline, probe timeout and wake all use the real clock.
+/// Serialize with the daemon exactly as two maintenance passes would.
+fn make_quota_pass_due(run: &Run, interrupted: bool) -> u64 {
+    let store = host_store(run);
+    let lock = store
+        .acquire_file_lock(
+            &run.root.join("locks/runner-host-maintenance.lock"),
+            &wefton_state_ports::store::default_lock_options(),
+        )
+        .unwrap();
+    let changed = store
+        .update(SCHEDULE, STEP, None, &mut |row| {
+            assert_eq!(row.fields.contains_key("retry_at"), interrupted, "{row:?}");
+            for name in ["last_ok", "retry_at"] {
+                if name == "retry_at" && !interrupted {
+                    continue;
+                }
+                let Some(JsonValue::Number(JsonNumber::Unsigned(at))) = row.fields.get_mut(name)
+                else {
+                    panic!("missing maintenance time {name}: {row:?}");
+                };
+                *at -= 60_000;
+            }
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    lock.release().unwrap();
+    changed.value.version
+}
+
+/// A second pass while still held must not even rewrite the claim under
+/// the same ID. Counting the rows alone would miss such a second probe.
+fn check_no_reprobe(run: &Run, reset: u64, interrupted: bool) {
+    use wefton_state_ports::store::Bounded;
+    let store = host_store(run);
+    let claim = || {
+        let Bounded::Complete(mut claims) = store.list_bounded(STEP, &|_| true, 1, 2).unwrap()
+        else {
+            panic!("more than one probe claim");
+        };
+        claims.pop().expect("the probe claimed its pool")
+    };
+    let before = claim();
+    wait_quota_pass(run, make_quota_pass_due(run, interrupted));
+    assert!(epoch_secs() < reset, "the second pass missed the hold");
+    assert_eq!(claim(), before, "the daemon probed twice");
+}
+
+fn host_rows(run: &Run, collection: &str) -> Vec<String> {
+    let store = host_store(run);
+    use wefton_state_ports::store::Bounded;
+    match store.list_bounded(collection, &|_| true, 64, 64) {
+        Ok(Bounded::Exceeded { .. }) => panic!("too many {collection} rows"),
+        Ok(Bounded::Complete(rows)) => rows
             .iter()
             .map(|row| format!("{} {:?}", row.id, row.fields))
             .collect(),
@@ -678,22 +752,7 @@ fn real_iso_quotahold_codex_early_vendor_reset_frees_pool() {
     // The daemon's first maintenance pass settles the slow first round
     // before the turn is asked, so the probe pass after the failure reads
     // room on its first try.
-    let settled = Instant::now() + Duration::from_secs(120);
-    loop {
-        let schedule = host_rows(&run, "runner-runtime-schedule");
-        if schedule
-            .iter()
-            .any(|row| row.starts_with("held-quota-read "))
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < settled,
-            "first maintenance pass never ran:\n{}",
-            run.picture()
-        );
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    wait_quota_pass(&run, 0);
     let task = create_task(
         &run,
         &actor,
@@ -727,6 +786,7 @@ fn real_iso_quotahold_codex_early_vendor_reset_frees_pool() {
         1,
         "exactly one QUOTA_WAIT notice to leader"
     );
+    make_quota_pass_due(&run, false);
     let deadline = Instant::now() + Duration::from_secs(150);
     while run.field("tasks", &task, "state").as_deref() != Some("REPORTED") {
         assert!(
@@ -771,24 +831,22 @@ fn real_iso_quotahold_codex_early_vendor_reset_frees_pool() {
     );
 }
 
-/// Bake the codex quota script with a probe that
-/// hangs `hang_secs`, start the runner, settle the first pass, ask one
-/// task and wait for its hold on `reset`. The first marked turn fails.
-fn start_codex_hold_with_hang(reset: u64, hang_secs: u64) -> (Run, String, String) {
+/// Hang beyond the real ten-second probe timeout. The same vendor can
+/// receive a usage read during setup, before a hold even exists.
+fn start_codex_hold_with_hang() -> (Run, String, String, u64) {
+    let hang_secs = 13;
     eprintln!("QUOTAHOLD2 real binary {}", env!("CARGO_BIN_EXE_wefton"));
     let vendor = VENDOR
-        .replace(
-            "QUOTAHOLD_CODEX_RESET = 0",
-            &format!("QUOTAHOLD_CODEX_RESET = {reset}"),
-        )
+        .replace("QUOTAHOLD_CODEX_RESET = 0", "QUOTAHOLD_CODEX_RESET = 1")
         .replace(
             "QUOTAHOLD_CODEX_PROBE_HANG = 0",
             &format!("QUOTAHOLD_CODEX_PROBE_HANG = {hang_secs}"),
         );
     assert!(
-        vendor.contains(&format!("QUOTAHOLD_CODEX_RESET = {reset}")),
-        "reset baked"
+        vendor.contains("QUOTAHOLD_CODEX_RESET = 1"),
+        "quota refusal enabled"
     );
+    assert!(vendor.contains(&format!("QUOTAHOLD_CODEX_PROBE_HANG = {hang_secs}")));
     let mut run = start_with_vendor(&vendor, None);
     let actor = setup_leader(&mut run);
     let worker = spawn_seat(
@@ -797,22 +855,8 @@ fn start_codex_hold_with_hang(reset: u64, hang_secs: u64) -> (Run, String, Strin
         ["ceng", "worker", RUNTIME, MODEL, "high"],
     );
     start_runner(&run, &actor);
-    let settled = Instant::now() + Duration::from_secs(120);
-    loop {
-        let schedule = host_rows(&run, "runner-runtime-schedule");
-        if schedule
-            .iter()
-            .any(|row| row.starts_with("held-quota-read "))
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < settled,
-            "first maintenance pass never ran:\n{}",
-            run.picture()
-        );
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    wait_quota_pass(&run, 0);
+    let reset = epoch_secs() + 50;
     let task = create_task(
         &run,
         &actor,
@@ -840,7 +884,24 @@ fn start_codex_hold_with_hang(reset: u64, hang_secs: u64) -> (Run, String, Strin
         Some(reset * 1000),
         "hold must record the vendor window reset: {hold}"
     );
-    (run, actor, task)
+    assert!(
+        epoch_secs() < reset,
+        "hold was observed after the vendor reset"
+    );
+    (run, actor, task, reset)
+}
+
+fn assert_one_probe(run: &Run, expected_version: u64) {
+    use wefton_state_ports::store::Bounded;
+    let Bounded::Complete(claims) = host_store(run).list_bounded(STEP, &|_| true, 1, 2).unwrap()
+    else {
+        panic!("more than one probe claim");
+    };
+    assert_eq!(claims.len(), 1, "one probe claim: {claims:?}");
+    assert_eq!(
+        claims[0].version, expected_version,
+        "unexpected probe writes: {claims:?}"
+    );
 }
 
 /// The usage probe hangs beyond its 10 s limit. The
@@ -848,9 +909,9 @@ fn start_codex_hold_with_hang(reset: u64, hang_secs: u64) -> (Run, String, Strin
 /// maintenance round goes on, and the work resumes at the reset.
 #[test]
 fn real_iso_quotahold_codex_hanging_probe_keeps_hold_until_reset() {
-    let now = epoch_secs();
-    let reset = now + 240;
-    let (run, actor, task) = start_codex_hold_with_hang(reset, 30);
+    let (run, actor, task, reset) = start_codex_hold_with_hang();
+    let started = Instant::now();
+    let due = make_quota_pass_due(&run, false);
     // The hung pass claims the pool, times the probe out and finishes.
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -864,6 +925,13 @@ fn real_iso_quotahold_codex_hanging_probe_keeps_hold_until_reset() {
         );
         std::thread::sleep(Duration::from_millis(500));
     }
+    wait_quota_pass(&run, due);
+    assert!(
+        started.elapsed() >= Duration::from_secs(9),
+        "probe did not hang"
+    );
+    check_no_reprobe(&run, reset, false);
+    assert_one_probe(&run, 2);
     let deadline = Instant::now() + Duration::from_secs(240);
     while run.field("tasks", &task, "state").as_deref() != Some("REPORTED") {
         assert!(
@@ -899,6 +967,7 @@ fn real_iso_quotahold_codex_hanging_probe_keeps_hold_until_reset() {
         1,
         "one probe claim, never repeated early"
     );
+    assert_one_probe(&run, 2);
 }
 
 /// The runner is killed between the probe's claim and
@@ -906,9 +975,9 @@ fn real_iso_quotahold_codex_hanging_probe_keeps_hold_until_reset() {
 /// restart; nothing is probed twice, and the work resumes at the reset.
 #[test]
 fn real_iso_quotahold_codex_runner_killed_between_claim_and_answer() {
-    let now = epoch_secs();
-    let reset = now + 300;
-    let (run, actor, task) = start_codex_hold_with_hang(reset, 60);
+    let (run, actor, task, reset) = start_codex_hold_with_hang();
+    let (pid, started) = super::soak_kill::daemon_identity(&run.root).expect("daemon pid row");
+    make_quota_pass_due(&run, false);
     // Wait for the claim: the probe is in flight (hanging).
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -926,8 +995,8 @@ fn real_iso_quotahold_codex_runner_killed_between_claim_and_answer() {
     }
     // Kill -9 the daemon this test started; its identity is re-checked at
     // the kill (same start time, command line naming this run).
-    let (pid, started) = super::soak_kill::daemon_identity(&run.root).expect("daemon pid row");
     super::soak_kill::kill9_checked(pid, started, &run.root.to_string_lossy());
+    assert_one_probe(&run, 1);
     start_runner(&run, &actor);
     assert_eq!(
         host_rows(&run, "held-quota-read").len(),
@@ -943,6 +1012,8 @@ fn real_iso_quotahold_codex_runner_killed_between_claim_and_answer() {
         Some(reset * 1000),
         "the hold keeps its reset: {hold:?}"
     );
+    check_no_reprobe(&run, reset, true);
+    assert_one_probe(&run, 1);
     let deadline = Instant::now() + Duration::from_secs(300);
     while run.field("tasks", &task, "state").as_deref() != Some("REPORTED") {
         assert!(
@@ -972,6 +1043,7 @@ fn real_iso_quotahold_codex_runner_killed_between_claim_and_answer() {
         1,
         "nothing probed twice across the kill"
     );
+    assert_one_probe(&run, 1);
 }
 
 /// Muse answers no usage probe (its program renews
@@ -989,7 +1061,8 @@ fn real_iso_quotahold_muse_unknown_probe_keeps_hold_until_reset() {
         ["meng", "worker", MUSE, MUSE_MODEL, "high"],
     );
     start_runner(&run, &actor);
-    let reset = epoch_secs() + 100;
+    wait_quota_pass(&run, 0);
+    let reset = epoch_secs() + 25;
     let task = create_task(
         &run,
         &actor,
@@ -1020,7 +1093,12 @@ fn real_iso_quotahold_muse_unknown_probe_keeps_hold_until_reset() {
         step_before.contains("held-quota-read"),
         "maintenance passes run while held: {step_before}"
     );
-    while epoch_secs() + 15 < reset {
+    wait_quota_pass(&run, make_quota_pass_due(&run, false));
+    assert!(
+        epoch_secs() + 5 < reset,
+        "missed the hold during maintenance"
+    );
+    while epoch_secs() + 5 < reset {
         let json = status_json(&run, &actor);
         let held = json["quota_holds"].as_array().and_then(|rows| {
             rows.iter()
@@ -1089,21 +1167,7 @@ fn real_iso_quotahold_codex_little_room_keeps_hold_and_notifies_leader() {
         ["ceng", "worker", RUNTIME, MODEL, "high"],
     );
     start_runner(&run, &actor);
-    let settled = Instant::now() + Duration::from_secs(120);
-    loop {
-        if host_rows(&run, "runner-runtime-schedule")
-            .iter()
-            .any(|row| row.starts_with("held-quota-read "))
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < settled,
-            "first maintenance pass never ran:\n{}",
-            run.picture()
-        );
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    wait_quota_pass(&run, 0);
     let task = create_task(
         &run,
         &actor,
@@ -1127,6 +1191,7 @@ fn real_iso_quotahold_codex_little_room_keeps_hold_and_notifies_leader() {
     ]);
     let hold = wait_for_codex_hold(&run, &actor);
     assert_eq!(hold["next_eligible_ms"].as_u64(), Some(reset * 1000));
+    make_quota_pass_due(&run, false);
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let readings = run.rows("usage-read-bindings").join("\n");

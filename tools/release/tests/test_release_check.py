@@ -32,15 +32,16 @@ class ReleaseCheck(unittest.TestCase):
         wefton = (script or GOOD).replace('{body}', body)
         package_archive(path, wefton.encode(), omit=omit, **options)
         shutil.copy(ROOT / 'install.sh', folder)
+        (folder / 'runtime-list.json').write_text('{}')
         sums = ''.join(f'{hashlib.sha256((folder / f).read_bytes()).hexdigest()}  {f}\n'
-                       for f in (path.name, 'install.sh'))
+                       for f in (path.name, 'install.sh', 'runtime-list.json'))
         (folder / 'SHA256SUMS').write_text(sums)
         return path
 
-    def check(self, name, archive):
+    def check(self, name, archive, timeout=60):
         report = archive.parent / 'report'
         result = subprocess.run([sys.executable, TOOL, archive, '--only', name, '--report', report],
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, timeout=timeout)
         return result.returncode, report.read_text()
 
     def expect(self, name, fault=':', **kwargs):
@@ -56,6 +57,17 @@ class ReleaseCheck(unittest.TestCase):
         code, report = self.check('contents', self.archive(omit=('NOTICE',)))
         self.assertEqual(code, 1, report)
         self.assertIn('missing archive members: wefton-9.9.9-x86_64-unknown-linux-gnu/NOTICE', report)
+
+    def test_contents_requires_each_checksum_once(self):
+        archive = self.archive()
+        sums = archive.parent / 'SHA256SUMS'
+        lines = sums.read_text().splitlines(keepends=True)
+        for entries in ([], lines[1:], lines[::2], lines[:2], lines + [lines[0]]):
+            with self.subTest(entries=entries):
+                sums.write_text(''.join(entries))
+                code, report = self.check('contents', archive)
+                self.assertEqual(code, 1, report)
+                self.assertIn('SHA256SUMS', report)
 
     def test_contents_rejects_every_unexpected_second_program(self):
         top = 'wefton-9.9.9-x86_64-unknown-linux-gnu'
@@ -222,10 +234,12 @@ case "$1" in
   *) {body};;
 esac
 '''
-        code, report = self.check('perf', self.archive(script=fake))
+        # A busy host still finishes; wait for the check instead of a short limit.
+        # A longer pause stays stable under load, so the slow case is judged.
+        code, report = self.check('perf', self.archive(script=fake), timeout=300)
         self.assertEqual(code, 0, report)
         self.assertIn('PASS    perf', report)
-        code, report = self.check('perf', self.archive(body='sleep 3', script=fake))
+        code, report = self.check('perf', self.archive(body='sleep 10', script=fake), timeout=300)
         self.assertEqual(code, 1, report)
         self.assertIn('FAIL    perf', report)
 

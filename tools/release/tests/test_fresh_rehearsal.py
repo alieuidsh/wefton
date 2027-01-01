@@ -376,6 +376,14 @@ class TestPatchTestPins(unittest.TestCase):
         self.assertIn(f'const REPOSITORY_ID: u64 = {repository};', patched)
         self.assertIn(f'const OWNER_ID: u64 = {owner};', patched)
 
+    def test_invalid_pin_pair_is_a_rehearsal_failure(self):
+        fr = import_rehearsal()
+        text = ('const REPOSITORY_ID: u64 = 12;\n'
+                'const OWNER_ID: u64 = 34;\n')
+        for pins in ('12', '12 34 56', '12 zero', '0 34', f'12 {2**64}'):
+            with self.subTest(pins=pins), self.assertRaisesRegex(fr.Fail, 'test pins'):
+                fr.patch_test_pins(text, pins)
+
     def test_missing_pins_are_refused(self):
         fr = import_rehearsal()
         for text in ('// no pins here\n',
@@ -591,6 +599,24 @@ def make_box(test, fr, name='argv', **kwargs):
                                   old_wefton=None)
     return fr.Box(work, name, build, 'http://127.0.0.1:9/',
                   '127.0.0.1:9', **kwargs)
+
+
+class TestReportCarriesEpoch(unittest.TestCase):
+    def test_report_passes_the_current_assignment_epoch(self):
+        fr = import_rehearsal()
+        walk = fr.Walk(None, None)
+        walk.task_id = 'task'
+        walk.worker = 'worker'
+        walk.task_record = mock.Mock(return_value={'ownerEpoch': 7})
+        walk.committed_change = mock.Mock(return_value='a' * 40)
+        walk.check = mock.Mock()
+        walk.prove_report = mock.Mock()
+        walk.report()
+        walk.check.assert_called_once()
+        args = walk.check.call_args.args[0]
+        self.assertEqual(args[:3], ['task', 'report', 'task'])
+        self.assertEqual(args.count('--owner-epoch'), 1)
+        self.assertEqual(args[args.index('--owner-epoch') + 1], '7')
 
 
 class TestCheckDenied(unittest.TestCase):
@@ -1028,6 +1054,26 @@ class TestFullDiskIsProven(unittest.TestCase):
             walk.cmd(['setup'])
         self.assertFalse(walk.fault.proven)
         self.assertEqual(calls, ['fill', 'free'])
+
+
+class TestReportCarriesEpoch(unittest.TestCase):
+    def test_report_uses_current_assignment_epoch(self):
+        fr = import_rehearsal()
+        walk = fr.Walk(object(), None)
+        walk.worker = 'worker'
+        walk.task_id = 'task_one'
+        walk.committed_change = lambda: 'abc123'
+        for assignment, expected in [({'ownerEpoch': 17}, '17'), ({}, '0')]:
+            with self.subTest(assignment=assignment):
+                walk.task_record = mock.Mock(side_effect=[
+                    assignment, {'state': 'REPORTED', 'reportedArtifacts': ['abc123']}])
+                walk.check = mock.Mock()
+                walk.report()
+                walk.check.assert_called_once()
+                args = walk.check.call_args.args[0]
+                self.assertEqual(args[:3], ['task', 'report', 'task_one'])
+                self.assertEqual(args.count('--owner-epoch'), 1)
+                self.assertEqual(args[args.index('--owner-epoch') + 1], expected)
 
 
 class TestTurnWaitsForBusy(unittest.TestCase):

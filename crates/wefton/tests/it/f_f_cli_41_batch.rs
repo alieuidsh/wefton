@@ -660,6 +660,20 @@ fn batch_stdin_stop_summary_next_and_best_effort() {
 }
 
 #[test]
+fn batch_reuses_task_tier_and_review_as_scalar_arguments() {
+    let f = Fixture::new();
+    fs::write(f.path("full review"), BRIEF).unwrap();
+    let body = format!(
+        "{FIRST} --tier T3\ntask create --brief-file @1.review --tier @1.tier --request-id second"
+    );
+    let out = bounded(f.stdin(&body).arg("--json"));
+    assert!(out.status.success(), "{out:?}");
+    let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["results"][1]["output"]["tier"], "T3");
+    assert_eq!(f.state().0, 2);
+}
+
+#[test]
 fn batch_stdin_preflight_before_writes_and_bound_rights() {
     let f = Fixture::new();
     for bad in [
@@ -667,6 +681,7 @@ fn batch_stdin_preflight_before_writes_and_bound_rights() {
         "task show @3.taskId",
         "task show @2.taskId",
         "task show @1.entriesNotOnMain",
+        "task show @1.acceptance",
         "task show \"$TASK\"",
         "version | cat",
         "task 'oops",
@@ -732,6 +747,8 @@ fn batch_installed_help_and_task_create_teach_a_complete_pair() {
     let text = String::from_utf8(help.stdout).unwrap();
     assert!(text.contains("wefton batch - <<'END'\nversion\nstatus\nEND"));
     assert!(text.contains("task show @1.taskId"));
+    assert!(text.contains("new batch --request-id"));
+    assert!(text.contains("對先前行的引用換成實際值"));
     let created = bounded(
         f.command()
             .args([

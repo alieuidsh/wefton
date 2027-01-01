@@ -547,6 +547,7 @@ impl RetainedBackendFactory for BubblewrapFactory {
         self.bind_with_resource(None, r, owner, process, None)
     }
 
+    // gitrepo-reviewed: bind_with_resource
     fn bind_with_resource(
         &self,
         open: Option<&wefton_execution_ports::transport::RuntimeOpenRequest>,

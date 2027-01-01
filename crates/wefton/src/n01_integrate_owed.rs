@@ -590,6 +590,7 @@ pub(super) fn op_run_owed(
     let results = run_checks(
         &executor,
         &RunChecksRequest {
+            hidden: None,
             space_id: leader.clone(),
             root: scratch.clone(),
             temp_parent: tmp.clone(),
@@ -808,6 +809,7 @@ mod tests {
             infra_error: false,
             stdout_tail: None,
             stderr_tail: None,
+            hidden: None,
             output_truncated: false,
             source_hash: None,
             applied: None,

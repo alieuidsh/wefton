@@ -2,13 +2,16 @@
 //! 由呼叫端逐段讀取輸出的子行程。
 
 use super::{BoundedChild, BoundedCleanup, close_verified, poll_until, read_capped_cancelled};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, atomic::AtomicBool, atomic::AtomicU64, atomic::Ordering};
 use std::time::{Duration, Instant};
 use wefton_foundation::core_error::WeftonError;
 
 const STDERR_CAP: usize = 64 * 1024;
+/// Give even whole-repository pack and index commands two hours of
+/// transfer time. Progress renews the shorter stall timer only.
+const TRANSFER_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// How long a git stopped at its limit gets after SIGTERM to clean up
 /// after itself before SIGKILL follows.
@@ -28,31 +31,64 @@ pub struct Streamed {
     /// Its own exit code; `None` when it had to be stopped.
     pub exit: Option<i32>,
     pub stderr: Vec<u8>,
-    /// It gave nothing for the whole stall time.
+    /// The stall timer or the cumulative transfer budget expired.
     pub stalled: bool,
     pub cleanup_verified: bool,
     pub read: Result<(), WeftonError>,
 }
 
-/// Gives the input to the child and notes when it last took some.
-struct Feed<'a, 'i> {
-    input: &'a mut (dyn Read + Send + 'i),
+/// A full stdin pipe must not keep the scoped writer alive past cancellation,
+/// even if another process still has the read end open.
+struct Feed<'a> {
+    stdin: std::process::ChildStdin,
+    cancelled: &'a AtomicBool,
     taken: &'a AtomicU64,
     since: Instant,
 }
 
-impl Read for Feed<'_, '_> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.input.read(buffer)?;
-        let now = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.taken.store(now, Ordering::Relaxed);
-        Ok(count)
+impl Write for Feed<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        while !self.cancelled.load(Ordering::Relaxed) {
+            match self.stdin.write(buffer) {
+                Ok(count) => {
+                    let now = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    self.taken.store(now, Ordering::Relaxed);
+                    return Ok(count);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
+            let mut fd = libc::pollfd {
+                fd: self.stdin.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd for the held pipe.
+            #[allow(unsafe_code)]
+            if unsafe { libc::poll(&mut fd, 1, 50) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stdin.flush()
+    }
+}
+
+struct StopInput<'a>(&'a AtomicBool);
+
+impl Drop for StopInput<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
 struct Pipe<'a> {
     out: std::process::ChildStdout,
     stall: Duration,
+    left: Duration,
     stalled: bool,
     taken: &'a AtomicU64,
     since: Instant,
@@ -68,8 +104,18 @@ impl Pipe<'_> {
 
 impl Read for Pipe<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        // Only charge time inside Read. Between calls the consumer may
+        // be checking objects or writing extracted files to a slow disk.
         let waiting = Instant::now();
-        loop {
+        let result = loop {
+            let left = self.left.saturating_sub(waiting.elapsed());
+            if self.stalled || left.is_zero() {
+                break Err(io::Error::from(io::ErrorKind::TimedOut));
+            }
+            let timeout = left.as_millis().clamp(1, 50) as i32;
             let mut fd = libc::pollfd {
                 fd: self.out.as_raw_fd(),
                 events: libc::POLLIN,
@@ -77,30 +123,46 @@ impl Read for Pipe<'_> {
             };
             // SAFETY: one valid pollfd for a descriptor this struct owns.
             #[allow(unsafe_code)]
-            let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+            let ready = unsafe { libc::poll(&mut fd, 1, timeout) };
             if ready > 0 {
-                return self.out.read(buffer);
+                break self.out.read(buffer);
             }
             if ready < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() != io::ErrorKind::Interrupted {
-                    return Err(error);
+                    break Err(error);
                 }
             }
             if self.stuck(waiting) {
                 self.stalled = true;
-                return Err(io::Error::from(io::ErrorKind::TimedOut));
+                break Err(io::Error::from(io::ErrorKind::TimedOut));
             }
+        };
+        self.left = self.left.saturating_sub(waiting.elapsed());
+        if self.left.is_zero() || self.stalled {
+            self.stalled = true;
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
         }
+        result
     }
 }
 
 /// Start `command` in its own process group and give its output to `read`. A child that
 /// gives nothing for `stall` is stopped; the time `read` itself needs does not count.
 pub fn run(
+    command: std::process::Command,
+    input: Option<&mut (dyn Read + Send + '_)>,
+    stall: Duration,
+    read: &mut dyn FnMut(&mut dyn Read) -> Result<(), WeftonError>,
+) -> io::Result<Streamed> {
+    run_with_budget(command, input, stall, TRANSFER_LIMIT, read)
+}
+
+fn run_with_budget(
     mut command: std::process::Command,
     input: Option<&mut (dyn Read + Send + '_)>,
     stall: Duration,
+    budget: Duration,
     read: &mut dyn FnMut(&mut dyn Read) -> Result<(), WeftonError>,
 ) -> io::Result<Streamed> {
     command
@@ -139,32 +201,50 @@ pub fn run(
     let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
         return Err(io::Error::from(io::ErrorKind::BrokenPipe));
     };
+    let feed = input.and_then(|input| {
+        let stdin = guard.child.as_mut()?.take_stdin()?;
+        Some((input, stdin))
+    });
+    if let Some((_, stdin)) = &feed {
+        let fd = stdin.as_raw_fd();
+        // SAFETY: the parent owns this pipe end exclusively, and both
+        // fcntl commands take integer arguments only.
+        #[allow(unsafe_code)]
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
     let error_fd = stderr.as_raw_fd();
     let error_cancelled = Arc::clone(&cancelled);
     let errors = std::thread::spawn(move || {
         read_capped_cancelled(stderr, error_fd, STDERR_CAP, &error_cancelled).0
     });
     let taken = AtomicU64::new(0);
-    let feed = input.and_then(|input| {
-        let stdin = guard.child.as_mut()?.take_stdin()?;
-        Some((input, stdin))
-    });
-    let (answer, stalled, ended, cleanup, exit) = std::thread::scope(|scope| {
-        if let Some((input, mut stdin)) = feed {
+    let stop_input = AtomicBool::new(false);
+    let (answer, stalled, cleanup, exit) = std::thread::scope(|scope| {
+        // Cancel before the scope joins its writer, including on unwind.
+        let cancel = StopInput(&stop_input);
+        if let Some((input, stdin)) = feed {
             let taken = &taken;
+            let cancelled = &stop_input;
             // Ends when the input is given or the child is gone.
             scope.spawn(move || {
                 let mut feed = Feed {
-                    input,
+                    stdin,
+                    cancelled,
                     taken,
                     since: start,
                 };
-                let _ = io::copy(&mut feed, &mut stdin);
+                let _ = io::copy(input, &mut feed);
             });
         }
         let mut pipe = Pipe {
             out: stdout,
             stall,
+            left: budget,
             stalled: false,
             taken: &taken,
             since: start,
@@ -195,8 +275,11 @@ pub fn run(
         };
         let ended = poll_until(
             || matches!(crate::process_group::grouped_root_exited(child), Ok(true)),
-            Instant::now() + patience,
+            Instant::now() + patience.min(pipe.left),
         );
+        // A graceful exit during cleanup cannot turn a deadline into success.
+        let stalled = stalled || (!ended && answer.is_ok());
+        drop(cancel);
         // A git stopped at its limit (or stall) cleans up after itself
         // first: SIGTERM to our own child by its handle, up to 2 s, then
         // the SIGKILL in the close below.
@@ -211,7 +294,7 @@ pub fn run(
             )
         };
         let cleanup = close_verified(child, pin.as_ref(), Instant::now() + grace);
-        let exit = if ended && cleanup == BoundedCleanup::VerifiedDead {
+        let exit = if !stalled && ended && cleanup == BoundedCleanup::VerifiedDead {
             child
                 .try_wait()
                 .ok()
@@ -220,7 +303,7 @@ pub fn run(
         } else {
             None
         };
-        Ok::<_, io::Error>((answer, stalled, ended, cleanup, exit))
+        Ok::<_, io::Error>((answer, stalled, cleanup, exit))
     })?;
     cancelled.store(true, Ordering::Relaxed);
     guard.done = true;
@@ -228,7 +311,7 @@ pub fn run(
     Ok(Streamed {
         exit,
         stderr,
-        stalled: stalled || (!ended && answer.is_ok()),
+        stalled,
         cleanup_verified: cleanup == BoundedCleanup::VerifiedDead,
         read: answer,
     })
@@ -237,6 +320,56 @@ pub fn run(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trickling_stream_cannot_renew_the_whole_transfer_budget() {
+        for drain in [false, true] {
+            let mut got = Vec::new();
+            let ran = run_with_budget(
+                sh("for n in 1 2 3 4 5 6 7 8; do printf x; sleep 0.1; done"),
+                None,
+                Duration::from_secs(3),
+                Duration::from_millis(350),
+                &mut |out| if drain { Ok(()) } else { all(out, &mut got) },
+            )
+            .unwrap();
+            assert!(ran.stalled && ran.exit.is_none() && ran.cleanup_verified);
+            assert!(got.len() < 8);
+        }
+    }
+
+    #[test]
+    fn transfer_budget_covers_exit_after_eof_with_a_full_input_pipe() {
+        let mut input = io::repeat(b'x').take(16 << 20);
+        let ran = run_with_budget(
+            sh("exec 1>&-; exec sleep 2"),
+            Some(&mut input),
+            Duration::from_secs(5),
+            Duration::from_millis(300),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert!(ran.stalled && ran.exit.is_none() && ran.cleanup_verified);
+        assert!(input.limit() > 0);
+    }
+
+    #[test]
+    fn streaming_budget_excludes_the_consumers_own_work() {
+        let mut got = Vec::new();
+        let ran = run_with_budget(
+            sh("printf first; printf second"),
+            None,
+            Duration::from_secs(3),
+            Duration::from_secs(1),
+            &mut |out| {
+                std::thread::sleep(Duration::from_millis(1100));
+                all(out, &mut got)
+            },
+        )
+        .unwrap();
+        assert!(!ran.stalled && ran.cleanup_verified);
+        assert_eq!((ran.exit, got.as_slice()), (Some(0), &b"firstsecond"[..]));
+    }
 
     fn sh(script: &str) -> std::process::Command {
         let mut command = std::process::Command::new("/bin/sh");

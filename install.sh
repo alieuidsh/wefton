@@ -12,7 +12,7 @@ while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || { echo 'missing value for --version / --version 缺少值' >&2; exit 2; }
     case "$2" in
       v[0-9]*) ;;
-      *) echo 'expected a release tag like v0.1.0 / 請指定如 v0.1.0 的版本標籤' >&2; exit 2;;
+      *) echo 'expected a release tag like v0.1.1 / 請指定如 v0.1.1 的版本標籤' >&2; exit 2;;
     esac
     case "$2" in *[!a-zA-Z0-9.+-]*) echo 'invalid version / 版本無效' >&2; exit 2;; esac
     version=$2; shift 2;;
@@ -212,8 +212,9 @@ mv -Tf -- "$new" "$target" || {
 }
 new=
 sync -- "$prefix/bin"
-if [ "$local_files" = yes ]; then
+if [ "$local_files" = yes ] && [ -z "$old_sum" ]; then
     echo "Installed wefton to $prefix/bin/wefton / 已安裝到 $prefix/bin/wefton"
+elif [ "$local_files" = yes ]; then
     restart_guidance
 fi
 # (e) Replace the record in one rename with the new line alone.
@@ -223,6 +224,11 @@ sync -- "$rec_e" "$record_dir"
 mv -T -- "$rec_e" "$record" || { echo 'installed, but cannot finalize the install record; the standing program has its line / 已安裝，但無法收尾安裝紀錄；現行程式仍有其紀錄行' >&2; exit 1; }
 rec_e=
 sync -- "$record_dir"
+if [ -n "$old_sum" ]; then
+    echo "Updated wefton at $target. Your data and settings are unchanged. No further setup is needed."
+    echo "已更新 $target。資料與設定維持不變，無需重新設定。"
+    return 0
+fi
 case ":${PATH-}:" in
  *":$prefix/bin:"*) next='wefton setup';;
  *) case "$prefix" in

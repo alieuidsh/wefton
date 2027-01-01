@@ -421,6 +421,48 @@ fn nohuman_runtime_hold_clear_matrix() {
 }
 
 #[test]
+fn nohuman_runtime_hold_clear_global_ignores_exported_project() {
+    let fx = fixture();
+    // An exported WEFTON_PROJECT must not turn the global clear into a
+    // project-scoped one: another project's sitting leader still passes,
+    // and no pacing is lifted for the exported project.
+    let run_env = |binding: Option<&str>, argv: &[&str]| {
+        let mut command = crate::harness::mcp_cmd::isolated_command(&fx.root, &fx.data);
+        for key in ["WEFTON_AGENT_ID", "WEFTON_AGENT", "WEFTON_PRINCIPAL"] {
+            command.env_remove(key);
+        }
+        command.env("WEFTON_PROJECT", P1);
+        let mut full: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+        match binding {
+            Some(id) => {
+                command.env("WEFTON_AGENT_ID", id);
+                full.push("--actor".into());
+                full.push(format!("agent:{id}"));
+            }
+            None => {
+                full.push("--actor".into());
+                full.push("human:op".into());
+            }
+        }
+        command.args(&full).output().unwrap()
+    };
+    let argv = ["runtime-hold", "clear", "--pool", "openai.codex"];
+    for (binding, what) in [
+        (None, "person"),
+        (Some(LEAD), "leader"),
+        (Some(LEAD2), "sitting leader of another project"),
+    ] {
+        let output = run_env(binding, &argv);
+        let text = text_of(&output);
+        assert!(output.status.success(), "{what}: {text}");
+        assert!(
+            !text.contains("pacingLiftedUntil"),
+            "{what}: lifted pacing unasked: {text}"
+        );
+    }
+}
+
+#[test]
 fn nohuman_maintenance_matrix() {
     let fx = fixture();
     let argv = ["maintenance", "--only", "prune", "--project", P1];
@@ -638,8 +680,8 @@ fn setlive_lists_only_the_callers_project_for_leader_and_dispatcher() {
         assert_eq!(worker["name"], "worker");
         assert_eq!(worker["role"], "worker");
         assert_eq!(worker["runtime"], "runtime");
-        assert_eq!(worker["model"], "cell");
-        assert_eq!(worker["level"], "cell");
+        assert!(worker["model"].is_null(), "{worker}");
+        assert!(worker["level"].is_null(), "{worker}");
         assert_eq!(worker["busy"], false);
         assert_eq!(worker["canStart"], false);
         assert_eq!(worker["reason"], "runtime_not_ready");
@@ -734,7 +776,16 @@ fn setlive_project_limits_set_refuses_retired_runner_setting() {
 
 #[test]
 fn setlive_runner_once_honors_message_failure_limit_on_restart() {
-    let fx = fixture();
+    // The restart needs one paused addressee, not the two-project
+    // authority matrix. Keep all three runner processes independent.
+    let harness = crate::harness::Prod::new();
+    harness.seed_session_host(P1, LEAD, WORK);
+    let data = harness.data_dir().to_path_buf();
+    let fx = Fixture {
+        harness,
+        root: data.clone(),
+        data,
+    };
     let state = fx.harness.state_inputs().state.clone();
     let store = state.project_store(P1).unwrap();
     store

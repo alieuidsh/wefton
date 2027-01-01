@@ -103,25 +103,42 @@ pub(crate) fn queue_message(
     store: &dyn StorePort,
     queued: Queued<'_>,
 ) -> Result<String, WeftonError> {
-    let existing = store.list(MESSAGES, &|record| {
-        str_of(&record.fields, "project_id") == queued.project_id
-    })?;
-    if let Some(found) = existing
-        .iter()
-        .find(|record| str_of(&record.fields, "idempotency_key") == queued.key)
+    // Both callers already hold the project lock. Use the ordinary send
+    // counter here without acquiring that lock a second time.
+    const COUNTERS: &str = "message-sequences";
+    use wefton_messages::msg_send::message_sequence;
+    if let Some(found) = store
+        .find_by_fields(
+            MESSAGES,
+            &[
+                ("project_id", queued.project_id),
+                ("idempotency_key", queued.key),
+            ],
+        )?
+        .first()
     {
         return Ok(found.id.clone());
     }
-    let maximum = existing
-        .iter()
-        .map(|record| u64_of(&record.fields, "seq", 0))
-        .max()
-        .unwrap_or(0);
-    let counter = store.get("messageSequences", queued.project_id)?;
-    let previous = counter
-        .as_ref()
-        .map_or(0, |item| u64_of(&item.fields, "seq", 0));
-    let seq = maximum.max(previous).checked_add(1).ok_or_else(|| {
+    let counter = store.get(COUNTERS, queued.project_id)?;
+    let previous = if let Some(counter) = &counter {
+        message_sequence(counter)
+    } else {
+        let wefton_state_ports::store::Bounded::Complete(rows) = store.list_bounded(
+            MESSAGES,
+            &|row| str_of(&row.fields, "project_id") == queued.project_id,
+            50_000,
+            50_000,
+        )?
+        else {
+            return Err(refuse(
+                ErrorCode::Conflict,
+                "Too many messages to initialize the sequence / 訊息過多，無法初始化序號",
+                "message_sequence_limit",
+            ));
+        };
+        rows.iter().map(message_sequence).max().unwrap_or(0)
+    };
+    let seq = previous.checked_add(1).ok_or_else(|| {
         refuse(
             ErrorCode::Conflict,
             "message sequence exhausted",
@@ -130,7 +147,7 @@ pub(crate) fn queue_message(
     })?;
     if let Some(counter) = counter {
         store.update(
-            "messageSequences",
+            COUNTERS,
             queued.project_id,
             Some(counter.version),
             &mut |current| {
@@ -140,7 +157,7 @@ pub(crate) fn queue_message(
         )?;
     } else {
         store.insert(
-            "messageSequences",
+            COUNTERS,
             &InsertRecord {
                 id: queued.project_id.to_string(),
                 fields: BTreeMap::from([("seq".to_string(), unsigned(seq))]),

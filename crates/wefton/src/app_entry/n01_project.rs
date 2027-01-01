@@ -386,6 +386,7 @@ fn windows_git_text(
     })
 }
 
+// gitrepo-reviewed: windows_prepare
 fn windows_prepare(
     request: &OpenProjectRequest,
     worktree: &Path,
@@ -1178,7 +1179,11 @@ pub(crate) fn add_required_checks(
     let bytes = read_bounded_document(path, 1024 * 1024)?;
     let definitions =
         wefton_storage::st_state_files::parse_json_text(&String::from_utf8_lossy(&bytes))?;
-    wefton_review::verify_checks::apply_required_checks(policy, &definitions)
+    wefton_review::verify_checks::apply_required_checks(
+        policy,
+        &definitions,
+        &super::check_detect::check_allowed_executables(),
+    )
 }
 
 fn field<'a>(object: &'a serde_json::Value, key: &str) -> Result<&'a str, WeftonError> {
@@ -1318,9 +1323,8 @@ fn with_validated_source<T>(
 }
 
 fn no_commit_yet(repo: &Path) -> WeftonError {
-    let en =
-        "has no commit yet; run `git add -A && git commit -m first`, then run the command again";
-    let zh = "還沒有任何 commit；請執行 `git add -A && git commit -m first`，再重新執行指令";
+    let en = "has no commit yet; run `git add -A && git commit -m first` or, for an empty repository, `git commit --allow-empty -m first`, then run the command again";
+    let zh = "還沒有任何 commit；請執行 `git add -A && git commit -m first`，若儲存庫是空的則執行 `git commit --allow-empty -m first`，再重新執行指令";
     let mut refused = not_git_repository(repo);
     refused.message = format!("{}: {}", repo.display(), wefton_cli::ui_text::pick(en, zh));
     refused.details.insert(
@@ -1337,6 +1341,7 @@ fn detached_head() -> WeftonError {
     )
 }
 
+// gitrepo-reviewed: derive_worker_source
 fn derive_worker_source(
     repo: &Path,
     main_ref: Option<&str>,
@@ -1528,6 +1533,7 @@ fn edit_approved_roots(
     Ok(roots)
 }
 
+// gitrepo-reviewed: prepare
 fn prepare(
     request: &OpenProjectRequest,
     worktree: &Path,
@@ -1559,7 +1565,7 @@ fn prepare(
             return Err(not_git_repository(&repo));
         }
         String::from_utf8(output.stdout)
-            .map(|value| value.trim().to_owned())
+            .map(|value| value.trim_end_matches(['\r', '\n']).to_owned())
             .map_err(|_| failure("git metadata is not UTF-8"))
     };
     let top = PathBuf::from(git_value(&["rev-parse", "--show-toplevel"])?)
@@ -1905,6 +1911,7 @@ fn finish(
     finish_with(project, prepared, worktree, &sink, env, ports, actor)
 }
 
+// gitrepo-reviewed: finish_with
 fn finish_with(
     project: ProjectRecord,
     prepared: &Prepared,

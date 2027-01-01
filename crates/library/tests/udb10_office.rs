@@ -357,6 +357,23 @@ fn xlsx_two_sheets_sparse_alignment_and_displayed_formats_including_dates() {
         rows[0].2
     );
     assert_eq!(rows[1].1, "Sheet: Sparse");
+    let backend = wefton_library::keyword::Fts5Backend::new(|s| {
+        s.split_whitespace().map(str::to_lowercase).collect()
+    });
+    for (number, expected) in [
+        (1, Some("Sheet: Summary")),
+        (2, Some("Sheet: Sparse")),
+        (9, None),
+    ] {
+        let req =
+            wefton_library::search::HybridFindRequest::new(format!("xlsx sheet {number} Books"));
+        let found = reg.hybrid_find(&backend, None, None, &req).unwrap();
+        assert_eq!(
+            found.hits.first().map(|hit| hit.heading_path.as_str()),
+            expected,
+            "{found:?}"
+        );
+    }
     assert!(rows[1].2.contains("| Books |  | 42 |"), "{}", rows[1].2);
     assert!(rows[1].2.contains("|  | 19 | 5 |"), "{}", rows[1].2);
 }
@@ -415,6 +432,51 @@ fn build_pptx(slide2_body: &str, reversed_order: bool, include_slide_rels: bool)
         entries.push(("ppt/slides/_rels/slide3.xml.rels", r3.as_bytes(), false));
     }
     zip(&entries)
+}
+
+#[test]
+fn pptx_notes_belong_only_to_the_slide_that_links_them() {
+    use wefton_library::keyword::Fts5Backend;
+    use wefton_library::search::HybridFindRequest;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("docs");
+    std::fs::create_dir(&root).unwrap();
+    let opening = b"<p:sld><a:p><a:r><a:t>Opening</a:t></a:r></a:p></p:sld>";
+    let closing = b"<p:sld><a:p><a:r><a:t>Closing</a:t></a:r></a:p></p:sld>";
+    let layout =
+        r#"<Relationship Id="rId1" Type="slideLayout" Target="../slideLayouts/slideLayout1.xml"/>"#;
+    let first = format!("<Relationships>{layout}</Relationships>");
+    let second = format!(
+        r#"<Relationships>{layout}<Relationship Id="rId2" Type="notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>"#
+    );
+    let note = b"<p:notes><a:p><a:r><a:t>Amethyst award</a:t></a:r></a:p></p:notes>";
+    let reg = setup_lib(&root, &tmp.path().join("data"));
+    let backend = Fts5Backend::new(|s| s.split_whitespace().map(str::to_lowercase).collect());
+    for has_layout in [true, false] {
+        let mut entries: Vec<(&str, &[u8], bool)> = vec![
+            ("ppt/slides/slide1.xml", opening, true),
+            ("ppt/slides/slide2.xml", closing, true),
+            ("ppt/slides/_rels/slide2.xml.rels", second.as_bytes(), true),
+            ("ppt/notesSlides/notesSlide1.xml", note, true),
+        ];
+        if has_layout {
+            entries.push(("ppt/slides/_rels/slide1.xml.rels", first.as_bytes(), true));
+        }
+        std::fs::write(root.join("talk.pptx"), zip(&entries)).unwrap();
+        reg.index_with_backends("off", Some(&backend), None, true)
+            .unwrap();
+        let hits = reg
+            .hybrid_find(&backend, None, None, &HybridFindRequest::new("amethyst"))
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].heading_path, "Slide 2");
+        assert!(hits[0].snippet.contains("Closing"), "{hits:?}");
+        let missing = reg
+            .hybrid_find(&backend, None, None, &HybridFindRequest::new("slide 3"))
+            .unwrap();
+        assert!(missing.hits.is_empty(), "{missing:?}");
+    }
 }
 
 #[test]
@@ -716,7 +778,19 @@ fn library_find_slide_and_notes_share_one_location() {
     let backend = Fts5Backend::new(|s| s.split_whitespace().map(str::to_lowercase).collect());
     reg.index_with_backends("off", Some(&backend), None, true)
         .unwrap();
-    for query in ["簡報 中間 一頁 備忘稿", "slide 2 speaker notes", "orchard"] {
+    for query in ["slide 9 speaker notes", "slide  99 orchard"] {
+        let req = HybridFindRequest::new(query);
+        let found = reg.hybrid_find(&backend, None, None, &req).unwrap();
+        assert!(found.hits.is_empty(), "{found:?}");
+        assert!(found.notice.unwrap().contains("No close match"));
+    }
+    for query in [
+        "簡報 中間 一頁 備忘稿",
+        "簡報第2張",
+        "投影片 第 ２ 頁",
+        "slide 2 speaker notes",
+        "orchard",
+    ] {
         let req = HybridFindRequest::new(query);
         let found = reg.hybrid_find(&backend, None, None, &req).unwrap();
         let first = &found.hits[0];
@@ -734,4 +808,42 @@ fn library_find_slide_and_notes_share_one_location() {
             1
         );
     }
+}
+
+#[test]
+fn office_read_timeout_removes_stale_hits_until_retry() {
+    use wefton_library::keyword::Fts5Backend;
+    use wefton_library::search::{FindMode, HybridFindRequest};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("docs");
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("talk.pptx");
+    std::fs::write(&file, build_pptx("orchard", false, true)).unwrap();
+    std::fs::write(root.join("note.txt"), "sibling").unwrap();
+    let reg = setup_lib(&root, &data);
+    let backend = Fts5Backend::new(|s| s.split_whitespace().map(str::to_lowercase).collect());
+    let index = |r: &Registry| {
+        r.index_with_backends("off", Some(&backend), None, true)
+            .unwrap()
+            .json()
+    };
+    let count = |word: &str| {
+        let mut req = HybridFindRequest::new(word);
+        req.mode = FindMode::Keyword;
+        reg.hybrid_find(&backend, None, None, &req)
+            .unwrap()
+            .hits
+            .len()
+    };
+    index(&reg);
+    assert_eq!(count("orchard"), 1);
+    std::fs::write(&file, build_pptx("vineyard", false, true)).unwrap();
+    let report = index(&Registry::new(data.clone()).with_pdf_timeout(std::time::Duration::ZERO));
+    assert_eq!(report["skipped"][0]["reason"], "office-timeout", "{report}");
+    assert_eq!(count("orchard"), 0);
+    assert_eq!(count("sibling"), 1);
+    index(&reg);
+    assert_eq!(count("vineyard"), 1);
+    assert_eq!(count("orchard"), 0);
 }

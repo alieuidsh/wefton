@@ -1,6 +1,6 @@
 //! Single action and batch share resolution, delivery and observation.
 //! Only observations may be retried. The caller holds the session lock.
-use super::super::super::SessionRecord;
+use super::super::super::{SessionRecord, display::Window};
 use super::*;
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -157,11 +157,31 @@ impl Observation {
     }
 
     fn within(&self, name: &str, parent: Option<&Node>) -> Result<&Node, WeftonError> {
+        // Opening a menu takes a fresh walk. A sibling can now occupy
+        // the old position, so locate the same parent before matching.
+        let parent = parent
+            .map(|p| {
+                self.view
+                    .nodes
+                    .iter()
+                    .find(|n| n.key() == p.key() && n.id == p.id)
+                    .ok_or_else(|| self.missing("parent control is gone"))
+            })
+            .transpose()?;
+        let inside = |n: &&Node| {
+            parent.is_none_or(|p| {
+                n.bus == p.bus
+                    && n.window == p.window
+                    && n.place.len() > p.place.len()
+                    && n.place.starts_with(&p.place)
+            })
+        };
         if let Some((id, epoch)) = reference(name) {
             return self
                 .view
                 .nodes
                 .iter()
+                .filter(inside)
                 .find(|n| n.id == id && epoch.is_none_or(|v| v == self.epoch))
                 .ok_or_else(|| self.missing("control is gone"));
         }
@@ -171,7 +191,7 @@ impl Observation {
             .view
             .nodes
             .iter()
-            .filter(|n| parent.is_none_or(|p| n.place.starts_with(&p.place)))
+            .filter(inside)
             .filter(|n| !matches!(n.role.as_str(), "frame" | "dialog" | "window"))
             .filter(|n| {
                 norm(&n.name) == want
@@ -195,6 +215,16 @@ impl Observation {
         }
         Ok(hit)
     }
+}
+
+// Bound the entire delivery, including proxy setup, focus, and any
+// follow-up calls. A timeout cannot tell us whether input arrived.
+async fn deliver_once<T>(
+    delivery: impl Future<Output = Result<T, WeftonError>>,
+) -> Result<T, WeftonError> {
+    with_timeout(delivery)
+        .await
+        .ok_or_else(|| engine_unavailable("input timed out, check the window before retrying"))?
 }
 
 struct Session<'a> {
@@ -358,7 +388,7 @@ impl Session<'_> {
         if matches!(action, "select" | "menu")
             && let Some(choice) = input
         {
-            if !name.is_empty() && point(name).is_none() {
+            if !name.is_empty() {
                 scope = Some(obs.target(name)?);
             }
             name = choice;
@@ -413,13 +443,40 @@ impl Session<'_> {
             }
             name = &n.id;
         }
-        let pos = point(name);
+        let pos = point(name).filter(|_| scope.is_none());
         if pos.is_some() || name.is_empty() || direct_input(step) {
-            if name.contains(',') && pos.is_none() || action.is_empty() {
+            if action.is_empty() {
                 return Err(obs.missing(crate::steps::ACTIONS));
             }
-            self.x
-                .input(step, pos, pos.is_some() && matches!(action, "key" | "type"))?;
+            // Tab can move focus without moving the pointer. Preserve a
+            // selection at the same point only while focus still fits it.
+            let mut refocus = false;
+            if let Some((x, y)) = pos
+                && matches!(action, "key" | "type")
+                && let Some(bus) = &self.bus
+                && let Some(field) = obs
+                    .view
+                    .nodes
+                    .iter()
+                    .find(|n| n.states.contains(&"focused"))
+                && let Ok(proxy) = AccessibleProxy::builder(bus.connection())
+                    .destination(field.bus.as_str())
+                    .map_err(|_| obs.missing("control gone"))?
+                    .path(field.path.as_str())
+                    .map_err(|_| obs.missing("control gone"))?
+                    .build()
+                    .await
+                && let Ok(all) = proxy.proxies().await
+                && let Ok(component) = all.component().await
+            {
+                refocus = matches!(
+                    component
+                        .contains(x.into(), y.into(), atspi::CoordType::Screen)
+                        .await,
+                    Ok(false)
+                );
+            }
+            self.x.input(step, pos, refocus)?;
             return Ok(None);
         }
         let mut node = obs.within(name, scope)?;
@@ -486,13 +543,13 @@ impl Session<'_> {
         // keys instead of refusing it as a missing control.
         let secret = node.role == "password text";
         let click = matches!(action, "click" | "select");
-        if let Some((_, x, y)) = node.cell.filter(|c| click && !c.0.is_empty()) {
-            let [win] = &self.x.windows()?[..] else {
-                return Err(gone());
-            };
-            let [l, t, _, _] = win.rect;
-            let pos = center(x.saturating_add(l), y.saturating_add(t), 1, 1);
-            self.x.input(step, Some(pos.ok_or_else(gone)?), false)?;
+        if let Some(pos) = node
+            .cell
+            .filter(|c| click && !c.mark.is_empty())
+            .and_then(|c| c.point)
+        {
+            let pos = cell_point(pos, &self.x.windows()?).map_err(|why| obs.missing(why))?;
+            self.x.input(step, Some(pos), false)?;
         } else if (matches!(action, "type" | "replace" | "append")
             || action == "set" && !node.numeric)
             && (node.editable || (!secret && reference(name).is_some()))
@@ -562,11 +619,7 @@ impl Session<'_> {
             self.x.input(step, Some(pos), false)?;
         } else if let Some(index) = action_index(&current, action) {
             let actions = interfaces.action().await.map_err(|_| gone())?;
-            if !with_timeout(actions.do_action(index))
-                .await
-                .and_then(Result::ok)
-                .ok_or_else(uncertain)?
-            {
+            if !actions.do_action(index).await.map_err(|_| uncertain())? {
                 return Err(obs.missing("program declined its action"));
             }
         } else {
@@ -605,7 +658,7 @@ impl Session<'_> {
                     .map_err(|_| gone())?;
                 let pos = center(x, y, w, h)
                     .ok_or_else(|| obs.missing("control is outside the display"))?;
-                self.x.input(step, Some(pos), keys)?;
+                self.x.input(step, Some(pos), false)?;
             }
         }
         Ok(Some(node.clone()))
@@ -634,7 +687,7 @@ impl Session<'_> {
             let visible = obs.view.nodes.iter().filter(here);
             display = visible.clone().find(|n| n.role == "text" && !n.editable);
             for name in step.value.as_deref().unwrap_or_default().split('\0') {
-                let fits = |n: &&Node| n.role.ends_with("button") && n.name == name;
+                let fits = |n: &&Node| n.is_button() && n.name == name;
                 let hits = visible.clone().filter(fits).take(2).collect::<Vec<_>>();
                 let [hit] = hits[..] else {
                     let refs = hits.iter().map(|n| &n.id).collect::<Vec<_>>();
@@ -645,12 +698,32 @@ impl Session<'_> {
         }
         if !parts.is_empty() {
             let mut last = None;
-            let mut parent = None;
-            for part in parts {
+            let mut parent =
+                if matches!(step.action.as_str(), "menu" | "select") && !step.target.is_empty() {
+                    Some(obs.target(&step.target)?.clone())
+                } else {
+                    None
+                };
+            let last_part = parts.len() - 1;
+            for (index, part) in parts.into_iter().enumerate() {
                 let current = last.as_ref().unwrap_or(obs);
-                let child = current
-                    .within(part.trim(), parent.as_ref())
-                    .or_else(|_| current.target(part.trim()))?;
+                let child = current.within(part.trim(), parent.as_ref())?;
+                // Never execute a leaf command to discover whether it
+                // opens a submenu. GTK exposes submenus as menu roles.
+                if !buttons
+                    && index != last_part
+                    && !matches!(
+                        child.role.as_str(),
+                        "menu" | "popup menu" | "menu bar" | "menu button"
+                    )
+                    && !current.view.nodes.iter().any(|n| {
+                        n.place.len() > child.place.len()
+                            && n.place.starts_with(&child.place)
+                            && n.role.contains("menu")
+                    })
+                {
+                    return Err(current.missing("expected a submenu"));
+                }
                 let moved = obs.frame.windows.first() != current.frame.windows.first();
                 if buttons && (moved || obs.target(part)?.key() != child.key()) {
                     return Err(current.missing("button or window changed"));
@@ -665,7 +738,10 @@ impl Session<'_> {
                     value: None,
                     line: step.line,
                 };
-                parent = self.send(current, &mut item).await?;
+                let sent = deliver_once(self.send(current, &mut item)).await?;
+                if !buttons {
+                    parent = sent;
+                }
                 last = Some(self.quiet(current, Some(&item)).await?);
             }
             let end = last.unwrap();
@@ -673,7 +749,7 @@ impl Session<'_> {
             let value = end.view.nodes.iter().find(same).map(|n| n.value.clone());
             return Ok((end, value.flatten(), None));
         }
-        let node = self.send(obs, step).await?;
+        let node = deliver_once(self.send(obs, step)).await?;
         let after = self.quiet(obs, Some(step)).await?;
         let nodes = &after.view.nodes;
         let action = step.action.as_str();
@@ -692,6 +768,44 @@ impl Session<'_> {
         let prior = field.and_then(|f| obs.view.nodes.iter().find(|n| n.key() == f.key()));
         let old = prior.and_then(|n| n.value.as_deref());
         Ok((after, value, old))
+    }
+}
+
+fn cell_point((x, y): (i32, i32), windows: &[Window]) -> Result<(u16, u16), &'static str> {
+    let [win] = windows else {
+        return Err("cell click needs a single window");
+    };
+    let [l, t, _, _] = win.rect;
+    center(x.saturating_add(l), y.saturating_add(t), 1, 1).ok_or("control is outside the display")
+}
+
+fn highlight_hint(point: Option<(i32, i32)>, windows: &[Window]) -> String {
+    match point.and_then(|pos| cell_point(pos, windows).ok()) {
+        Some((x, y)) => format!("highlight only, try button at {x},{y}"),
+        None => "highlight only, inspect the picture for the button".into(),
+    }
+}
+
+#[test]
+fn desktop_cell_hint_uses_the_click_point_only_for_one_window() {
+    let mut windows = [Window::default(), Window::default()];
+    windows[0].rect = [300, 80, 640, 400];
+    let p = (50, 188);
+    assert_eq!(cell_point(p, &windows[..1]), Ok((350, 268)));
+    assert_eq!(
+        highlight_hint(Some(p), &windows[..1]),
+        "highlight only, try button at 350,268"
+    );
+    assert_eq!(
+        cell_point(p, &windows),
+        Err("cell click needs a single window")
+    );
+    for hint in [
+        highlight_hint(Some(p), &windows),
+        highlight_hint(None, &windows[..1]),
+        highlight_hint(Some((1000, 0)), &windows[..1]),
+    ] {
+        assert!(!hint.contains("button at"), "{hint}");
     }
 }
 
@@ -746,7 +860,9 @@ pub fn perform(
                 continue;
             }
             let current = latest.as_mut().unwrap_or(&mut initial);
-            let baseline = !direct_input(step) || step.action == "type";
+            let baseline = !direct_input(step)
+                || step.action == "type"
+                || step.action == "key" && point(&step.target).is_some();
             if baseline && step.action != "wait" && !current.view.registered {
                 for _ in 0..2 {
                     match tokio::time::timeout(Duration::from_millis(1600), desktop.observe()).await
@@ -785,7 +901,9 @@ pub fn perform(
                     }
                     if let Ok(n) = next.target(&step.target) {
                         delta = match n.cell {
-                            Some(("", x, y)) => format!("highlight only, try button at {x},{y}"),
+                            Some(Cell { mark: "", point }) => {
+                                highlight_hint(point, &next.frame.windows)
+                            }
                             Some(_) => changed_line(n),
                             None => delta,
                         };
@@ -804,8 +922,7 @@ pub fn perform(
                     let expected = step.value.as_deref();
                     let typing = matches!(step.action.as_str(), "type" | "append");
                     let direct = typing && direct_input(&step);
-                    let button =
-                        |n: &Node| n.states.contains(&"focused") && n.role.ends_with("button");
+                    let button = |n: &Node| n.states.contains(&"focused") && n.is_button();
                     let dialog = next.frame.windows.first().is_some_and(|w| w.transient);
                     let blocked = direct && dialog && next.view.nodes.iter().any(button);
                     let unknown =
@@ -824,13 +941,16 @@ pub fn perform(
                     let observed = old.zip(value.as_deref()).zip(expected);
                     let (verified, extra) = if direct && let Some(((old, new), input)) = observed {
                         let text = input.trim_matches(char::is_control);
-                        let arrived = old != new
-                            && (text.is_empty()
-                                || new.matches(text).count() > old.matches(text).count());
                         let more = new.len() != old.len() + input.len()
                             || !new.match_indices(input).any(|(i, _)| {
                                 old.starts_with(&new[..i]) && old.ends_with(&new[i + input.len()..])
                             });
+                        // Inserting inside an existing occurrence can split
+                        // it, keeping the occurrence count unchanged.
+                        let arrived = old != new
+                            && (!more
+                                || text.is_empty()
+                                || new.matches(text).count() > old.matches(text).count());
                         (arrived, arrived && more)
                     } else {
                         (verified && !blocked, extra)
@@ -899,7 +1019,9 @@ pub fn perform(
                         return Err(e);
                     }
                     ok = false;
-                    results.push(json!({"line":step.line,"status":"stopped","change":e.message}));
+                    results.push(
+                        json!({"line":step.line,"status":"stopped","change":one_line(&e.message)}),
+                    );
                     if let Ok(next) = desktop.picture() {
                         latest = Some(next)
                     }
@@ -951,4 +1073,23 @@ pub fn perform(
         }
         Ok(output)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stalled_input_stops_before_step_deadline_without_replay() {
+        let mut sends = 0;
+        let result = run(
+            6,
+            deliver_once(async {
+                sends += 1;
+                std::future::pending::<Result<(), WeftonError>>().await
+            }),
+        );
+        assert_eq!(sends, 1);
+        assert!(result.unwrap_err().message.contains("input timed out"));
+    }
 }

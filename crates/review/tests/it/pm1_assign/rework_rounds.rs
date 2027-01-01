@@ -802,6 +802,7 @@ fn check_step(fx: &Fixture, ctx: &str, expected: CheckStepOutcome) {
     let evidence = vec![CheckRunEvidence {
         name: "lint".to_string(),
         argv: vec!["lint".to_string()],
+        hidden: None,
         exit_code: Some(1),
         timed_out: false,
         duration_ms: 1,

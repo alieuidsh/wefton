@@ -484,6 +484,7 @@ fn worker_check_same_manifest_before_report() {
 
     let rep_json: Value = serde_json::from_str(rep_out.trim()).unwrap();
     assert_eq!(rep_json["state"], "REPORTED");
+    assert_eq!(rep_json["runnerEvidence"]["checkedCommit"], tip2);
     assert_eq!(rep_json["runnerEvidence"]["precheckVerified"], true);
     assert_eq!(
         rep_json["runnerEvidence"]["manifestDigest"],

@@ -4206,6 +4206,42 @@ fn list_5_new_rows_through_admission_entry() {
             "{win:?}"
         );
 
+        // Change only the target of the reviewed row. With no registry
+        // entry to short-circuit admission, the same wrong bytes must now
+        // fail the hash check, not the missing-platform check.
+        let mut windows = real_list_5.clone();
+        windows.policies = floor.policies.clone();
+        let row = &mut windows
+            .clis
+            .iter_mut()
+            .find(|block| block.runtime_id == "xai.grok")
+            .unwrap()
+            .versions[0]
+            .platforms[0];
+        row.os = "windows".into();
+        row.arch = "x86_64".into();
+        assert_ne!(row.executable.sha256, exe_hash);
+        let mismatch = run_with(
+            "windows",
+            "x86_64",
+            list_inputs(windows, &TestKeys::new(), Arc::new(FakeFetch::default())),
+            Vec::new(),
+            FakeProbe::new(LocalProbeStatus::PresentUnverified, Some("grok 2.0.21")),
+            &exe,
+            "xai.grok",
+        );
+        assert_eq!(
+            mismatch.reason.as_deref(),
+            Some(LAUNCH_UNVERIFIED),
+            "{mismatch:?}"
+        );
+        assert_eq!(
+            mismatch.field.as_deref(),
+            Some("binary_hash"),
+            "{mismatch:?}"
+        );
+        assert!(!mismatch.probed);
+
         // Clone the real list-5 block verbatim, substituting only the stand-in hash.
         let mut doc = real_list_5.clone();
         doc.policies = floor.policies.clone();

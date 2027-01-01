@@ -49,10 +49,37 @@ pub(crate) fn lexical_scope(
     def_node: Node<'_>,
     source: &[u8],
     file_scope: &str,
+    definition: bool,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
-    let mut cur = def_node.parent();
+    // Go declares the receiver on the method itself, not on a parent type.
+    let mut cur = if lang == LangId::Go && def_node.kind() == "method_declaration" {
+        Some(def_node)
+    } else {
+        def_node.parent()
+    };
     while let Some(node) = cur {
+        // Local definitions in different functions can share a name. Calls
+        // use their enclosing caller to look up these definitions.
+        if definition
+            && matches!(
+                (lang, node.kind()),
+                (LangId::Rust, "function_item")
+                    | (LangId::Python, "function_definition")
+                    | (
+                        LangId::TypeScript | LangId::Tsx | LangId::JavaScript,
+                        "function_declaration" | "method_definition" | "variable_declarator"
+                    )
+            )
+            && (node.kind() != "variable_declarator"
+                || node
+                    .child_by_field_name("value")
+                    .is_some_and(|v| matches!(v.kind(), "arrow_function" | "function_expression")))
+            && let Some(name) = node.child_by_field_name("name")
+            && matches!(name.kind(), "identifier" | "property_identifier")
+        {
+            parts.push(node_text(name, source).to_owned());
+        }
         if let Some(seg) = container_segment(lang, node, source)
             && !seg.is_empty()
         {
@@ -148,8 +175,9 @@ fn go_receiver_type(method_node: Node<'_>, source: &[u8]) -> Option<String> {
         if child.kind() == "parameter_declaration"
             && let Some(ty) = child.child_by_field_name("type")
         {
+            let ty = node_text(ty, source).trim_start_matches('*');
             return Some(base_type_name(
-                node_text(ty, source).trim_start_matches('*'),
+                ty.split_once('[').map_or(ty, |(base, _)| base),
             ));
         }
     }
@@ -203,7 +231,10 @@ pub(crate) fn refine_symbol_kind(
                 if name.starts_with("test_") {
                     return Some(SymbolKind::Test);
                 }
-                if has_ancestor(def_node, "class_definition") {
+                if std::iter::successors(def_node.parent(), |n| n.parent())
+                    .find(|n| matches!(n.kind(), "class_definition" | "function_definition"))
+                    .is_some_and(|n| n.kind() == "class_definition")
+                {
                     return Some(SymbolKind::Method);
                 }
             }

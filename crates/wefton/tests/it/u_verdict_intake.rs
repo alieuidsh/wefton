@@ -320,6 +320,11 @@ fn a_verdict_whose_loop_always_fails_is_told_once_and_can_still_be_recorded() {
         "the real reason: {told:?}"
     );
     assert!(!told[0].contains("wefton review record"), "{told:?}");
+    assert!(!told[0].contains("BLOCKER"), "{told:?}");
+    assert_eq!(
+        messages_with_kind(&rig, "review_no_verdict")[0].fields["type"],
+        text("INFO")
+    );
     for _ in 0..3 {
         look_again(&rig, 60_000);
     }
@@ -1477,6 +1482,41 @@ fn second_miss_with(tag: &str, fault: &str) {
 
 #[cfg(feature = "test-runtime")]
 #[test]
+fn stale_kept_verdict_is_audited_once_without_recording() {
+    let rig = rig_with_failing_loop("stale kept verdict", CALLS_PER_TRY);
+    assert_eq!(kept_replies(&rig).len(), 1);
+    project_store(&rig)
+        .update("tasks", TASK, None, &mut |task| {
+            task.fields.insert("reportRevision".into(), noun(99));
+            Ok(None)
+        })
+        .unwrap();
+    look_again(&rig, 60_000);
+    assert!(kept_replies(&rig).is_empty());
+    look_again(&rig, 60_000);
+    assert!(task_reviews(&rig).is_empty());
+    assert!(messages_with_kind(&rig, "rework_request").is_empty());
+    // The sweep retires the superseded kept reply with one keyed
+    // intent.over audit (covered by over_is_read_from_the_task_row);
+    // verdict intake is never reached, so nothing is recorded.
+    let over: Vec<_> = rig
+        .state
+        .audit()
+        .read_tail(200, &mut |_| {})
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            row.action == "intent.over"
+                && matches!(&row.data,
+                    JsonValue::Object(data) if data.get("reason")
+                        == Some(&JsonValue::String("intent_review_superseded".into())))
+        })
+        .collect();
+    assert_eq!(over.len(), 1);
+}
+
+#[cfg(feature = "test-runtime")]
+#[test]
 fn marker_read_error_in_verdict_intake_keeps_the_intent() {
     let rig = rig_with_failing_loop("r8 unreadable prior loop", CALLS_PER_TRY);
     let store = project_store(&rig);
@@ -1618,6 +1658,14 @@ fn long_reply_settles_after_evidence_directory_is_writable_again() {
         notices
             .iter()
             .any(|notice| notice.kind == "reply_evidence_failure")
+    );
+    assert!(
+        project_store(&rig)
+            .list_page("messages", "", 64)
+            .unwrap()
+            .iter()
+            .all(|row| message_body(row).get("reason") != Some(&text("reply_delivery_failed"))),
+        "a saved review must not raise a delivery blocker"
     );
     let notices = messages_with_kind(&rig, "reply_evidence_failure");
     assert_eq!(notices.len(), 1);

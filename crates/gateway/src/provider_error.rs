@@ -126,7 +126,8 @@ impl ProviderFault {
                 retry_after_secs: Some(secs),
                 ..
             } => format!(
-                "the provider is busy: its rate limit is reached; ask again in {secs} seconds"
+                "the provider is busy: its rate limit is reached; ask again in {} seconds",
+                secs.min(crate::router::MAX_BACKOFF_SECS)
             ),
             Self::Busy { .. } => {
                 "the provider is busy: its rate limit is reached; ask again later".to_owned()

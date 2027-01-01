@@ -1333,6 +1333,13 @@ fn edge_transport_error_terminal_notice_once() {
     assert_eq!(changed_paths_of(&body).len(), 12);
     assert_eq!(settled_rows(&rig, "m1").len(), 1);
     drop(sent);
+    let replay = rig
+        .session
+        .run_host(&step_request(&rig, None))
+        .expect_err("transport replay still fails");
+    assert_eq!(terminal_reason(&replay), "auth_failed");
+    assert_eq!(rig.messages.sent.lock().unwrap().len(), 1);
+    assert_eq!(settled_rows(&rig, "m1").len(), 1);
 }
 
 /// A turn a tool's time limit ended says so, and goes on by itself once.

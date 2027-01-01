@@ -423,3 +423,24 @@ fn opt_o08_assign_github_link_loop() {
 fn opt_o08_assign_github_link_outside() {
     assign_unresolved_github_link("../outside");
 }
+
+#[test]
+fn opt_o08_assign_case_mismatch_requires_review_without_inventing_a_base_file() {
+    let fixture = Fixture::new("REPORTED");
+    let repo = &fixture.repo;
+    let rule = "payload/copilot-instructions.md";
+    fs::create_dir(repo.join("payload")).unwrap();
+    fs::write(repo.join(rule), b"base rule").unwrap();
+    std::os::unix::fs::symlink("Payload", repo.join(".github")).unwrap();
+    let base = fixture.advance(None);
+    fs::write(repo.join(rule), b"worker rule").unwrap();
+    let tip = fixture.advance(None);
+    let (copy, notice) = assign_instruction_fixture(&fixture, &base, &tip);
+    let alias = ".github/copilot-instructions.md";
+    assert!(
+        notice.contains(&format!("{rule}, read as {alias}")),
+        "{notice}"
+    );
+    assert!(!copy.join(alias).exists());
+    assert_eq!(fs::read(copy.join(rule)).unwrap(), b"worker rule");
+}

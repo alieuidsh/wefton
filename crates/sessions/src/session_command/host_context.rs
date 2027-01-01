@@ -361,10 +361,7 @@ fn shorten(
     let message = &ready.admitted.admission.reservation().message_id;
     // A request can be admitted as a new host turn after a crash. A revision
     // zero receipt for its message is the exclusive claim to shorten it.
-    let attempt = format!(
-        "compaction-{}",
-        wefton_foundation::sha256_hex(message.as_bytes())
-    );
+    let attempt = wefton_usage::accounting::compaction_attempt(message);
     let receipts = receipt_store(coordinator._store.clone());
     let request = ReceiptOpenRequest {
         project_id: work.project_id.clone(),

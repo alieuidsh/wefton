@@ -9,6 +9,7 @@ pub mod health;
 pub mod pacing_compose;
 pub mod pool_sources;
 pub mod quota_events;
+pub mod quota_note;
 pub use wefton_usage_rules::default_pools;
 pub mod model_pools;
 pub mod quota_summary;

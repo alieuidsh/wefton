@@ -191,7 +191,13 @@ fn timers_config(
     clock: &Arc<dyn wefton_execution_ports::clock::ClockPort>,
     git: &Arc<dyn wefton_execution_ports::process::GitRunPort>,
     data_dir: &std::path::Path,
-) -> Result<runner_svc::timers::TimersConfig, WeftonError> {
+) -> Result<
+    (
+        runner_svc::timers::TimersConfig,
+        Arc<wefton_review::review_assign::ReviewCoordinator>,
+    ),
+    WeftonError,
+> {
     let limits = handles
         .effective_project_limits(project)
         .unwrap_or(JsonValue::Object(Default::default()));
@@ -233,7 +239,7 @@ fn timers_config(
         crate::app_entry::n01_login::SignInState::native(state.clone(), data_dir),
     ));
     let review: Arc<dyn wefton_feature_ports::review::ReviewService> = owner.clone();
-    let loop_owner = (data_dir.to_owned(), state.clone(), owner);
+    let loop_owner = (data_dir.to_owned(), state.clone(), owner.clone());
     let loop_messages = messages.clone();
     let send_project = project.to_string();
     let send_state = state.clone();
@@ -326,6 +332,12 @@ fn timers_config(
                 project,
             )?;
             recover_reviews(loop_handles.as_ref(), store, project)?;
+            if let Err(error) = loop_owner.2.sweep_second_looks(project) {
+                wefton_foundation::eprintln_clean!(
+                    "Independent review / 獨立審查: {}",
+                    error.message
+                );
+            }
             retry_seat_waits(&loop_owner, loop_handles.as_ref(), store, project)?;
             #[cfg(target_os = "linux")]
             if let Err(error) = crate::commands::dispatch::dispatch_command::settle_dispatch_reviews(
@@ -389,13 +401,16 @@ fn timers_config(
             Ok(())
         },
     );
-    Ok(runner_svc::timers::TimersConfig {
-        first_minutes,
-        repeat_cap_minutes,
-        send,
-        retry,
-        loop_sweep: Some(loop_sweep),
-    })
+    Ok((
+        runner_svc::timers::TimersConfig {
+            first_minutes,
+            repeat_cap_minutes,
+            send,
+            retry,
+            loop_sweep: Some(loop_sweep),
+        },
+        owner,
+    ))
 }
 
 // Reports record the active review intent before creating any part requests.
@@ -909,7 +924,7 @@ fn retry_waiting_reviews(
     use wefton_state_ports::stall_zero::{CONSUMPTION, DispatchLedger, EVENTS, decode};
     let now = wefton_state_ports::stall_zero_results::epoch_ms(now);
     let clock = DispatchLedger::new(store, project);
-    for row in store.list(CONSUMPTION, &|_| true)? {
+    for row in wefton_messages::reader::rows(store, CONSUMPTION, &|_| true)? {
         let report: PendingConsumptionV1 = decode(&row)?;
         if report.kind != ResultKind::Report
             || report.project != project
@@ -948,13 +963,22 @@ fn retry_waiting_reviews(
             continue;
         }
         if now.saturating_sub(report.recorded_at) < ADMISSION_MAX_MS {
-            let _ =
+            // Leave a refused report pending without holding up other tasks
+            // or the review deadlines that follow this sweep.
+            if let Err(error) =
                 wefton_feature_ports::compose::compose_dispatch::compose_auto_review::after_report(
                     handles,
                     project,
                     &report.task_id,
                     &format!("agent:{assignee}"),
-                )?;
+                )
+            {
+                wefton_foundation::eprintln_clean!(
+                    "waiting review of {} not started: {}",
+                    report.task_id,
+                    error.message
+                );
+            }
         } else {
             clock.append_event(
                 ProjectEventV1 {
@@ -1275,6 +1299,11 @@ fn run_inner(
             ));
         }
         return run_resume(&flags, context, out);
+    }
+    if flags.words.len() > 1 {
+        return Err(usage(
+            "runner takes one subcommand. Select a project with --project <id> / runner 只接受一個子命令，請用 --project <id> 選擇專案",
+        ));
     }
     if operation == "unit-stopped" {
         return run_unit_stopped(&flags, context);
@@ -1686,6 +1715,12 @@ fn compose_runner_with_clock(
         let mut result: Vec<_> = current
             .into_iter()
             .map(|hold| {
+                let note = wefton_usage::quota_note::for_hold(
+                    hold_state.as_ref(),
+                    &login_project,
+                    &hold,
+                    now,
+                );
                 let (class, next) = match hold.kind {
                     wefton_usage::runtime_holds::HoldKind::Quota { reset_at } => {
                         ("quota", reset_at)
@@ -1704,7 +1739,7 @@ fn compose_runner_with_clock(
                         std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms))
                     }),
                     agent: None,
-                    note: None,
+                    note,
                 }
             })
             .collect();
@@ -1754,7 +1789,7 @@ fn compose_runner_with_clock(
             Ok(())
         });
     wake_limits(&mut wake)?;
-    let timers = timers_config(
+    let (timers, reviews) = timers_config(
         handles,
         state,
         project,
@@ -1787,7 +1822,14 @@ fn compose_runner_with_clock(
     .with_wake(wake)
     .with_max_message_failures(message_failure_limit(&limits))
     .with_wake_on_child(wake_on_child)
-    .with_wake_limits(wake_limits)
+    .with_wake_limits(Arc::new({
+        let project = (*project).to_owned();
+        move |wake| {
+            wake_limits(wake)?;
+            // Runs before the wake scan, including the first round after a restart.
+            reviews.expire_second_looks(&project)
+        }
+    }))
     .with_dispatch_liveness()
     .with_timers(timers)
     .with_consumption_minutes(policy.consumption_reminder_minutes)
@@ -1930,6 +1972,168 @@ mod refusal_regression_tests {
         assert_eq!(json["reason"], "usage_error");
         assert!(json["message"].as_str().unwrap().contains("bogus"));
         assert!(error.message.contains("bogus"));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod recovery_tests {
+    use super::*;
+    use serde_json::json;
+    use wefton_state_ports::store::{InsertRecord, StorePort};
+
+    const PROJECT: &str = "project_00000000000000000000000000000001";
+
+    fn seed(store: &dyn StorePort, collection: &str, id: &str, value: serde_json::Value) {
+        let JsonValue::Object(fields) =
+            wefton_storage::st_state_files::parse_json_text(&value.to_string()).unwrap()
+        else {
+            panic!("expected an object");
+        };
+        store
+            .insert(
+                collection,
+                &InsertRecord {
+                    id: id.into(),
+                    fields,
+                },
+            )
+            .unwrap();
+    }
+
+    fn project(root: &std::path::Path) -> Arc<dyn wefton_state_ports::store::StatePorts> {
+        let state = crate::web_fetch::open_state_ports(root).unwrap();
+        seed(
+            state.store(),
+            "projects",
+            PROJECT,
+            json!({
+                "name": "test", "openedBy": "human:test", "createdAt": "2026-01-01T00:00:00.000Z",
+                "policy": {},
+            }),
+        );
+        state
+    }
+
+    fn command(root: &std::path::Path, args: &[&str]) -> String {
+        let context = GlobalContext {
+            data_dir: root.into(),
+            data_source: "flag".into(),
+            actor: Some("human:test".into()),
+            project: Some(PROJECT.into()),
+            json_output: false,
+            platform: "linux".into(),
+        };
+        let mut output = Vec::new();
+        let argv = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        super::runner(&argv, &context, &mut output).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    #[cfg(feature = "stall-zero-c")]
+    #[test]
+    fn runner_once_continues_after_review_start_error() {
+        use wefton_contracts::stall_zero::{PendingConsumptionV1, ResultKind};
+        use wefton_state_ports::stall_zero::{CONSUMPTION, EVENTS, encode};
+        let root = tempfile::tempdir().unwrap();
+        let state = project(root.path());
+        let store = state.project_store(PROJECT).unwrap();
+        let now = wefton_state_ports::stall_zero_results::epoch_ms(std::time::SystemTime::now());
+        // The first report has an invalid revision, so after_report refuses it.
+        for (id, recorded_at, revision) in [("a", now, 0), ("b", 1, 1)] {
+            let task = format!("task_{id}");
+            seed(
+                store,
+                "tasks",
+                &task,
+                json!({
+                    "state": "REPORTED", "projectId": PROJECT, "assignee": "worker",
+                    "reviewPlan": {"review": "full"}, "stallReportResult": id,
+                    "reportRevision": revision,
+                }),
+            );
+            let row = PendingConsumptionV1 {
+                result_id: id.into(),
+                project: PROJECT.into(),
+                task_id: task,
+                kind: ResultKind::Report,
+                revision: 1,
+                recorded_at,
+                leader_role: "leader".into(),
+                disposition: None,
+                actor: None,
+                decided_at: None,
+                reason: None,
+            };
+            store
+                .insert(CONSUMPTION, &encode(id, &row).unwrap())
+                .unwrap();
+        }
+        command(root.path(), &["runner", "run", "--once"]);
+        let event = store.get(EVENTS, "review-capacity:b").unwrap().unwrap();
+        command(root.path(), &["runner", "run", "--once"]);
+        assert_eq!(store.get(EVENTS, "review-capacity:b").unwrap(), Some(event));
+        assert!(store.get(EVENTS, "review-capacity:a").unwrap().is_none());
+    }
+
+    #[test]
+    fn runner_status_only_restarts_the_current_live_assignee() {
+        let root = tempfile::tempdir().unwrap();
+        let state = project(root.path());
+        let store = state.project_store(PROJECT).unwrap();
+        for (id, status) in [("former", "RETIRED"), ("current", "IDLE")] {
+            seed(
+                store,
+                "agents",
+                id,
+                json!({"projectId": PROJECT, "status": status, "role": "worker"}),
+            );
+        }
+        for (id, seat) in [
+            ("unassigned", None),
+            ("retired", Some("former")),
+            ("missing", Some("absent")),
+            ("live", Some("current")),
+        ] {
+            seed(
+                store,
+                "tasks",
+                id,
+                json!({
+                    "projectId": PROJECT, "state": "ASSIGNED", "assignee": seat,
+                    "blocked": id == "retired",
+                    "lastBlocker": {"text": "BLOCKER: API error 429"},
+                }),
+            );
+            seed(
+                store,
+                "host-run-records",
+                id,
+                json!({
+                    "projectId": PROJECT, "kind": "native-rpc", "result": "failed",
+                    "reason": "unknown", "taskId": id, "agentId": "former",
+                    "at": "2026-01-02T00:00:00.000Z",
+                }),
+            );
+        }
+        let text = command(root.path(), &["runner", "status"]);
+        let output = command(root.path(), &["runner", "status", "--json"]);
+        let data: serde_json::Value = serde_json::from_str(&output).unwrap();
+        let rows = data["unknownFailedTurns"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(text.matches("agent ask --agent").count(), 1, "{text}");
+        assert!(text.contains("重新啟動前請先確認指派對象"), "{text}");
+        for row in rows {
+            let task = row["taskId"].as_str().unwrap();
+            let next = row["restart"].as_str().unwrap();
+            assert!(text.contains(next), "{text}");
+            if task == "live" {
+                assert_eq!(row["agent"], "current");
+                assert!(next.contains("agent ask --agent current"), "{next}");
+            } else {
+                assert!(row["agent"].is_null());
+                assert!(next.contains(&format!("task show {task}")), "{next}");
+            }
+        }
     }
 }
 

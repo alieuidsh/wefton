@@ -963,7 +963,7 @@ pub mod imp {
             entries.sort_unstable();
             for (project, command) in entries {
                 text.push_str(&format!(
-                    "\nNo tests found / 找不到測試: {project}: {command}"
+                    "\nNo project checks configured / 未設定專案檢查: {project}: {command}"
                 ));
             }
         }
@@ -1052,12 +1052,12 @@ pub mod imp {
             let value = serde_json::json!({
                 "dataDir": "/work/project data",
                 "checksNone": [{"project": "demo",
-                    "message": "no tests found for demo: only a reviewer looks at the work, unless a task says what to run. Describe your checks in checks.json (see docs/checks.md), then run: wefton project checks set --project demo --file checks.json --actor human:<name> --data-dir '/work/project data'",
-                    "message_zh_tw": "專案 demo 找不到測試：除非任務指定要執行的指令，否則只有審查者會檢視成果。請在 checks.json 中定義檢查（見 docs/checks.zh-TW.md），然後執行：wefton project checks set --project demo --file checks.json --actor human:<name> --data-dir '/work/project data'",
+                    "message": "no project checks configured for demo: only a reviewer looks at the work, unless a task says what to run. Describe your checks in checks.json (see docs/checks.md), then run: wefton project checks set --project demo --file checks.json --actor human:<name> --data-dir '/work/project data'",
+                    "message_zh_tw": "專案 demo 未設定專案檢查：除非任務指定要執行的指令，否則只有審查者會檢視成果。請在 checks.json 中定義檢查（見 docs/checks.zh-TW.md），然後執行：wefton project checks set --project demo --file checks.json --actor human:<name> --data-dir '/work/project data'",
                     "command": "wefton project checks set --project demo --file checks.json --actor human:<name> --data-dir '/work/project data'"}],
             });
             let text = human_status(&value);
-            assert!(text.contains("No tests found / 找不到測試: demo: wefton project checks set --project demo --file checks.json --actor human:<name> --data-dir '/work/project data'"), "{text}");
+            assert!(text.contains("No project checks configured / 未設定專案檢查: demo: wefton project checks set --project demo --file checks.json --actor human:<name> --data-dir '/work/project data'"), "{text}");
         }
 
         #[test]

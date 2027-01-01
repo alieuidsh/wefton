@@ -924,6 +924,9 @@ fn rec03_random_sequence() {
         root: h.data_dir(),
     };
     let turn = pass.interrupted(None).unwrap().pop().unwrap();
+    // Keep the connection, never a snapshot. Every step must see writes
+    // made by the preceding recovery decision or server restart.
+    let reads = store.hold_read_connection();
     for step in 0..200 {
         assert_eq!(
             store.list("tasks_messages_recovery", &|_| true).unwrap()[0].fields["send_state"],
@@ -978,6 +981,7 @@ fn rec03_random_sequence() {
             "step {step}"
         );
     }
+    drop(reads);
     // The loop's server rounds hold the send, so the route road leaves
     // the message to the hold's road: recover stays blocked and the
     // message stays routed.

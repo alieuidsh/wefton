@@ -107,6 +107,7 @@ impl T {
         d
     }
 
+    // gitrepo-reviewed: run_env
     fn run_env(
         &self,
         dir: &Path,
@@ -661,6 +662,7 @@ fn hostgitb_r5_dotgit_has_no_extra_entries() {
 
 /// A project without drivers adds less than 5 ms per `host_git` prepare call.
 #[test]
+// gitrepo-reviewed: hostgitb_r5_no_drivers_overhead_under_5ms
 fn hostgitb_r5_no_drivers_overhead_under_5ms() {
     let t = T {
         base: tempfile::tempdir().unwrap(),

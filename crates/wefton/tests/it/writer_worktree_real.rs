@@ -101,6 +101,7 @@ fn commit(path: &Path, message: &str) {
 
 // On Linux a seat's worktree verifies against the project's known git folder.
 #[cfg(target_os = "linux")]
+// gitrepo-reviewed: git_known
 fn git_known(path: &Path, args: &[&str], repo: &Path) -> String {
     let seat = wefton_foundation::git_repo::GitRepo::seat_record_or_legacy(path, None, repo);
     let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();

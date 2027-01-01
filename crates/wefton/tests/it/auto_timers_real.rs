@@ -28,6 +28,34 @@ fn alert_minutes_validate_both_bounds() {
 }
 
 impl Fixture {
+    // These cases start at a runner round. Seed the project like the agents
+    // and tasks, avoiding a Git checkout, sandbox init and a background index
+    // build for every round. Keep the full project-open path in e1a.
+    fn seeded() -> Self {
+        use crate::harness::review_loop::{PROJECT, bind, put};
+
+        let temp = crate::disk_scratch::data_dir();
+        let data = temp.path().join("data 空");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        put(
+            &bind(&data),
+            "projects",
+            PROJECT,
+            [
+                ("name", text("demo")),
+                ("openedBy", text("human:test")),
+                ("policy", JsonValue::Object(BTreeMap::new())),
+                ("createdAt", text("2025-01-01T00:00:00.000Z")),
+            ],
+        );
+        Self {
+            _temp: temp,
+            data,
+            project: PROJECT.into(),
+        }
+    }
+
     fn new() -> Option<Self> {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -67,6 +95,7 @@ impl Fixture {
             .unwrap();
         let uid = std::fs::metadata("/usr").unwrap().uid();
         if uid != 0 {
+            eprintln!("SKIP: unmapped root in the sandbox");
             return None;
         }
         assert!(
@@ -439,9 +468,9 @@ const API_WORKER: &str = "agent_e0_api_worker_________1";
 const API_LEADER: &str = "lead_e0_api";
 
 impl RouteRig {
-    fn new() -> Option<Self> {
+    fn new() -> Self {
         use wefton_usage::api_route;
-        let f = Fixture::new()?;
+        let f = Fixture::seeded();
         let project = store(&f);
         let machine = open_file_store(FileStoreOptions {
             dir: f.data.clone(),
@@ -487,12 +516,12 @@ impl RouteRig {
             .unwrap()
             .as_secs();
         wefton_foundation::local_time::install(wefton_host_state::local_clock::utc_offset);
-        Some(Self {
+        Self {
             f,
             project,
             machine,
             now,
-        })
+        }
     }
 
     fn appoint_leader(&self) {
@@ -594,7 +623,7 @@ const TURN_STOP: &str = "stopped at the turn limit of route local";
 /// lets the work go as soon as the limit allows it, whoever changed it.
 #[test]
 fn e0_runner_holds_a_spent_api_route_and_says_until_when() {
-    let Some(rig) = RouteRig::new() else { return };
+    let rig = RouteRig::new();
     rig.appoint_leader();
     rig.use_up(None);
     rig.round();
@@ -603,6 +632,22 @@ fn e0_runner_holds_a_spent_api_route_and_says_until_when() {
     rig.round();
     rig.round();
     assert_eq!(rig.told(DAY_WAIT), 1);
+    let until = wefton_foundation::local_time::next_local_day(rig.now);
+    let when = wefton_foundation::local_time::local_text(until);
+    let rows = rig
+        .project
+        .list("messages", &|row| blocker_text(row).contains(DAY_WAIT))
+        .unwrap();
+    let JsonValue::Object(body) = &rows[0].fields["body"] else {
+        panic!("missing wait body")
+    };
+    assert_eq!(body["reset_at_ms"], num(until * 1000));
+    assert!(blocker_text(&rows[0]).contains(&when));
+    assert!(
+        wefton_agents::runner_svc::wake::held_for_quota(&rig.project, &rig.f.project, "pi.pi")
+            .iter()
+            .any(|a| a == API_WORKER)
+    );
     rig.nothing_started();
     // The limit is changed behind the runner's back: the next round sees it.
     rig.machine
@@ -633,7 +678,7 @@ fn e0_runner_holds_a_spent_api_route_and_says_until_when() {
 #[test]
 fn e0_api_route_notices_wait_for_a_leader_and_outlive_their_process() {
     use wefton_usage::api_route::{self, TurnStop};
-    let Some(rig) = RouteRig::new() else { return };
+    let rig = RouteRig::new();
     rig.use_up(Some(&rig.f.project));
     let stop = TurnStop {
         project: rig.f.project.clone(),
@@ -717,7 +762,7 @@ fn e1a_review_alert() {
 
 #[test]
 fn e1b_same_step_silent() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::seeded();
     println!("data directory: {}", f.data.display());
     let store = store(&f);
     let reviewer = "agent_e1b_reviewer___________1";
@@ -771,7 +816,7 @@ fn e1b_same_step_silent() {
 
 #[test]
 fn e1c_review_next_step() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::seeded();
     println!("data directory: {}", f.data.display());
     let store = store(&f);
     let reviewer = "agent_e1c_reviewer___________1";
@@ -826,7 +871,7 @@ fn e1c_review_next_step() {
 
 #[test]
 fn e2a_verdict_recorded_no_alert() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::seeded();
     println!("data directory: {}", f.data.display());
     let store = store(&f);
     let reviewer = "agent_e2a_reviewer___________1";

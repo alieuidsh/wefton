@@ -268,6 +268,36 @@ mod tests {
     }
 
     #[test]
+    fn admission_chain_exhaustion_is_retryable_without_a_partial_turn() {
+        use wefton_contracts::proto_vocab::CapabilityLevel;
+        use wefton_state_ports::store::ledger_chain::CHAIN_WRITE_TRIES;
+        let store = super::super::tests::FakeStore::default();
+        let capability = |_: &str| Ok(vec![capability_record("1.0", CapabilityLevel::Native)]);
+        store.5.store(CHAIN_WRITE_TRIES, Ordering::SeqCst);
+        let Err(error) = admit_with_capability(&store, &capability) else {
+            panic!("admitted despite losing every ledger write");
+        };
+        assert_eq!(store.5.load(Ordering::SeqCst), 0);
+        assert_eq!(error.details["committed"], V::Bool(false));
+        assert!(error.message.contains("try the write again"), "{error:?}");
+        assert!(
+            store
+                .get(COLLECTION, &key("p1", "s1", "t1"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .get("runtime-admissions", "admission:t1")
+                .unwrap()
+                .is_none()
+        );
+        admit_with_capability(&store, &capability).unwrap();
+        seed_run_rows(&store);
+        ledger_admission(&store);
+    }
+
+    #[test]
     fn admission_evidence_is_the_decision_input_and_ignores_later_capability_changes() {
         use wefton_contracts::proto_vocab::CapabilityLevel;
         let store = super::super::tests::FakeStore::default();

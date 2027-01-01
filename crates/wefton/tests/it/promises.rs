@@ -365,3 +365,48 @@ fn promises_runner_retries_a_failed_inbox_commit_once() {
     assert_eq!(matching().len(), 1);
     assert_eq!(notices(&host, &format!("Task {task} was due")), 1);
 }
+
+#[test]
+fn promises_next_command_reads_the_rest_in_the_same_project() {
+    use wefton_state_ports::store::InsertRecord;
+    let host = fixture();
+    let store = store(&host);
+    for n in 0..65 {
+        store
+            .insert(
+                reminders::PROMISES,
+                &InsertRecord {
+                    id: format!("promise_{n:032x}"),
+                    fields: [
+                        ("projectId".into(), text(PROJECT)),
+                        ("text".into(), text(&format!("call {n}"))),
+                        (
+                            "dueAt".into(),
+                            JsonValue::Number(JsonNumber::from_i64(now())),
+                        ),
+                        ("done".into(), JsonValue::Bool(false)),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+    }
+    let page = cli(&host, &["promise", "list", "--json"]);
+    let end: serde_json::Value = serde_json::from_str(page.lines().last().unwrap()).unwrap();
+    let next = end["next"].as_str().unwrap();
+    let args = shlex::split(next).unwrap();
+    assert_eq!(args[0], "wefton");
+    let mut command = crate::harness::ext::wefton_command();
+    command.args(&args[1..]);
+    let result =
+        crate::harness::ext::run_command_timeout(&mut command, std::time::Duration::from_secs(20))
+            .unwrap();
+    assert!(
+        result.status.success(),
+        "{next}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let last: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(last["text"], "call 64");
+    assert!(last.get("next").is_none());
+}

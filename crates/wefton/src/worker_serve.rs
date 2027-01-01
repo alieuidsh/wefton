@@ -174,20 +174,34 @@ pub fn serve_until(
         words.extend(["--key".to_owned(), key]);
     }
     let look = look_command(command, scope, &words);
+    // Replay checks the original payload digest. Never copy the body into
+    // the reply, which another caller can also get while the check runs.
+    let json_precheck = command == Some("task precheck")
+        && stdin
+            .as_deref()
+            .is_some_and(|body| !body.trim_ascii().is_empty());
+    let look = if json_precheck {
+        format!("`{look}` (send the same JSON on stdin / 請從標準輸入傳入相同的 JSON)")
+    } else {
+        format!("`{look}`")
+    };
     let mut entry = None;
     // Asking for the status is how a caller looks, so it is never held back.
     let looking = command == Some("review integrate")
         && recorded(stdin.as_deref(), "op").as_deref() == Some("status");
     if long && !looking {
         let target = match command {
-            Some("review integrate") => "",
-            _ => words.get(2).map_or("", String::as_str),
+            Some("review integrate") => String::new(),
+            Some("task precheck") if json_precheck => {
+                recorded(stdin.as_deref(), "task").unwrap_or_default()
+            }
+            _ => words.get(2).cloned().unwrap_or_default(),
         };
         let key = [
             scope.root.clone(),
             scope.project.clone(),
             command.unwrap_or_default().to_owned(),
-            target.to_owned(),
+            target,
         ];
         let mut held = running();
         if let Some((since, look)) = held.get(&key) {
@@ -211,29 +225,49 @@ pub fn serve_until(
             drop(entry);
             let _ = tx.send(answer);
         });
-    if started.is_err() {
+    wait_for_answer(started.map(|_| rx), end, gate, command, &look)
+}
+
+fn wait_for_answer(
+    started: std::io::Result<std::sync::mpsc::Receiver<(bool, Vec<u8>)>>,
+    end: Instant,
+    gate: Option<Gate>,
+    command: Option<&str>,
+    look: &str,
+) -> (bool, Vec<u8>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let Ok(rx) = started else {
         return (
             false,
             time_answer(
                 "the request could not be started, nothing was changed / 無法開始處理此請求，未變更任何資料",
             ),
         );
-    }
-    if let Ok(answer) = rx.recv_timeout(end.saturating_duration_since(Instant::now()))
-        && !gate.as_ref().is_some_and(Gate::closed)
-    {
-        return answer;
+    };
+    match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        Ok(answer) if !gate.as_ref().is_some_and(Gate::closed) => return answer,
+        // The only sender died without answering. A write may already
+        // have landed, but the worker is no longer serving the request.
+        Err(RecvTimeoutError::Disconnected) => {
+            let text = if gate.is_some_and(|gate| !gate.close()) {
+                "the request ended without an answer, nothing was changed / 請求結束但未回覆，未變更任何資料"
+            } else {
+                "the request ended without an answer, check the result before retrying / 請求結束但未回覆，請先確認結果再重試"
+            };
+            return (false, time_answer(text));
+        }
+        Ok(_) | Err(RecvTimeoutError::Timeout) => {}
     }
     let text = match gate.map(|gate| gate.close()) {
         Some(false) => "out of time, nothing was changed / 超過時限，未變更任何資料".to_owned(),
         Some(true) => format!(
-            "out of time, the result is not known; look with `{look}` / 超過時限，結果不明；請用 `{look}` 查看"
+            "out of time, the result is not known; look with {look} / 超過時限，結果不明；請用 {look} 查看"
         ),
         None if command == Some("task precheck") => format!(
-            "not known yet: the work goes on; run `{look}` again to see its result; it changes nothing on the task / 結果尚未可知：工作仍在進行；請再執行 `{look}` 取得結果；它不會變更任務的任何內容"
+            "not known yet: the work goes on; run {look} again to see its result; it changes nothing on the task / 結果尚未可知：工作仍在進行；請再執行 {look} 取得結果；它不會變更任務的任何內容"
         ),
         None => format!(
-            "not known yet: the work goes on; look with `{look}`; do not start it again / 結果尚未可知：工作仍在進行；請用 `{look}` 查看；不要重新啟動"
+            "not known yet: the work goes on; look with {look}; do not start it again / 結果尚未可知：工作仍在進行；請用 {look} 查看；不要重新啟動"
         ),
     };
     (false, time_answer(&text))
@@ -249,7 +283,7 @@ fn running_answer(since: SystemTime, look: &str) -> Vec<u8> {
         .map_or(0, |time| time.as_secs() % 86_400);
     let since = format!("{:02}:{:02}:{:02} UTC", day / 3600, day / 60 % 60, day % 60);
     time_answer(&format!(
-        "already running since {since}, ask again in a minute: `{look}` / 自 {since} 起執行中，請一分鐘後再查：`{look}`"
+        "already running since {since}, ask again in a minute: {look} / 自 {since} 起執行中，請一分鐘後再查：{look}"
     ))
 }
 
@@ -623,6 +657,59 @@ mod tests {
 
     fn words(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn every_long_request_is_recognized_before_the_time_gate() {
+        // A verb carried only inside a retrieval body defaults to short.
+        // Before making one long, teach the deadline path to recognize it.
+        for row in channel_permission::TABLE {
+            if row.span == Span::Long {
+                let args: Vec<_> = row.command.split_whitespace().map(str::to_owned).collect();
+                assert_eq!(channel_permission::command_of(&args), Some(row.command));
+            }
+        }
+    }
+
+    #[test]
+    fn failed_start_cannot_be_mistaken_for_running_work() {
+        let (ok, bytes) = wait_for_answer(
+            Err(std::io::Error::other("spawn failed")),
+            Instant::now(),
+            None,
+            Some("task report"),
+            "look",
+        );
+        assert!(!ok);
+        assert!(
+            bytes.starts_with(
+                b"request_time: the request could not be started, nothing was changed"
+            )
+        );
+    }
+
+    #[test]
+    fn lost_reply_never_claims_progress_or_rules_out_a_possible_write() {
+        let end = Instant::now() + std::time::Duration::from_secs(2);
+        let passed = Gate::until(end);
+        assert!(passed.run(wefton_foundation::request_gate::may_write));
+        for (gate, unchanged) in [
+            (None, false),
+            (Some(passed), false),
+            (Some(Gate::until(end)), true),
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            drop(tx);
+            let (ok, bytes) = wait_for_answer(Ok(rx), end, gate, Some("task report"), "look");
+            let answer = String::from_utf8(bytes).unwrap();
+            assert!(!ok);
+            assert!(
+                answer.starts_with("request_time: the request ended without an answer"),
+                "{answer}"
+            );
+            assert_eq!(answer.contains("nothing was changed"), unchanged);
+            assert_eq!(answer.contains("check the result"), !unchanged);
+        }
     }
 
     #[test]

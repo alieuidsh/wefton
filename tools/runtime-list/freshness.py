@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Compare Linux runtime versions. This report cannot authorize an install."""
 import argparse
+from http.client import HTTPException
+import json
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -29,23 +32,53 @@ def newest(cfg):
     return pipeline.npm_latest('https://registry.npmjs.org', cfg['npm_package'])
 
 
+ROW_ERRORS = (HTTPException, OSError, ValueError, LookupError, TypeError, AttributeError,
+              StopIteration, subprocess.SubprocessError)
+
+
 def versions(doc):
-    return {rid: max((v['version'] for v in cli['versions']
-                      if any(p['os'] == 'linux' and p['arch'] == 'x86_64'
-                             for p in v['platforms'])), default=None, key=pipeline.semver)
-            for rid, cli in pipeline.blocks(doc).items()}
+    if not isinstance(doc['clis'], list):
+        raise ValueError('invalid runtime list')
+    result = {}
+    for cli in doc['clis']:
+        rid = cli.get('runtime_id') if isinstance(cli, dict) else None
+        if not isinstance(rid, str) or not rid:
+            result[None] = None
+            continue
+        try:
+            if rid in result:
+                raise ValueError('duplicate runtime')
+            pipeline.blocks({'schema': doc['schema'], 'clis': [cli]})
+            result[rid] = max((v['version'] for v in cli['versions']
+                               if any(p['os'] == 'linux' and p['arch'] == 'x86_64'
+                                      for p in v['platforms'])), key=pipeline.semver)
+        except ROW_ERRORS:
+            result[rid] = None
+    return result
 
 
-def age_days(rid, version, now):
-    # Use the commit of this vendor's actual row, not the last edit of
-    # the whole list. A new release of one vendor never resets another.
-    lines = pipeline.ci_read_bytes(FLOOR).decode().splitlines()
-    start = next(i for i, line in enumerate(lines) if f'"runtime_id": "{rid}"' in line)
-    row = next(i + 1 for i, line in enumerate(lines[start:], start)
-               if f'"version": "{version}"' in line)
+def version_offsets(floor):
+    # Pair each version string with its source offset before parsing.
+    # JSON nesting distinguishes identical versions in different runtimes
+    # even if keys are reordered or the file is compact.
+    located = json.loads(re.sub(r'("version"\s*:\s*)("[^"\\]*")',
+                                lambda m: f'{m[1]}[{m.start(2)},{m[2]}]', floor))
+    offsets = {}
+    for cli in located['clis']:
+        try:
+            for row in cli['versions']:
+                offset, version = row['version']
+                offsets[cli['runtime_id'], version] = offset
+        except ROW_ERRORS:
+            continue
+    return offsets
+
+
+def age_days(floor, offset, now):
+    row = floor.count('\n', 0, offset) + 1
     output = subprocess.check_output(
-        ['git', 'blame', '--porcelain', '-L', f'{row},{row}', '--', FLOOR.name],
-        cwd=FLOOR.parent, timeout=15, text=True)
+        ['git', 'blame', '--contents', '-', '--porcelain', '-L', f'{row},{row}', '--', FLOOR.name],
+        cwd=FLOOR.parent, timeout=15, text=True, input=floor)
     stamp = next(int(line.split()[1]) for line in output.splitlines()
                  if line.startswith('committer-time '))
     return max(0, now - stamp) // 86400
@@ -59,27 +92,52 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', type=Path, help='saved live list or envelope')
     args = parser.parse_args()
-    embedded = versions(pipeline.ci_read_document(FLOOR))
+    try:
+        floor = pipeline.ci_read_bytes(FLOOR).decode()
+        embedded = versions(json.loads(floor))
+        offsets = version_offsets(floor)
+    except ROW_ERRORS:
+        embedded, offsets = {}, {}
     try:
         live = versions(pipeline.ci_read_document(args.live) if args.live else
                         pipeline.ci_decode_document(pipeline.fetch_vendor_metadata(LIVE)))
-    except (OSError, ValueError, KeyError, TypeError):
+    except ROW_ERRORS:
         live = {}
     print(f'{"Runtime":18} {"Embedded":21} {"Live":21} {"Vendor":21} Age (days)')
-    failed = False
+    configs = pipeline.ci_read_json(HERE / 'clis.json')['clis']
+    configured = {cfg['runtime_id'] for cfg in configs
+                  if isinstance(cfg, dict) and isinstance(cfg.get('runtime_id'), str)}
+    failed = not embedded
+    for rid, current in embedded.items():
+        if not current and rid not in configured:
+            print(f'{rid or "unknown runtime"}: embedded version lookup failed')
+            failed = True
     now = int(time.time())
-    for cfg in pipeline.ci_read_json(HERE / 'clis.json')['clis']:
-        rid = cfg['runtime_id']
-        current = embedded[rid]
-        age = age_days(rid, current, now)
+    for cfg in configs:
+        rid = cfg.get('runtime_id') if isinstance(cfg, dict) else None
+        if not isinstance(rid, str) or not rid:
+            print('unknown runtime: configuration lookup failed')
+            failed = True
+            continue
+        current = embedded.get(rid)
+        age = vendor = 'unavailable'
+        stage = 'embedded version'
         try:
+            if not current:
+                raise ValueError('no embedded version')
+            stage = 'age'
+            age = age_days(floor, offsets[rid, current], now)
+            stage = 'vendor'
             vendor = newest(cfg)
+            if not isinstance(vendor, str):
+                raise ValueError('invalid vendor version')
             late = overdue(current, vendor, age)
             failed |= late
             status = ' overdue' if late else ''
-        except (OSError, ValueError, KeyError, TypeError):
-            vendor, status, failed = 'unavailable', ' lookup failed', True
-        print(f'{rid:18} {current:21} {live.get(rid) or "unavailable":21} {vendor:21} {age}{status}')
+        except ROW_ERRORS:
+            vendor, status, failed = 'unavailable', f' {stage} lookup failed', True
+        print(f'{rid:18} {current or "unavailable":21} {live.get(rid) or "unavailable":21} '
+              f'{vendor:21} {age}{status}')
     return int(failed)
 
 

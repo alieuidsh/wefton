@@ -675,8 +675,6 @@ fn hold_sign_in_required(
         }
         lock.release()?;
     }
-    let command = wefton_contracts::runtime_list::aliases::login_command(&key.runtime_plugin_id)
-        .unwrap_or("wefton login codex");
     let subject = format!("{message_id}:sign_in_required");
     terminal_notice::tell_early_ids(
         coordinator,
@@ -686,10 +684,69 @@ fn hold_sign_in_required(
         message_id,
         "early-request-held",
         &subject,
-        &format!(
-            "Request {message_id} waits (sign_in_required) until sign-in is restored; run `{command}`. The turn ended before the runtime produced a draft."
+        &wait_text(
+            message_id,
+            "sign_in_required",
+            None,
+            &key.runtime_plugin_id,
+            None,
         ),
     )
+}
+
+fn wait_text(
+    message: &str,
+    reason: &str,
+    until: Option<u64>,
+    runtime: &str,
+    draft: Option<(&str, &str)>,
+) -> String {
+    let (when, when_zh) = match until {
+        Some(ms) => {
+            let time = wefton_foundation::local_time::local_text(ms / 1000);
+            (format!(" until {time}"), format!("，等待至 {time}"))
+        }
+        None if reason == "sign_in_required" => {
+            let command = wefton_contracts::runtime_list::aliases::login_command(runtime)
+                .unwrap_or("wefton login codex");
+            (
+                format!(" until sign-in is restored; run `{command}`"),
+                format!("，請執行 `{command}` 恢復登入"),
+            )
+        }
+        None => (String::new(), String::new()),
+    };
+    let (evidence, evidence_zh) = match draft {
+        Some((reply, turn)) => (
+            format!("Draft reply {reply} is kept in turn {turn}."),
+            format!("回覆草稿 {reply} 已保留在回合 {turn}。"),
+        ),
+        None => (
+            "The turn ended before the runtime produced a draft.".into(),
+            "回合結束時，執行環境尚未產生草稿。".into(),
+        ),
+    };
+    format!(
+        "Request {message} waits ({reason}){when}. {evidence}\n請求 {message} 暫停中（{reason}）{when_zh}。{evidence_zh}"
+    )
+}
+
+#[test]
+fn held_request_names_the_draft_or_repair_in_both_languages() {
+    let draft = wait_text(
+        "m1",
+        "runtime_rate_held",
+        Some(60000),
+        "runtime",
+        Some(("r1", "t1")),
+    );
+    assert!(draft.contains("Draft reply r1 is kept in turn t1"));
+    assert!(draft.contains("等待至") && draft.contains("回覆草稿 r1 已保留在回合 t1"));
+    let empty = wait_text("m1", "sign_in_required", None, "openai.codex", None);
+    assert!(
+        empty.contains("尚未產生草稿") && empty.contains("before the runtime produced a draft")
+    );
+    assert_eq!(empty.matches("wefton login codex").count(), 2);
 }
 
 pub(super) fn announce_wait(
@@ -709,29 +766,8 @@ pub(super) fn announce_wait(
         // The existing quota/route notice already explains this hold.
         return Ok(());
     }
-    let until = match until {
-        Some(ms) => format!(
-            " until {}",
-            wefton_foundation::local_time::local_text(ms / 1000)
-        ),
-        None if reason == "sign_in_required" => {
-            // Told once, with the command that restores the sign-in
-            // (round 8, B2; Codex names `wefton login codex`). The one
-            // alias table names the command for every runtime.
-            let command =
-                wefton_contracts::runtime_list::aliases::login_command(&key.runtime_plugin_id)
-                    .unwrap_or("wefton login codex");
-            format!(" until sign-in is restored; run `{command}`")
-        }
-        None => String::new(),
-    };
     let reply_id =
         wefton_feature_ports::messages::settled_reply_id(&turn.runtime_session_id, &turn.turn_id);
-    let evidence = if has_draft {
-        format!("Draft reply {reply_id} is kept in turn {}.", turn.turn_id)
-    } else {
-        "The turn ended before the runtime produced a draft.".into()
-    };
     // `sign_in_required` has its OWN notice key, so a
     // `request_retry_pending` notice can never swallow the later
     // `wefton login codex` notice; every other reason keeps the one
@@ -747,9 +783,12 @@ pub(super) fn announce_wait(
         turn,
         "early-request-held",
         &subject,
-        &format!(
-            "Request {} waits ({reason}){until}. {evidence}",
-            turn.message_id
+        &wait_text(
+            &turn.message_id,
+            reason,
+            until,
+            &key.runtime_plugin_id,
+            has_draft.then_some((&reply_id, &turn.turn_id)),
         ),
     )
 }

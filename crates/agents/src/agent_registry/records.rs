@@ -209,11 +209,57 @@ pub(super) fn visible_turn(agent: &AgentRecord) -> Option<CurrentTurn> {
     }
 }
 
+/// A reviewer borrows a seat by id. Resolve the path in the same project
+/// snapshot for launch, lists, references, and spawn retries. Cycles and
+/// absent sources lend nothing.
+pub(super) fn resolve_worktrees(rows: &mut [StoredRecord]) {
+    if !rows
+        .iter()
+        .any(|r| matches!(r.fields.get("worktreeOf"), Some(JsonValue::String(_))))
+    {
+        return;
+    }
+    let sources: BTreeMap<_, _> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.id.clone(),
+                (
+                    req_string(&r.fields, "worktreeOf"),
+                    req_string(&r.fields, "worktree")
+                        .or_else(|| req_string(&r.fields, "worktreePath")),
+                ),
+            )
+        })
+        .collect();
+    for row in rows {
+        let Some(mut id) = req_string(&row.fields, "worktreeOf") else {
+            continue;
+        };
+        let mut path = None;
+        for _ in 0..sources.len().min(64) {
+            match sources.get(&id) {
+                Some((Some(next), _)) => id.clone_from(next),
+                Some((None, worktree)) => {
+                    path.clone_from(worktree);
+                    break;
+                }
+                None => break,
+            }
+        }
+        row.fields.remove("worktreePath");
+        row.fields.insert(
+            "worktree".into(),
+            path.map_or(JsonValue::Null, JsonValue::String),
+        );
+    }
+}
+
 pub(super) fn stored_agent(
     registry: &crate::agent_registry::AgentRegistry,
     agent_id: &str,
 ) -> Result<Option<StoredRecord>, WeftonError> {
-    match registry._state.store().get(AGENTS_COLLECTION, agent_id) {
+    let found = match registry._state.store().get(AGENTS_COLLECTION, agent_id) {
         Ok(row) => Ok(row),
         Err(error) if error.message == "collection requires a different store scope" => {
             let rows = project_agent_rows(registry)?;
@@ -230,7 +276,15 @@ pub(super) fn stored_agent(
             Ok(first)
         }
         Err(error) => Err(error),
+    }?;
+    if let Some(row) = &found
+        && req_string(&row.fields, "worktreeOf").is_some()
+        && let Some(project) = req_string(&row.fields, "projectId")
+    {
+        let rows = projections::project_rows(registry, &project)?;
+        return Ok(rows.into_iter().find(|r| r.id == agent_id));
     }
+    Ok(found)
 }
 
 pub(super) fn project_agent_rows(
@@ -305,15 +359,7 @@ pub(super) fn project_agents(
     registry: &crate::agent_registry::AgentRegistry,
     project_id: &str,
 ) -> Result<Vec<AgentRecord>, WeftonError> {
-    let rows = registry
-        ._state
-        .project_store(project_id)?
-        .list(AGENTS_COLLECTION, &|record| {
-            matches!(
-                record.fields.get("projectId"),
-                Some(JsonValue::String(project)) if project == project_id
-            )
-        })?;
+    let rows = projections::project_rows(registry, project_id)?;
     Ok(rows.iter().filter_map(decode_agent).collect())
 }
 

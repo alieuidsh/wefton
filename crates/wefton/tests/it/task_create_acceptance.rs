@@ -524,6 +524,197 @@ fn brief_bom_refused_named() {
 }
 
 #[test]
+fn acceptance_command_cannot_silently_lose_a_pattern_and_filename() {
+    let f = Fixture::new();
+    f.write(b"goal: greet\nchecks: run: grep -F #welcome README\nlimits: local");
+    f.refused("brief_acceptance_command_invalid");
+    f.write(b"goal: greet\nchecks: run: grep -F '#welcome' README\nlimits: local");
+    let created = json(f.create().arg("--json").output().unwrap());
+    let id = created["taskId"].as_str().unwrap();
+    let row = json(f.command(&["show", id, "--json"]).output().unwrap());
+    assert_eq!(
+        row["acceptanceCriteria"][0],
+        "run: grep -F '#welcome' README"
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        row["acceptanceCommands"]["acceptance.1"],
+        serde_json::json!(["grep", "-F", "#welcome", "README"])
+    );
+}
+
+#[test]
+fn brief_masking_cannot_rewrite_an_acceptance_command() {
+    let f = Fixture::new();
+    f.write(b"goal: test\nacceptance: run: grep -F cookie=chocolate-chip README\nlimits: local");
+    f.refused("brief_acceptance_command_invalid");
+    f.write(b"Example cookie=chocolate-chip\ngoal: test\nacceptance: run: grep -F cookie README\nlimits: local");
+    let made = json(f.create().arg("--json").output().unwrap());
+    let id = made["taskId"].as_str().unwrap();
+    let row = json(f.command(&["show", id, "--json"]).output().unwrap());
+    assert_eq!(row["acceptanceCriteria"][0], "run: grep -F cookie README");
+    assert!(
+        !row["description"]
+            .as_str()
+            .unwrap()
+            .contains("chocolate-chip")
+    );
+}
+
+#[test]
+fn brief_size_is_checked_before_masking() {
+    let f = Fixture::new();
+    let mut brief = format!("Example cookie=chocolate-chip\n{BRIEF}").into_bytes();
+    brief.resize(wefton_task_rules::brief_cap::MAX_BRIEF_BYTES, b' ');
+    brief.extend_from_slice(b"\nconstraints: preserve all original files");
+    f.write(&brief);
+    f.refused("brief_too_large");
+}
+
+#[test]
+fn brief_utf8_is_checked_before_masking() {
+    let f = Fixture::new();
+    f.write(
+        &[
+            b"Example cookie=chocolate-chip\n",
+            BRIEF.as_bytes(),
+            b"\xff",
+        ]
+        .concat(),
+    );
+    f.refused("brief_not_utf8");
+}
+
+#[test]
+fn set_due_cannot_overwrite_a_cancelled_tasks_deadline() {
+    let f = Fixture::new();
+    let made = json(
+        f.create()
+            .args(["--due", "+3h", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let id = made["taskId"].as_str().unwrap();
+    let closed = f.command(&["close", id, "--force"]).output().unwrap();
+    assert!(closed.status.success(), "{closed:?}");
+    let show = || json(f.command(&["show", id, "--json"]).output().unwrap());
+    let before = show();
+    assert_eq!(before["state"], "CANCELLED");
+    let changed = f.command(&["set-due", id, "+4h"]).output().unwrap();
+    assert!(!changed.status.success(), "{changed:?}");
+    assert_eq!(show()["dueAt"], before["dueAt"]);
+}
+
+#[test]
+fn waive_dependency_rejects_an_unknown_predecessor() {
+    let f = Fixture::new();
+    let made = json(f.create().arg("--json").output().unwrap());
+    let id = made["taskId"].as_str().unwrap();
+    let typo = f
+        .command(&[
+            "waive-dependency",
+            id,
+            "--depends-on",
+            "task_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ])
+        .output()
+        .unwrap();
+    assert!(!typo.status.success(), "{typo:?}");
+    assert!(String::from_utf8_lossy(&typo.stderr).contains("not a predecessor"));
+}
+
+#[test]
+fn dependency_receipts_follow_the_current_edges_after_a_waiver() {
+    let f = Fixture::new();
+    let parent = |request| {
+        json(
+            f.command(&["create", "--json", "--request-id", request])
+                .arg("--brief-file")
+                .arg(f.0.path().join("任務 brief.md"))
+                .output()
+                .unwrap(),
+        )["taskId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = parent("a");
+    let b = parent("b");
+    let create = |deps: &[&str]| {
+        let mut cmd = f.create();
+        for dep in deps {
+            cmd.args(["--depends-on", dep]);
+        }
+        cmd.arg("--json").output().unwrap()
+    };
+    let made = json(create(&[&a, &b]));
+    let id = made["taskId"].as_str().unwrap();
+    assert_eq!(json(create(&[&b, &a]))["taskId"], id);
+    assert!(!create(&[&a]).status.success());
+    let close = f.command(&["close", &a, "--force"]).output().unwrap();
+    assert!(close.status.success(), "{close:?}");
+    let waive = || {
+        f.command(&["waive-dependency", id, "--depends-on", &a])
+            .output()
+            .unwrap()
+    };
+    let first = waive();
+    assert!(first.status.success(), "{first:?}");
+    let second = waive();
+    assert!(second.status.success(), "{second:?}");
+    assert!(String::from_utf8_lossy(&second.stdout).contains("no remaining dependency"));
+    let stale = create(&[&a, &b]);
+    assert!(!stale.status.success(), "{stale:?}");
+    assert!(String::from_utf8_lossy(&stale.stderr).contains(id));
+    assert_eq!(json(create(&[&b]))["taskId"], id);
+    let row = json(f.command(&["show", id, "--json"]).output().unwrap());
+    assert_eq!(row["dependencies"], serde_json::json!([b]));
+}
+
+#[test]
+fn request_id_reuse_cannot_add_a_dependency_to_a_ready_task() {
+    let f = Fixture::new();
+    let parent = json(
+        f.command(&["create", "--json", "--request-id", "parent"])
+            .arg("--brief-file")
+            .arg(f.0.path().join("任務 brief.md"))
+            .output()
+            .unwrap(),
+    );
+    let made = json(f.create().arg("--json").output().unwrap());
+    let before = f.counts();
+    let replay = f
+        .create()
+        .args(["--json", "--depends-on", parent["taskId"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!replay.status.success(), "{replay:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&replay.stderr).unwrap()["reason"],
+        "task_request_id_reused"
+    );
+    assert_eq!(f.counts(), before);
+    assert_eq!(
+        json(f.create().arg("--json").output().unwrap())["taskId"],
+        made["taskId"]
+    );
+    // A later update to an unrelated field cannot establish that an
+    // absent edge was once present and waived.
+    let id = made["taskId"].as_str().unwrap();
+    let upstream = parent["taskId"].as_str().unwrap();
+    let set = f.command(&["set-due", id, "+1h"]).output().unwrap();
+    assert!(set.status.success(), "{set:?}");
+    let close = f.command(&["close", upstream, "--force"]).output().unwrap();
+    assert!(close.status.success(), "{close:?}");
+    let replay = f
+        .create()
+        .args(["--json", "--depends-on", upstream])
+        .output()
+        .unwrap();
+    assert!(!replay.status.success(), "{replay:?}");
+}
+
+#[test]
 fn request_id_reuse_other_brief_refused() {
     let f = Fixture::new();
     json(f.create().arg("--json").output().unwrap());
@@ -891,4 +1082,27 @@ five
     assert!(!intro.trim().is_empty(), "{example}");
     fx.write(example.as_bytes());
     assert!(fx.create().output().unwrap().status.success());
+}
+
+#[test]
+fn task_create_counts_six_limits_on_line_five() {
+    let fx = Fixture::new();
+    fx.write(
+        b"intro
+
+goal: build
+acceptance: test
+constraints: local; one;two;;three;four;five;
+",
+    );
+    let output = fx.create().output().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("Counted 6 limits")
+            && error.contains("at most 5")
+            && error.contains("before the first field")
+            && error.contains("共計 6 項"),
+        "{error}"
+    );
 }

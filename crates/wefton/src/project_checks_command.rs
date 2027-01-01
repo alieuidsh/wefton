@@ -102,6 +102,7 @@ impl MainExport {
 /// main's content: refresh and a reopened trial both run here. Removed
 /// with the value.
 #[cfg(target_os = "linux")]
+// gitrepo-reviewed: export_main
 pub(crate) fn export_main(
     bound: &Path,
     project_row: &wefton_state_ports::store::StoredRecord,
@@ -720,15 +721,12 @@ pub(crate) fn run_main_line_checks(
             });
             continue;
         }
-        let mut allowed_executables = wefton_review::verify_checks::sandbox_check_executables();
-        if cfg!(all(target_os = "linux", target_arch = "x86_64"))
-            && [false, true].into_iter().any(|locked| {
-                definition.argv.as_slice() == wefton_review::verify_checks::cargo_check_argv(locked)
-            })
-        {
-            allowed_executables.push("cargo".into());
-        }
+        // The report path's rule: any stored `cargo` check runs with the
+        // toolchain, like detection's, so refresh refuses nothing a report runs.
+        let allowed_executables =
+            wefton_review::check_plan::allowed_executables_for(&definition.argv);
         let request = RunChecksRequest {
+            hidden: None,
             root: root.to_path_buf(),
             temp_parent: bound.join("tmp"),
             cwd: wefton_review::check_plan::check_workdir(root, policy, name)?,
@@ -1308,6 +1306,7 @@ fn schedule_trial(data: &Path, project: &str) {
 }
 
 #[cfg(target_os = "linux")]
+// gitrepo-reviewed: trial
 fn trial(
     argv: &[String],
     context: &GlobalContext,
@@ -1559,7 +1558,7 @@ fn refresh(
                 rows.push(unavailable_json(
                     name,
                     Vec::new(),
-                    format!("Check '{name}' has no command in the project policy"),
+                    format!("Check '{name}' has no command in the project policy / 專案政策未指定檢查「{name}」的指令"),
                 ));
                 continue;
             };
@@ -2054,6 +2053,7 @@ mod tests {
             infra_error: false,
             stdout_tail: None,
             stderr_tail: None,
+            hidden: None,
             output_truncated: false,
             source_hash: None,
             applied: None,
@@ -2277,6 +2277,7 @@ mod tests {
             infra_error: false,
             stdout_tail: None,
             stderr_tail: None,
+            hidden: None,
             output_truncated: false,
             source_hash: None,
             applied: None,
@@ -2495,6 +2496,7 @@ mod tests {
     /// R8 checks: the project is a linked worktree, and the main-branch export still works.
     #[cfg(target_os = "linux")]
     #[test]
+    // gitrepo-reviewed: export_main_on_a_linked_worktree_project
     fn export_main_on_a_linked_worktree_project() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();

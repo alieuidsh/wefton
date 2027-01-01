@@ -127,7 +127,10 @@ pub fn parse_discovery(
     cli: &str,
 ) -> Result<Vec<crate::models_catalog::DiscoveredEntry>, wefton_foundation::core_error::WeftonError>
 {
-    parse_discovery_levels(parser, text, cli, None)
+    // Community admission has only the model command's output, no
+    // independent level list. Keep those advertised ids verbatim.
+    let levels = cli.starts_with("unverified.").then_some([].as_slice());
+    parse_discovery_levels(parser, text, cli, levels)
 }
 
 /// Like [`parse_discovery`], with the vendor's own level list. An
@@ -190,16 +193,18 @@ pub fn parse_discovery_levels(
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut base_names: BTreeMap<String, String> = BTreeMap::new();
     for row in parsed {
-        // Tab rows fold here only when they already folded in
-        // `tab_rows` (their label matched): a folded row always
-        // carries exactly its one suffix, an unfolded row carries
-        // none, so re-running `tab_fold` on an unfolded row would
-        // swallow a non-matching label row into its base.
-        let folded = if matches!(parser, DiscoveryParser::TabEffortLines) && !row.efforts.is_empty()
-        {
-            tab_fold(&row.cli_id, levels_of.as_ref().unwrap())
-        } else {
-            (row.cli_id.as_str(), None)
+        // tab_rows already checked the label and the whole level. A
+        // level can contain hyphens, so splitting at the last one loses it.
+        let folded = match (&parser, row.efforts.as_slice()) {
+            (DiscoveryParser::TabEffortLines, [suffix]) => {
+                let base = row
+                    .cli_id
+                    .strip_suffix(suffix.as_str())
+                    .and_then(|s| s.strip_suffix('-'))
+                    .ok_or_else(failed)?;
+                (base, Some(suffix.as_str()))
+            }
+            _ => (row.cli_id.as_str(), None),
         };
         let observations = if matches!(parser, DiscoveryParser::TabEffortLines) {
             vec![(
@@ -251,12 +256,12 @@ pub fn parse_discovery_levels(
         out.push(DiscoveredEntry {
             cli,
             model: row.model,
-            efforts: row.efforts,
             cli_id: if matches!(parser, DiscoveryParser::TabEffortLines) {
                 folded.0.to_string()
             } else {
                 row.cli_id
             },
+            efforts: row.efforts,
             free: row.free,
             raw_observations: observations,
             probed_binary_hash: None,
@@ -270,20 +275,6 @@ pub fn parse_discovery_levels(
     Ok(out)
 }
 
-fn tab_fold<'a>(
-    id: &'a str,
-    levels_of: &std::collections::BTreeMap<String, Vec<String>>,
-) -> (&'a str, Option<&'a str>) {
-    let Some((base, suffix)) = id.rsplit_once('-') else {
-        return (id, None);
-    };
-    if crate::models_discovery::base_has_level(levels_of, base, suffix) {
-        (base, Some(suffix))
-    } else {
-        (id, None)
-    }
-}
-
 fn tab_rows(
     text: &str,
     levels_of: &std::collections::BTreeMap<String, Vec<String>>,
@@ -294,24 +285,17 @@ fn tab_rows(
             continue;
         };
         let (id, label) = (id.trim(), label.trim());
-        let (base, effort) = tab_fold(id, levels_of);
-        if label.is_empty() || !crate::models_discovery::is_model_id(base) {
+        if label.is_empty() || !crate::models_discovery::is_model_id(id) {
             continue;
         }
-        // The id ending and the label ending belong together (letter
-        // case aside); any other pairing keeps the full name.
-        let matching_label = effort.is_some_and(|suffix| {
-            crate::models_discovery::tab_paren(label)
-                .is_some_and(|paren| paren.eq_ignore_ascii_case(suffix))
-        });
-        if matching_label {
+        if let Some((base, effort)) = crate::models_discovery::belonging_ending(id, label)
+            && crate::models_discovery::base_has_level(levels_of, base, effort)
+        {
             let mut row = crate::models_discovery::raw(
                 crate::models_discovery::tab_label(label),
                 id.to_string(),
             );
-            if let Some(effort) = effort {
-                row.efforts.push(effort.to_string());
-            }
+            row.efforts.push(effort.to_owned());
             rows.push(row);
             continue;
         }

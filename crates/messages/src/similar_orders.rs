@@ -105,7 +105,9 @@ pub fn similar_orders(
         });
     }
     let rows = store.list("tasks", &|r| {
-        field(r, "projectId") == project_id && field(r, "state") == "DONE"
+        wefton_feature_ports::task_wait::delivery_task(r)
+            && field(r, "projectId") == project_id
+            && field(r, "state") == "DONE"
     })?;
     let mut reviews = store.list("quality_events", &|r| {
         field(r, "project_id") == project_id && field(r, "event_type") == "verdict"

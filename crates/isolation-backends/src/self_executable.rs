@@ -69,6 +69,7 @@ pub(crate) mod tests {
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
+        eprintln!("{said}{}", String::from_utf8_lossy(&out.stderr));
         assert!(
             out.status.success() && said.contains("1 passed"),
             "{full}: {}\n{said}\n{}",

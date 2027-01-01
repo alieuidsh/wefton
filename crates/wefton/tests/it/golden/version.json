@@ -21,6 +21,6 @@
     ],
     "exit": 0,
     "stderr": "",
-    "stdout": "{\n  \"version\": \"0.1.0\",\n  \"note\": \"version only (not a git checkout, no archive info)\",\n  \"browser\": {\n    \"builtIn\": false,\n    \"engine\": null\n  },\n  \"listSequence\": 5\n}\n"
+    "stdout": "{\n  \"version\": \"0.1.1\",\n  \"note\": \"version only (not a git checkout, no archive info)\",\n  \"browser\": {\n    \"builtIn\": false,\n    \"engine\": null\n  },\n  \"listSequence\": 5\n}\n"
   }
 }

@@ -142,6 +142,9 @@ impl ReviewCoordinator {
         Ok(id)
     }
 
+    // gitrepo-reviewed: commit_repair
+    // Repair retention gets the project folder and verified identity from
+    // the project record before asking the host to use it.
     fn commit_repair(
         &self,
         worktree: &Path,

@@ -585,10 +585,8 @@ fn unknown_argv_is_refused_by_unit_fake() {
         Ok(_) => panic!("expected unknown executable refusal"),
     };
     assert_eq!(error.code, ErrorCode::Forbidden);
-    assert_eq!(
-        error.message,
-        "executable is not provided by the installed check image / 已安裝的檢查映像未提供此執行檔"
-    );
+    assert!(error.message.contains("`git`"), "{}", error.message);
+    assert!(error.message.contains("not supported"), "{}", error.message);
     assert_eq!(
         error.details.get("name"),
         Some(&JsonValue::String("first".into()))

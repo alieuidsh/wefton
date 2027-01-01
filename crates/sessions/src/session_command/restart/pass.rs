@@ -310,6 +310,10 @@ impl RecoveryPass<'_> {
         let project = self.project()?;
         let store = self.state.project_store(project)?;
         for candidate in provider.recover_project(self.scope.clone(), session, true)? {
+            if crate::sessions::recovery_provider::unidentified_evidence(&candidate) {
+                results.push(candidate);
+                continue;
+            }
             if dry {
                 if candidate.items.iter().all(|item| {
                     !results

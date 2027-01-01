@@ -612,14 +612,22 @@ fn trial_summary(sink: &[u8]) -> String {
     let Ok(answer) = serde_json::from_slice::<serde_json::Value>(sink) else {
         return String::new();
     };
-    let Some(rows) = answer.get("checksTrial").and_then(|rows| rows.as_array()) else {
-        return String::new();
+    let mut summary = String::new();
+    if let Some(warnings) = answer["warnings"].as_array() {
+        for warning in warnings.iter().filter_map(serde_json::Value::as_str) {
+            summary.push_str(". ");
+            summary.push_str(warning);
+        }
+    }
+    let Some(rows) = answer["checksTrial"].as_array() else {
+        return summary;
     };
     if rows.is_empty() {
-        if let Some(hint) = answer.get("checksHint").and_then(|h| h.as_str()) {
-            return format!(". {hint}");
+        if let Some(hint) = answer["checksHint"].as_str() {
+            summary.push_str(". ");
+            summary.push_str(hint);
         }
-        return String::new();
+        return summary;
     }
     let mut parts = Vec::new();
     for row in rows {
@@ -638,22 +646,33 @@ fn trial_summary(sink: &[u8]) -> String {
         };
         parts.push(format!("{name} {outcome}"));
     }
-    let id = answer.get("id").and_then(|id| id.as_str()).unwrap_or("?");
-    let mut summary = format!("; check trial: {}", parts.join(", "));
-    if rows
-        .iter()
-        .any(|row| row.get("require").is_some_and(|v| v.is_string()))
-    {
-        summary.push_str(&format!(
-            "; not required until: {require}",
-            require = wefton_foundation::next_command::PrintedCommand::wefton(&[
-                "project", "checks", "require",
-            ])
-            .flag("project", id)
-            .flag_raw("check", "<name>"),
-        ));
+    summary.push_str("; check trial: ");
+    summary.push_str(&parts.join(", "));
+    // Keep each command scoped and quoted exactly as project open printed it.
+    for require in rows.iter().filter_map(|row| row.get("require")?.as_str()) {
+        summary.push_str(&format!("; not required until: {require}"));
+    }
+    // Trial rows only cover runnable checks. Keep the first-open explanation
+    // for the rest, including any missing tools and the scoped set command.
+    if let Some(hint) = answer.get("checksHint").and_then(|h| h.as_str()) {
+        summary.push_str(&format!(". {hint}"));
     }
     summary
+}
+
+#[test]
+fn setup_keeps_open_warnings_and_each_trial_command() {
+    let answer = serde_json::json!({
+        "warnings": ["check earlier folders"],
+        "checksTrial": [
+            {"name":"test","outcome":"failed","require":"first full command"},
+            {"name":"lint","outcome":"failed","require":"second full command"}
+        ]
+    });
+    let summary = trial_summary(&serde_json::to_vec(&answer).unwrap());
+    assert!(summary.contains("check earlier folders"));
+    assert!(summary.contains("first full command") && summary.contains("second full command"));
+    assert!(!summary.contains("<name>"));
 }
 
 fn is_operation_request(args: &[String]) -> bool {
@@ -867,10 +886,13 @@ fn run_fetch_command(
                 http: http.as_ref(),
                 isolated: crate::app_entry::n01_setup_ports::isolated_launch(context)?,
                 list: crate::app_entry::runtime_fetch::RuntimeListInputs::production(
-                    std::sync::Arc::new(crate::app_entry::runtime_fetch::HostFetch::new(
-                        http.clone(),
-                        context.data_dir.join("runtimes"),
-                    )),
+                    std::sync::Arc::new(
+                        crate::app_entry::runtime_fetch::HostFetch::new(
+                            http.clone(),
+                            context.data_dir.join("runtimes"),
+                        )
+                        .for_setup(),
+                    ),
                 ),
                 registry: wefton_transports::runtime_identity::production_table()
                     .entries()
@@ -1023,7 +1045,9 @@ fn undo_setup(
             ));
         }
         if !flags.words.is_empty() {
-            return Err(usage("unexpected setup operation argument"));
+            return Err(usage(
+                "unexpected setup operation argument / 設定作業含有多餘的引數",
+            ));
         }
         let actor = flags
             .value("actor")
@@ -1046,9 +1070,9 @@ fn undo_setup(
         }
         let _held = crate::app_entry::setup_files::hold(&context.data_dir)?;
         {
-            let runtime = flags
-                .value("runtime")
-                .ok_or_else(|| usage("unadmit-runtime requires --runtime"))?;
+            let runtime = flags.value("runtime").ok_or_else(|| {
+                usage("unadmit-runtime requires --runtime / 取消執行環境核准時必須指定 --runtime")
+            })?;
             let runtime = wefton_contracts::runtime_list::aliases::canonical_runtime_id(runtime);
             with_services(context, None, |set, _| {
                 use wefton_plugins::registry::{n01_registry_file, n01_runtime_ready};
@@ -1759,7 +1783,7 @@ pub(crate) fn run(
         &login_present,
         agy_last_good.as_deref(),
         Some(&presence),
-        matches!(context.data_source.as_str(), "flag" | "env").then_some(&context.data_dir),
+        crate::app_entry::readiness::command_dir(context),
     );
     vendors.retain(|vendor| {
         vendor.status != "not_installed" || selected_ids.iter().any(|id| id == vendor.runtime)

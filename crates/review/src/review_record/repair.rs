@@ -1005,6 +1005,24 @@ fn fallback_stream(
     })
 }
 
+// Keep at most one byte beyond the caller's refusal threshold.
+fn fallback_blob(
+    git: &dyn GitRunPort,
+    repo: &crate::review_repo::ReviewRepo,
+    oid: &str,
+    limit: u64,
+) -> Result<Vec<u8>, WeftonError> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fallback_stream(git, repo, &["cat-file", "blob", oid], None, &mut |out| {
+        out.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| truncated_unavailable("review_copy_source_unavailable"))?;
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
 /// An instruction file of the base commit, the version the copy holds.
 struct BaseFile {
     oid: String,
@@ -1207,7 +1225,7 @@ fn scan_commit(state: &mut Fallback) -> Result<(), WeftonError> {
                 return Ok(());
             }
             record.clear();
-            let count = records
+            let count = std::io::Read::take(&mut records, 64 * 1024)
                 .read_until(0, &mut record)
                 .map_err(|_| truncated_unavailable("review_copy_source_unavailable"))?;
             if count == 0 {
@@ -1453,7 +1471,7 @@ fn flush_candidates(state: &mut Fallback) -> Result<(), WeftonError> {
                     let candidate = &chunk[index];
                     index += 1;
                     header.clear();
-                    std::io::BufRead::read_until(&mut blobs, b'\n', &mut header)
+                    crate::review_repo::read_blob_header(&mut blobs, &mut header)
                         .map_err(|_| truncated_unavailable("review_copy_source_unavailable"))?;
                     let expected = format!("{} blob {}\n", candidate.tip_sha, candidate.copy_size);
                     if header != expected.as_bytes() {
@@ -1561,12 +1579,7 @@ fn verify_link(
     entry: &CommitRecord,
     target: &str,
 ) -> Result<(), WeftonError> {
-    let blob = fallback_run(
-        state.git,
-        state.repo,
-        &["cat-file", "blob", &entry.sha],
-        None,
-    )?;
+    let blob = fallback_blob(state.git, state.repo, &entry.sha, FALLBACK_LINK_MAX)?;
     if blob.len() as u64 > FALLBACK_LINK_MAX {
         return Err(truncated_unavailable("review_copy_source_unavailable"));
     }
@@ -1596,11 +1609,25 @@ fn resolve_through_git(
     target: &str,
 ) -> Result<Option<String>, WeftonError> {
     let source = state.repo.dir().to_string_lossy().into_owned();
-    let mut candidate = crate::review_copy::fs_walk::resolve_link_target(
-        Path::new(&source),
-        link_dir,
-        Path::new(target),
-    );
+    let resolve = |parent: &str, path: &str| -> Result<Option<String>, WeftonError> {
+        let Some((candidate, crossed)) = crate::review_copy::fs_walk::resolve_link_target(
+            Path::new(&source),
+            parent,
+            Path::new(path),
+        ) else {
+            return Ok(None);
+        };
+        for dir in crossed {
+            if !matches!(
+                exact_mode(state, &dir)?.as_deref(),
+                Some("040000" | "160000")
+            ) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(candidate))
+    };
+    let mut candidate = resolve(link_dir, target)?;
     for _ in 0..crate::review_copy::MAX_SYMLINK_HOPS {
         let Some(next) = candidate.clone() else {
             return Ok(None);
@@ -1618,7 +1645,7 @@ fn resolve_through_git(
             };
             if mode == "120000" {
                 let sha = exact_sha(state, &prefix)?;
-                let blob = fallback_run(state.git, state.repo, &["cat-file", "blob", &sha], None)?;
+                let blob = fallback_blob(state.git, state.repo, &sha, FALLBACK_LINK_MAX)?;
                 if blob.len() as u64 > FALLBACK_LINK_MAX {
                     return Ok(None);
                 }
@@ -1629,11 +1656,7 @@ fn resolve_through_git(
                     Some(index) => prefix[..index].to_string(),
                     None => String::new(),
                 };
-                let resolved = crate::review_copy::fs_walk::resolve_link_target(
-                    Path::new(&source),
-                    &parent,
-                    Path::new(&hop),
-                );
+                let resolved = resolve(&parent, &hop)?;
                 candidate = match (resolved, rest.is_empty()) {
                     (Some(resolved), true) => Some(resolved),
                     (Some(resolved), false) => Some(format!("{resolved}/{rest}")),
@@ -1810,7 +1833,7 @@ fn sensitive_record(state: &mut Fallback, entry: &CommitRecord) -> Result<(), We
 
 /// The copy's instruction file against the base blob it was installed from.
 fn verify_base_file(state: &mut Fallback, path: &str, oid: &str) -> Result<(), WeftonError> {
-    let blob = fallback_run(state.git, state.repo, &["cat-file", "blob", oid], None)?;
+    let blob = fallback_blob(state.git, state.repo, oid, FALLBACK_BASE_FILE_MAX as u64)?;
     if blob.len() > FALLBACK_BASE_FILE_MAX {
         state.stop(PatchRefusal::BaseMismatch);
         return Ok(());
@@ -2228,12 +2251,7 @@ fn diff_changed(state: &Fallback) -> Result<Export, WeftonError> {
     let mut files = Vec::new();
     let mut total = 0;
     for changed in &state.changed {
-        let before = fallback_run(
-            state.git,
-            state.repo,
-            &["cat-file", "blob", &changed.tip_sha],
-            None,
-        )?;
+        let before = fallback_blob(state.git, state.repo, &changed.tip_sha, changed.tip_size)?;
         if before.len() as u64 != changed.tip_size {
             return Err(truncated_unavailable("review_copy_source_unavailable"));
         }
@@ -2309,10 +2327,24 @@ mod review_git_argv_tests {
             self.argv.lock().expect("argv").push(args.to_vec());
             Ok(wefton_execution_ports::process::GitRunOutput {
                 exit_code: 0,
-                stdout: Vec::new(),
+                stdout: if args.contains(&"blob".to_owned()) {
+                    vec![1; 8192]
+                } else {
+                    Vec::new()
+                },
                 stderr: Vec::new(),
             })
         }
+    }
+
+    #[test]
+    fn repair_retains_only_one_byte_past_a_link_limit() {
+        let git = Capture {
+            argv: Mutex::new(Vec::new()),
+        };
+        let repo = crate::review_repo::ReviewRepo::test_repo();
+        let data = fallback_blob(&git, &repo, "abc", FALLBACK_LINK_MAX).unwrap();
+        assert_eq!(data.len() as u64, FALLBACK_LINK_MAX + 1);
     }
 
     /// Table row: the repair fallback's git commands go through the one

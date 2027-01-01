@@ -245,6 +245,9 @@ fn silent_brief_entry() {
         if mode != 0 {
             assert!(first["active"].is_null());
             assert_eq!(first["history"][3]["state"], "UNVERIFIED");
+            if mode == 2 {
+                assert_eq!(first["history"][3]["reason"], "missing_receipt");
+            }
             continue;
         }
         assert_eq!(first["active"]["scores"]["tokens"], json!([200, 300]));

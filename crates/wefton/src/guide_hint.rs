@@ -163,7 +163,7 @@ impl Invocation {
 
     /// Return true when this answer already has a next step. Existing
     /// repair commands always take priority over optional discovery.
-    pub fn finish(self, success: bool) -> bool {
+    pub fn finish(self, success: bool, data_source: &str) -> bool {
         let mut answer = ANSWER.with_borrow_mut(Option::take).unwrap_or_default();
         if !success && answer.offer.is_none() {
             return answer.printed;
@@ -177,6 +177,7 @@ impl Invocation {
             self.record(answer.offer, success && !answer.printed)
         };
         if let Some(line) = line {
+            let line = crate::next_commands::command_at_data_dir(line, &self.root, data_source);
             wefton_foundation::eprintln_clean!("next: {line}");
             return true;
         }
@@ -276,13 +277,13 @@ impl History {
             return None;
         }
         self.consecutive = self.consecutive.saturating_add(1).min(4);
-        let line = offer.or_else(|| {
-            (can_suggest && self.consecutive == 3)
-                .then(|| "wefton batch --file ops.jsonl".to_owned())
-        })?;
+        // Teach how to prepare a batch without choosing a file for execution.
+        const BATCH_GUIDE: &str = "wefton batch --help";
+        let line = offer
+            .or_else(|| (can_suggest && self.consecutive == 3).then(|| BATCH_GUIDE.to_owned()))?;
         // Outside a recorded turn, suppress the same suggestion on repeated
         // status reads. A batch suggestion already occurs once per streak.
-        if turn.is_some() || !line.starts_with("wefton batch ") {
+        if turn.is_some() || line != BATCH_GUIDE {
             let key = sha256_hex(format!("{}\0{}", self.last, turn.unwrap_or(&line)).as_bytes());
             if self.shown.contains(&key) {
                 return None;

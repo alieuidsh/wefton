@@ -159,6 +159,20 @@ pub struct SessionHostOutcome {
     pub l1_instruction_file_signal: Option<L1InstructionFileSignal>,
     pub l1_delivery: Option<L1DeliveryRecord>,
     pub conversation_restarted: Option<ConversationRestarted>,
+    /// At most one move and one observation failure per requested hop.
+    pub notices: Vec<SessionHostNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionHostNotice {
+    WorktreeMoved {
+        moved_to: String,
+        show_command: String,
+    },
+    PrefixUnavailable {
+        agent: String,
+        turn: String,
+    },
 }
 
 /// A stored vendor conversation was dropped because the effort changed and

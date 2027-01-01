@@ -681,7 +681,13 @@ fn run_show(
     }
     if let Some(role) = role.as_deref() {
         if task.is_none() && agent.is_none() && project.is_none() {
-            return crate::context_l2::write_role_l2_page(role, offset.as_deref(), json_flag, out);
+            return crate::context_l2::write_role_l2_page(
+                role,
+                offset.as_deref(),
+                max_bytes.as_deref(),
+                json_flag,
+                out,
+            );
         }
         let texts = crate::context_l2::resolve_role_texts(
             context,
@@ -703,6 +709,7 @@ fn run_show(
             ],
             role,
             offset.as_deref(),
+            max_bytes.as_deref(),
             json_flag,
             out,
         );

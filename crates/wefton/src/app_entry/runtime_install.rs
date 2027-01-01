@@ -15,7 +15,7 @@
 //! admission; admission (the same path as setup, probe in isolation)
 //! publishes the new ready entry only on success. Until then the old
 //! entry keeps serving running sessions, and the last good copy stays on
-//! disk: a failed version dir is removed, nothing else is.
+//! disk. Only a later successful install prunes older copies.
 //!
 //! A named path (including an earlier PATH registration) is report-only.
 //! Never re-probe it or change which program its registration selects.
@@ -405,21 +405,58 @@ fn install_wefton_owned(
             now,
         );
         if !confirmed {
-            let when = current_sight(state, id)
-                .map(|sight| format!(" (first seen {})", sight.first_seen))
-                .unwrap_or_default();
-            return outcome(
+            return awaiting_second_look(
+                state,
                 id,
-                Some(current.to_owned()),
-                Some(wanted.to_owned()),
-                false,
-                "awaiting_second_look",
-                format!("{id} {wanted} seen once, installs after a second equal look{when}"),
-                format!("{id} {wanted} 僅見過一次，第二次一致確認後安裝{when}"),
+                current,
+                wanted,
+                plan.url(),
+                plan.size(),
+                plan.archive_sri(),
             );
         }
     }
     fetch_and_admit(ports, state, list, id, current, wanted, &plan, now, consent)
+}
+
+fn awaiting_second_look(
+    state: &dyn StatePorts,
+    id: &str,
+    current: &str,
+    wanted: &str,
+    url: &str,
+    size: u64,
+    sri: &str,
+) -> InstallOutcome {
+    let first_seen = current_sight(state, id)
+        .filter(|sight| {
+            sight.version == wanted && sight.url == url && sight.size == size && sight.sri == sri
+        })
+        .map(|sight| sight.first_seen);
+    second_look_notice(id, current, wanted, first_seen)
+}
+
+fn second_look_notice(
+    id: &str,
+    current: &str,
+    wanted: &str,
+    first_seen: Option<u64>,
+) -> InstallOutcome {
+    let (when, when_zh) = first_seen.map_or_else(Default::default, |at| {
+        (
+            format!(" (first seen {at})"),
+            format!("（首次發現時間：{at}）"),
+        )
+    });
+    outcome(
+        id,
+        Some(current.to_owned()),
+        Some(wanted.to_owned()),
+        false,
+        "awaiting_second_look",
+        format!("{id} {wanted} seen once, installs after a second equal look{when}"),
+        format!("{id} {wanted} 僅見過一次，第二次一致確認後安裝{when_zh}"),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -854,6 +891,16 @@ mod install_tests {
     }
 
     #[test]
+    fn second_look_notice_labels_the_timestamp_in_each_language() {
+        let row = second_look_notice("xai.grok", "1", "2", Some(123));
+        assert!(row.message.ends_with(" (first seen 123)"));
+        assert!(row.message_zh.ends_with("（首次發現時間：123）"));
+        assert!(!row.message_zh.contains("first seen"));
+        let unknown = second_look_notice("xai.grok", "1", "2", None);
+        assert!(!unknown.message_zh.contains("首次發現時間"));
+    }
+
+    #[test]
     fn owned_paths_are_exactly_the_fetched_tree() {
         let data = Path::new("/data");
         let owned = |path: Option<&str>| {
@@ -931,6 +978,34 @@ mod install_tests {
         prune_old_copies(root.path(), "openai.codex", &["1.2.4"]);
         assert!(!old.exists(), "the freed copy goes with its read-only tree");
         assert!(new.exists(), "the kept copy stays");
+    }
+
+    #[test]
+    fn second_look_time_is_localized_for_the_matching_version() {
+        let root = tempfile::tempdir().unwrap();
+        let state = test_state(root.path());
+        let id = "xai.grok";
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-x86_64";
+        let sri = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+        assert!(!sight_install_candidate(
+            state.as_ref(),
+            id,
+            "2.0.25",
+            url,
+            9,
+            sri,
+            now
+        ));
+        let wait = |version, size| {
+            awaiting_second_look(state.as_ref(), id, "2.0.24", version, url, size, sri)
+        };
+        let row = wait("2.0.25", 9);
+        assert!(row.message.contains("first seen 100"));
+        assert!(row.message_zh.contains("首次發現時間：100"));
+        assert!(!row.message_zh.contains("first seen"));
+        assert!(!wait("2.0.26", 9).message.contains("first seen"));
+        assert!(!wait("2.0.25", 10).message.contains("first seen"));
     }
 
     #[test]

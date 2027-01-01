@@ -136,6 +136,8 @@ def version_line(binary):
 
 def main():
     runtime, binary, leader_sock, acp_argv = parse_argv(sys.argv[1:])
+    if runtime == "grok":
+        os.environ["GROK_DISABLE_AUTOUPDATER"] = "1"
     report = {
         "runtime": runtime,
         "bin": binary,
@@ -153,7 +155,6 @@ def main():
         "prompt_sent": False,
     }
     if leader_sock:
-        import os
         report["leader_sock_before"] = os.path.exists(leader_sock)
     started = time.time()
     agent = Agent([binary] + acp_argv)
@@ -225,7 +226,6 @@ def main():
         agent.close()
     report["elapsed_s"] = round(time.time() - started, 1)
     if leader_sock:
-        import os
         report["leader_sock_after"] = os.path.exists(leader_sock)
     json.dump(report, sys.stdout, indent=1, ensure_ascii=False)
     print()

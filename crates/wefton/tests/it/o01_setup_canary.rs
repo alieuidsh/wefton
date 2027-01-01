@@ -364,6 +364,11 @@ fn real_iso_o01_setup_and_doctor_warn_once_without_cpu_controller() {
 /// runs its canary degraded, with memory and process limits and no CPU
 /// setting anywhere; the report carries the one CPU warning and no scope
 /// fault, so no delegation repair is printed and no sudo is needed.
+/// Needs the `test-runtime` hooks in the driven binary (it answers the
+/// planted `WEFTON_TEST_CGROUP_ROOT` only then; production builds always
+/// read the kernel's own file), so the test exists only with it.
+/// 只在 test-runtime 下編譯：被測程序只在該特徵下理會植入的測試鉤子。
+#[cfg(feature = "test-runtime")]
 #[test]
 fn real_iso_o01_doctor_degrades_on_a_22_04_controllers_file() {
     use std::os::unix::fs::MetadataExt;
@@ -437,6 +442,9 @@ fn real_iso_o01_doctor_degrades_on_a_22_04_controllers_file() {
 /// kernel). Every invocation appends its argv to `systemd-run.log`
 /// beside it. Files, not the environment, configure it: the canary
 /// scrubs the scope's environment. Returns the fake and its log.
+/// Only the `test-runtime` tests below plant it (the driven binary
+/// answers `WEFTON_TEST_SYSTEMD_RUN` only with that feature).
+#[cfg(feature = "test-runtime")]
 fn plant_fake_systemd_run(home: &Path, refuse: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let fake = home.join("systemd-run");
     std::fs::write(home.join("refuse"), refuse).unwrap();
@@ -489,7 +497,9 @@ exec "$@"
 /// delegation repair. The log proves the manager was asked: either an
 /// `OOMPolicy` attempt went out and the retry went without it (the
 /// try-once fallback), or no such attempt went out at all (the version
-/// gate on a host older than 253).
+/// gate on a host older than 253). Needs the `test-runtime` hooks in
+/// the driven binary (see the 22.04 test above).
+#[cfg(feature = "test-runtime")]
 #[test]
 fn real_iso_o01_scope_survives_a_249_manager() {
     let home = tempfile::tempdir().unwrap();
@@ -576,7 +586,9 @@ fn real_iso_o01_scope_survives_a_249_manager() {
 /// A manager stricter than any shipped one (no real systemd refuses
 /// `TasksMax`; 249 refuses `OOMPolicy`): the probe fails, and setup and
 /// doctor show the manager's own first line in the fault detail while
-/// prescribing no `Delegate=` change.
+/// prescribing no `Delegate=` change. Needs the `test-runtime` hooks
+/// in the driven binary (see the 22.04 test above).
+#[cfg(feature = "test-runtime")]
 #[test]
 fn real_iso_o01_refused_scope_keeps_systemds_first_line() {
     let home = tempfile::tempdir().unwrap();

@@ -798,6 +798,7 @@ fn d15_data_dir_tree_is_owner_only_under_any_umask() {
 #[test]
 fn d15_child_scenario() {
     let Some(root) = std::env::var_os(D15_CHILD_ROOT) else {
+        wefton_foundation::eprintln_clean!("SKIP: only runs as a child of its parent test");
         return;
     };
     let root = PathBuf::from(root);
@@ -1033,6 +1034,7 @@ fn d15_assert_owner_only_tree(data: &Path) {
     );
 }
 
+// gitrepo-reviewed: git_person
 fn git_person(dir: &Path, args: &[&str]) -> String {
     let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
     let person = wefton_foundation::git_repo::GitRepo::person_argument(dir);

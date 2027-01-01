@@ -173,6 +173,19 @@ pub(crate) fn win_agent_ask(
     }
 }
 
+fn inline_busy(project: &str, data: &std::path::Path, source: &str) -> WeftonError {
+    let list = wefton_foundation::next_command::PrintedCommand::wefton(&["agent", "list"])
+        .flag("project", project);
+    let list = crate::next_commands::command_at_data_dir(list.to_string(), data, source);
+    win_failure(
+        ErrorCode::Conflict,
+        &format!(
+            "The agent is busy. Nothing was queued. Check {list} and retry after the turn. / 代理忙碌中，未排入任何請求。請執行 {list} 查看，等回合結束後再試。"
+        ),
+        "agent_busy",
+    )
+}
+
 /// The checks an inline turn would refuse on before any turn is sent: the
 /// asked agent must exist, be startable and, for a Codex agent, the data
 /// folder must hold the owner's Windows login approval.
@@ -230,10 +243,10 @@ fn preflight_inline_run(
         && wefton_feature_ports::agents::seat_activity(state.project_store(project)?, project, &id)?
             .is_some()
     {
-        return Err(win_failure(
-            ErrorCode::Conflict,
-            "The agent is busy. Check wefton agent list --project <id> and retry after the turn. Nothing was queued.",
-            "agent_busy",
+        return Err(inline_busy(
+            project,
+            &context.data_dir,
+            &context.data_source,
         ));
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -670,6 +683,29 @@ mod tests {
                 .chain([("reason".to_string(), JsonValue::String(reason.to_string()))])
                 .collect(),
         }
+    }
+
+    #[test]
+    fn inline_busy_explains_the_unqueued_ask_in_both_languages() {
+        let error = agent_refusal(inline_busy(
+            "proj_busy",
+            std::path::Path::new("chosen"),
+            "flag",
+        ));
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(
+            error.details["reason"],
+            JsonValue::String("agent_busy".into())
+        );
+        assert!(error.message.contains("Nothing was queued"));
+        assert!(error.message.contains("未排入任何請求"));
+        assert_eq!(
+            error
+                .message
+                .matches("wefton agent list --project proj_busy --data-dir chosen")
+                .count(),
+            2
+        );
     }
 
     #[test]

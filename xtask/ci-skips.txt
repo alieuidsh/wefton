@@ -1,0 +1,196 @@
+wefton	app_entry::host_probe::admission_tests::pin_refuses_windows_program_where_interop_is_mounted	requires WSL or a mounted Windows drive
+wefton	app_entry::host_probe::admission_tests::probe_refuses_windows_program_before_anything_runs	requires WSL or a mounted Windows drive
+wefton	app_entry::n01_project_e2e::d15_child_scenario	only runs as a child of its parent test
+wefton	app_entry::tier2_runtime::tier2_pool_tests::tier2_turn_leaves_a_person_pool_alone	requires opt-in user supervision
+wefton	app_entry_tests::runner_command_real::auto_wake_real::daemon_test_entry	only runs as a child of its parent test
+wefton	app_entry_tests::runner_command_real::sandbox_test_support::run	only runs as a child of its parent test
+wefton	commands::agent_tools::wsl_cli_tests::windows_retrieval_paths_are_translated_and_scoped	requires WSL or a mounted Windows drive
+wefton	context_defaults::tests::cli_paths_translate_or_refuse_naming_the_linux_path	requires WSL or a mounted Windows drive
+wefton	n01_commands::setup_real::tests::repair::r7_b832_support_run	only runs as a child of its parent test
+wefton	n01_commands::setup_real::tests::setup_default_actor_support_run	only runs as a child of its parent test
+wefton	n01_commands::setup_real::tests::setup_real_fresh_support_run	only runs as a child of its parent test
+wefton-artifacts	native_release::acquire::tests::the_reviewed_pi_archive_unpacks_with_its_whole_folder	needs reviewed pi archive
+wefton-desktop::it	live::masked_binaries_child	only runs as a child of its parent test
+wefton-host-state	linux_credential::tests::a_store_that_is_really_full_still_reads_and_says_so	requires a dedicated key store
+wefton-host-state::it	scratch_mount::sweep_entry	only runs as a child of its parent test
+wefton-isolation-backends	bwrap_launch::controls_tests::oom_scope_hog_helper_allocates_and_sleeps	only runs as a child of its parent test
+wefton-isolation-backends	bwrap_launch::controls_tests::real_host_scope_collects_finished_scopes	requires opt-in user supervision
+wefton-isolation-backends	bwrap_launch::tests::drive_bind_holding_a_red_mask_is_refused	requires WSL or a mounted Windows drive
+wefton-isolation-backends	bwrap_launch::tests::drive_equal_or_ancestor_mask_is_refused	requires WSL or a mounted Windows drive
+wefton-isolation-backends	bwrap_launch::tests::drive_symlink_bind_holding_a_red_mask_is_refused	requires WSL or a mounted Windows drive
+wefton-isolation-backends	bwrap_launch::tests::real_host_view_hides_windows_drives	requires WSL or a mounted Windows drive
+wefton-isolation-backends	bwrap_launch::tests::real_sandbox_blocks_windows_interop	requires WSL or a mounted Windows drive
+wefton-isolation-backends	home_view::tests::many_subfolders_narrowed_child	only runs in a child of the parent test
+wefton-isolation-backends	user_red_list_safety::tests::drive_spelling_is_stored_as_the_linux_path	requires WSL or a mounted Windows drive
+wefton-isolation-backends::it	real_iso_grok_prepare::real_iso_grok_real_binary_prepares_and_answers_initialize	needs staged Grok binary
+wefton-isolation-backends::it	rt3_secret_env::cases_a::rt3_nesting_skip_path_reports_without_hanging	deliberately exercises a missing bubblewrap probe
+wefton-isolation-backends::it	u_n01_check_backend_b::real_iso_redteam_p3_cargo_check_with_planted_config	needs bubblewrap namespaces and Rust tools the sandbox can mount from rustup or /usr/bin
+wefton-isolation-backends::it	u_n01_linux_exec_assembly::real_iso_bwrap_full_network_https_and_isolated_block	WEFTON_TEST_BWRAP enables live egress probes
+wefton-isolation-backends::it	u_n01_linux_exec_assembly::real_iso_guest_runs_a_real_binary_under_bubblewrap	WEFTON_TEST_BWRAP enables live egress probes
+wefton-library	ingest::tests::purge_pause_child_entry	only runs as a child of its parent test
+wefton-messages::it	goeson::goeson_crash_child	only runs as a child of its parent test
+wefton-messages::it	u_rootstore_send::race_child_sends	only runs as a child of its parent test
+wefton-process	bounded::descendants::tests::pidns_cleanup_inner	child only, launched inside a private PID namespace by real_iso_cleanup_tree_confined in realiso-3of12
+wefton-process	host_git::environment::tests::no_sandbox_keeps_the_test_door_below_target_tmp	Cargo must supply CARGO_TARGET_TMPDIR when compiling this test so it can check the target scratch directory
+wefton-process	kill_tree::end_tests::cgroup_drain_proves_natural_exit	core-3of4 needs a delegated cgroup v2 directory where the test can create a child group and move its process into it
+wefton-process	kill_tree::end_tests::cgroup_kill_proves_empty_via_populated	core-1of4 needs a delegated cgroup v2 directory where the test can create a child group and move its process into it
+wefton-process	pid_signal::tests::other_owned_member_never_vetoes_the_runner_road	core-4of4 needs a non-root user who can verify a live PID 2 owned by another user to exercise permission refusal
+wefton-process	reap_reuse_tests::reuse_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_left_behind_recycle_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_recycled_below_tracked_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_recycled_group_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_rv_fd_limit_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_rv_leftover_setsid_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_rv_prior_setsid_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_setsid_leaver_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_setsid_left_before_look_inner	only runs as a child of its parent test
+wefton-process	reap_reuse_tests::reuse_signal_after_recycle_inner	only runs as a child of its parent test
+wefton-process::it	brk_hostgitfix_p1::brk_p1_class_4_tmpdir_probe_inner	only runs as a child of its parent test
+wefton-process::it	u_c5_git_owned_b1a::isolated::synthetic_git_child_case	only runs as a child of its parent test
+wefton-storage	st_store::sqlite_engine::tests::journal_open_process_child	only runs as a child of its parent test
+wefton-storage	st_store::sqlite_engine::tests::sqlite_child_scenario	only runs as a child of its parent test
+wefton-storage::library_write_format	library_writer_process	only runs as a child of its parent test
+wefton::it	auto_timers_real::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	browser_engine_real::real_iso_browser_batch_one_look_and_refuses_replacement	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_click_below_fold_listed_and_clickable	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_click_overlay_and_live_refs	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_click_range_and_drag	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_click_targets_and_miss	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_click_typed_label_and_removed_handler	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_delegated_controls_and_state	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_drag_resize_hint	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_drag_scrolled_cells	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_drag_slider	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_drag_spellings	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_drawn_css_and_quiet_action	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_engine_flow_reads_clicks_and_shoots	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_engine_limits_close_and_turn_end	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_engine_refusals_stay_closed	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_float_targets_keep_overlay_checks	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_inner_scroll_target	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_local_drawn_resize_and_feedback	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_point_click_and_drag	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_point_empty_cell_state	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_point_scaled_full_shot	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_engine_real::real_iso_browser_svg_release_on_ref_and_batch	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_child_frame_import	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_data_document	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_dyn_builtins	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_eventsource	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_fetch	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_file_frame_in_local_page	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_font	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_frame	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_frame_srcdoc_script	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_frame_srcdoc_style_image_font	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_honest_use	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_image	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_importmap_changed	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_importmap_in_text	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_importmap_inserted	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_inserted_class	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_many_css_imports	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_many_ordered_scripts	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_media	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_module_chain	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_module_dynamic	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_module_non_javascript	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_module_static	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_module_worker	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_navigation	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_redirect	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_redirect_dynamic_import	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_redirect_inserted_module	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_redirect_static_script	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_redirect_style_image_font	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_script	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_sourcemap	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_stylesheet	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_svg_local_honest	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_svg_web_embedded	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_svg_web_file	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_web_frame_in_local_page	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_web_module_imports_file	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_web_style_imports_file	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_websocket	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_window_open_and_blob	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_file_policy_xhr	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_all_keeps_nested_controls_actionable	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_close_never_burns_the_budget	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_crashes_end_with_working_advice	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_degraded_says_page_tool_off	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_dev_signin	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_door_drops_rubbish	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_door_serves_a_hundred_connections	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_ends_normally	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_ends_on_kill_tree	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_ends_on_stop	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_ends_on_term_tree	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_fill_replaces_initial_and_edited_values	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_flow_survives_call_groups	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_password_hidden_in_replies_and_files	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_press_targets_the_named_control	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_refusals_stay_closed	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_restart_budget_reports_its_reason	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_revive_leaves_no_zombie	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_snapshot_keeps_text_past_the_preview	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_two_agents_keep_their_pages	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_two_calls_at_once_share_one_worker	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_worker_counts_toward_turn	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_worker_env_from_launcher_only	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_worker_inherits_no_door_fds	needs WEFTON_ENGINE_PROGRAM
+wefton::it	browser_turn_real::real_iso_turn_worker_killed_mid_turn_revives	needs WEFTON_ENGINE_PROGRAM
+wefton::it	checkfit_trial::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	desktop_switch_acceptance::interrupted_setup_writer_child	only runs as a child of its parent test
+wefton::it	diskfull_cures::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	ea_sandbox_init_activation::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	evcur_wait::evcur_helpers::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	first_run_next_step::a_build_without_the_signed_runtime_list_reports_the_version_floor	checkout contains the signed runtime list
+wefton::it	harness::channel_host::child	only runs as a child of its parent test
+wefton::it	message_send_turn::nopin_route_recovery_host_child	only runs as a child of its parent test
+wefton::it	n01_project_limits_cli::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	n01_project_open_cli::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	pi_real_turn::pi_sandbox_init::run	only runs as a child of its parent test
+wefton::it	pi_real_turn::real_iso_pi_a_cut_off_turn_that_sent_goes_on_in_the_same_session	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_a_cut_off_turn_with_a_cut_last_session_line_goes_on	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_a_cut_off_turn_with_a_damaged_session_starts_clean	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_a_cut_off_turn_with_a_linked_sessions_dir_shows_no_other_agent	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_a_route_busy_after_a_tool_call_waits_inside_the_turn	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_a_route_busy_everywhere_waits_and_goes_on_by_itself	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_a_spent_route_moves_on_waits_and_goes_on_after_a_raise	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_a_turn_at_its_limit_stops_once_and_goes_on_after_a_raise	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_a_turn_cut_off_after_a_tool_call_goes_on_and_repeats_nothing	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_fetch_admits_the_reviewed_archive	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_provider_refusal_reaches_the_turn_as_ours_without_the_key	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_reviewer_turn_reads_and_answers	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_second_ask_continues_the_session	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_stop_cancels_the_turn_and_scrubs	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_turn_reports_pi_gone_and_scrubs	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_worker_cannot_see_keys_net_or_host	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pi_worker_turn_answers_and_scrubs	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pisetup_fetch_yes_is_kept_and_check_asks_nothing	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pisetup_first_turn_answers_through_the_stub	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pisetup_off_takes_the_yes_back	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pisetup_person_yes_goes_to_end_and_second_run_asks_nothing	needs reviewed pi archive
+wefton::it	pi_real_turn::real_iso_pisetup_printed_lines_walk_to_first_turn	needs reviewed pi archive
+wefton::it	provider_live_trial::live_trial_with_real_keys	requires opt-in vendor sign-in
+wefton::it	sandbox_init_cli::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	sandbox_limits_inside::real_iso_sandbox_limits_pi_and_relay_run_scoped	needs reviewed pi archive
+wefton::it	silentok::real_iso_r4_no_setup_never_readmits_pi_without_consent	needs reviewed pi archive
+wefton::it	space_limits_acceptance::sandbox_test_support::run	only runs as a child of its parent test
+wefton::it	sr_wf13_promote_bisect_acceptance::real_iso_sandbox_init_run	only runs as a child of its parent test
+wefton::it	tmpleak_broker::child_holds_channel	only runs as a child of its parent test
+wefton::it	tmpleak_broker::child_refused_open	only runs as a child of its parent test
+wefton::it	wire_setup_skills_acceptance::child_runner	only runs as a child of its parent test
+wefton::it	wsl_acceptance::batch_agent_identity_still_refuses_a_drive_data_dir	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::doctor_faults_a_drive_data_dir	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::doctor_hints_a_project_on_a_drive	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::drive_data_dir_is_refused_naming_a_linux_path	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::env_data_dir_spelling_is_translated_like_the_flag	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::human_setup_shows_windows_leader_command	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::mcp_refuses_a_drive_data_dir_before_serving	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::mcp_refuses_relative_drive_data_dir	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::mcp_session_over_pipes_answers_and_exits_zero	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::setup_prints_the_windows_leader_block	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::user_path_flags_refuse_an_unmounted_drive	requires WSL or a mounted Windows drive
+wefton::it	wsl_acceptance::windows_data_dir_spelling_is_refused_naming_the_linux_path	requires WSL or a mounted Windows drive

@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -182,6 +182,14 @@ if "app-server" not in sys.argv:
 def send(obj):
     sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
     sys.stdout.flush()
+def open_replacement(path):
+    # Exercise a permissive umask in this fake process only. Another
+    # seat can check the replacement before the parent hardens it.
+    import tempfile
+    os.umask(0o002)
+    return tempfile.mkstemp(dir=os.path.dirname(path))
+def publish(tmp, path):
+    os.replace(tmp, path)
 def renew():
     try:
         path = os.path.join(os.environ["CODEX_HOME"], "auth.json")
@@ -196,12 +204,13 @@ def renew():
         tokens["refresh_token"] = next_token
         tokens["access_token"] = "a-%s" % next_token
         body["iat"] = generation
-        tmp = path + ".new"
-        with open(tmp, "w", encoding="utf-8") as handle:
+        fd, tmp = open_replacement(path)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(body, handle)
-        os.replace(tmp, path)
+            mode = os.fstat(handle.fileno()).st_mode & 0o777
+        publish(tmp, path)
         with open(os.path.join(os.environ["CODEX_HOME"], ".renewals"), "a", encoding="utf-8") as handle:
-            handle.write("renewed\n")
+            handle.write("renewed %03o\n" % mode)
     except (OSError, ValueError, IndexError, KeyError):
         pass
 for line in sys.stdin:
@@ -739,15 +748,14 @@ fn muse_standin_spent_rt1_refused() -> String {
 /// and one seat agent. `logins` are (path below home, content) pairs
 /// written before anything runs.
 fn admit(
-    runtime: &str,
-    model: &str,
-    effort: &str,
+    choice: (&str, &str, &str),
     binary_name: &str,
     standin: &str,
     list_entry: (&str, &str, &str, &str, &[u8]),
     logins: &[(&str, &str)],
     task_text: &str,
 ) -> (Rig, String, String) {
+    let (runtime, model, effort) = choice;
     let temp = wefton_testkit::ForceTempDir::new().expect("tempdir");
     let dir = temp.path().to_path_buf();
     let data = dir.join("data");
@@ -1287,9 +1295,7 @@ fn real_iso_loginrenew_muse_five_seats_private_copies_side_by_side() {
     }
     let standin = muse_standin();
     let (rig, agent_a, run_a) = admit(
-        MUSE,
-        MUSE_MODEL,
-        "high",
+        (MUSE, MUSE_MODEL, "high"),
         "muse",
         &standin,
         (
@@ -1464,9 +1470,7 @@ fn real_iso_loginrenew_grok_five_seats_private_copies_side_by_side() {
         return;
     }
     let (rig, agent_a, run_a) = admit(
-        GROK,
-        GROK_MODEL,
-        "medium",
+        (GROK, GROK_MODEL, "medium"),
         "grok",
         GROK_STANDIN,
         (
@@ -1545,9 +1549,7 @@ fn real_iso_loginrenew_copilot_five_seats_private_copies_side_by_side() {
         return;
     }
     let (rig, agent_a, run_a) = admit(
-        COPILOT,
-        COPILOT_MODEL,
-        "medium",
+        (COPILOT, COPILOT_MODEL, "medium"),
         "copilot",
         COPILOT_STANDIN,
         (
@@ -1635,9 +1637,7 @@ fn real_iso_loginrenew_muse_crash_mid_turn_next_turn_goes() {
     }
     let standin = muse_standin();
     let (rig, agent_a, run_a) = admit(
-        MUSE,
-        MUSE_MODEL,
-        "high",
+        (MUSE, MUSE_MODEL, "high"),
         "muse",
         &standin,
         (
@@ -1721,9 +1721,7 @@ fn real_iso_loginrenew_muse_seat_plants_stay_in_seat() {
     }
     let standin = muse_standin();
     let (rig, agent, run) = admit(
-        MUSE,
-        MUSE_MODEL,
-        "high",
+        (MUSE, MUSE_MODEL, "high"),
         "muse",
         &standin,
         (
@@ -1780,9 +1778,7 @@ fn real_iso_loginrenew_codex_old_file_renewed_once_three_seats() {
         return;
     }
     let (mut rig, agent_a, run_a) = admit(
-        CODEX,
-        CODEX_MODEL,
-        "low",
+        (CODEX, CODEX_MODEL, "low"),
         "bin/codex",
         CODEX_STANDIN,
         (
@@ -1849,10 +1845,14 @@ fn real_iso_loginrenew_codex_old_file_renewed_once_three_seats() {
     assert_ok_json(&done_a);
     assert_ok_json(&done_b);
     assert_ok_json(&done_c);
-    let renewals = fs::read_to_string(rig.data.join("logins/openai.codex/.renewals"))
-        .map(|text| text.lines().count())
-        .unwrap_or(0);
-    assert_eq!(renewals, 1, "Codex renewed exactly once");
+    use std::io::Read;
+    let mut renewals = String::new();
+    fs::File::open(rig.data.join("logins/openai.codex/.renewals"))
+        .unwrap()
+        .take(32)
+        .read_to_string(&mut renewals)
+        .unwrap();
+    assert_eq!(renewals, "renewed 600\n", "one private Codex renewal");
     let held = fs::read_to_string(&auth).unwrap();
     assert!(
         held.contains("rt-2"),
@@ -1869,9 +1869,7 @@ fn real_iso_loginrenew_grok_sigkill_after_save_recovers_next_start() {
         return;
     }
     let (rig, agent_a, run_a) = admit(
-        GROK,
-        GROK_MODEL,
-        "medium",
+        (GROK, GROK_MODEL, "medium"),
         "grok",
         GROK_STANDIN,
         (
@@ -1972,9 +1970,7 @@ fn real_iso_loginrenew_grok_person_renews_while_seat_runs() {
         return;
     }
     let (rig, agent_a, run_a) = admit(
-        GROK,
-        GROK_MODEL,
-        "medium",
+        (GROK, GROK_MODEL, "medium"),
         "grok",
         GROK_STANDIN,
         (
@@ -2057,9 +2053,7 @@ fn real_iso_loginrenew_copilot_ten_restarts_no_refusal() {
         return;
     }
     let (rig, agent_a, run_a) = admit(
-        COPILOT,
-        COPILOT_MODEL,
-        "medium",
+        (COPILOT, COPILOT_MODEL, "medium"),
         "copilot",
         COPILOT_STANDIN,
         (
@@ -2207,9 +2201,7 @@ fn real_iso_loginrenew_grok_long_turn_mid_turn_push() {
         return;
     }
     let (mut rig, agent, run) = admit(
-        GROK,
-        GROK_MODEL,
-        "medium",
+        (GROK, GROK_MODEL, "medium"),
         "grok",
         GROK_STANDIN,
         (
@@ -2267,9 +2259,7 @@ fn real_iso_loginrenew_muse_probe_before_seed_recovers_dead_seat() {
     }
     let standin = muse_standin_spent_rt1_refused();
     let (rig, agent, run) = admit(
-        MUSE,
-        MUSE_MODEL,
-        "high",
+        (MUSE, MUSE_MODEL, "high"),
         "muse",
         &standin,
         (
@@ -2342,4 +2332,280 @@ fn real_iso_loginrenew_muse_probe_before_seed_recovers_dead_seat() {
         kept.contains("LOGINRENEW-MUSE-OK"),
         "the turn answered: {kept:?}"
     );
+}
+
+/// Install u::rwx,g::rwx,o::--- even on Linux hosts without setfacl.
+fn set_default_acl(dir: &Path) -> std::io::Result<()> {
+    use rustix::fs::{XattrFlags, fsetxattr};
+
+    // linux/posix_acl_xattr.h v2, followed by (tag, permissions, undefined id)
+    // for ACL_USER_OBJ, ACL_GROUP_OBJ and ACL_OTHER.
+    let mut acl = 2_u32.to_le_bytes().to_vec();
+    for (tag, permissions) in [(1_u16, 7_u16), (4, 7), (32, 0)] {
+        acl.extend(tag.to_le_bytes());
+        acl.extend(permissions.to_le_bytes());
+        acl.extend(u32::MAX.to_le_bytes());
+    }
+    fsetxattr(
+        fs::File::open(dir)?,
+        "system.posix_acl_default",
+        &acl,
+        XattrFlags::empty(),
+    )?;
+    Ok(())
+}
+
+fn acl_probe_mode(dir: &Path) -> u32 {
+    let path = dir.join(".acl-bites");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(&path)
+        .unwrap();
+    let mode = file.metadata().unwrap().mode() & 0o777;
+    fs::remove_file(path).unwrap();
+    mode
+}
+
+fn default_acl_works(scratch: &Path) -> bool {
+    if let Err(error) = set_default_acl(scratch) {
+        eprintln!("cannot set default ACL ({error}), using fchmod");
+        return false;
+    }
+    let mode = acl_probe_mode(scratch);
+    if mode == 0o660 {
+        eprintln!(
+            "default ACL honored here (a fresh 0666 file landed 0660): running the true race"
+        );
+        true
+    } else {
+        eprintln!("default ACL NOT honored (fresh file landed {mode:04o}), using fchmod");
+        false
+    }
+}
+
+/// Only this vendor requests 0666 under the launcher's 0077 umask.
+/// mkstemp requests 0600, which masks off the group bits even with an ACL.
+fn pausing_codex_standin(chmod_itself: bool) -> String {
+    let (before, rest) = CODEX_STANDIN
+        .split_once("def open_replacement(path):")
+        .expect("private replacement setup");
+    let (_, renew) = rest.split_once("def renew():").expect("renewal body");
+    let fallback = if chmod_itself {
+        "os.fchmod(fd, 0o660)"
+    } else {
+        ""
+    };
+    // The only two other starts in this rig create shared waiter tickets
+    // after seeing bad rights. Keep the exclusive renewal open until both
+    // have reached that recheck. A timeout must leave no success marker.
+    format!(
+        r#"{before}def open_replacement(path):
+    tmp = path + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    {fallback}
+    return fd, tmp
+def publish(tmp, path):
+    import itertools, time
+    os.replace(tmp, path)
+    queue = os.path.join(os.path.dirname(path), "../../locks/login-openai.codex.queue")
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        with os.scandir(queue) as entries:
+            waiting = sum("-sh-" in e.name and e.name.endswith(".ticket")
+                          for e in itertools.islice(entries, 256))
+        if waiting == 2:
+            return
+        time.sleep(0.01)
+    raise SystemExit("two shared rechecks never arrived")
+def renew():{renew}"#
+    )
+}
+
+/// The sign-in
+/// folder carries a DEFAULT ACL (`u::rwx,g::rwx,o::---`) that ignores
+/// the renewing child's umask, so the renewed holder is briefly 0660.
+/// The first CLI renews while the fake vendor pauses after its
+/// rename; two more starts arrive mid-renewal. r4 refused them with
+/// `linux_login_bad_permissions`; now they wait out the vendor lock
+/// and all three turns succeed. Where the file system
+/// has no ACLs the test says so loudly and the fake sets 0660 itself.
+#[test]
+fn real_iso_loginrenew_codex_default_acl_race_no_refusal() {
+    if !require_bwrap() {
+        return;
+    }
+    let scratch = wefton_testkit::ForceTempDir::new().expect("tempdir");
+    let acl = default_acl_works(scratch.path());
+    let standin = pausing_codex_standin(!acl);
+    let (mut rig, agent_a, run_a) = admit(
+        (CODEX, CODEX_MODEL, "low"),
+        "bin/codex",
+        &standin,
+        (
+            CODEX,
+            CODEX_PROTOCOL,
+            CODEX_VERSION,
+            "bin/codex",
+            standin.as_bytes(),
+        ),
+        &[(".codex/auth.json", &codex_token(1))],
+        "Reply OK",
+    );
+    let codex_dir = rig.data.join("logins/openai.codex");
+    let auth = codex_dir.join("auth.json");
+    age_file(&auth, 25);
+    if acl {
+        set_default_acl(&codex_dir).expect("default ACL worked on scratch but failed here");
+        assert_eq!(
+            acl_probe_mode(&codex_dir),
+            0o660,
+            "the sign-in folder's default ACL must make 0660 files"
+        );
+    } else {
+        eprintln!("fallback fake in force: it sets 0660 on the replacement descriptor");
+    }
+    // The person's own Codex answering outside: the pausing fake.
+    let fake = rig.dir.join("bin/codex").to_string_lossy().into_owned();
+    rig.extra_env.insert("WEFTON_CODEX_BIN".into(), fake);
+    let (agent_b, run_b) = spawn_seat(&rig, "worker-b", CODEX, CODEX_MODEL, "low", "Reply OK");
+    let (agent_c, run_c) = spawn_seat(&rig, "worker-c", CODEX, CODEX_MODEL, "low", "Reply OK");
+    let project = rig.project.clone();
+    // The first CLI renews; the two more start only once the holder
+    // is visibly 0660, so they truly authorize mid-renewal.
+    let child_a = rig.spawn_async(&[
+        "session",
+        "run",
+        "--once",
+        "--project",
+        &project,
+        "--agent",
+        &agent_a,
+        "--run-id",
+        &run_a,
+    ]);
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        let mode = fs::metadata(&auth).map(|m| m.mode() & 0o777).unwrap_or(0);
+        if mode == 0o660 {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "the renewal never showed a 0660 holder (last {mode:04o})"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("holder is 0660 mid-renewal: starting the two late seats now");
+    let child_b = rig.spawn_async(&[
+        "session",
+        "run",
+        "--once",
+        "--project",
+        &project,
+        "--agent",
+        &agent_b,
+        "--run-id",
+        &run_b,
+    ]);
+    let child_c = rig.spawn_async(&[
+        "session",
+        "run",
+        "--once",
+        "--project",
+        &project,
+        "--agent",
+        &agent_c,
+        "--run-id",
+        &run_c,
+    ]);
+    let (done_a, done_b, done_c) = std::thread::scope(|scope| {
+        let held_a = scope.spawn(move || wait_output(child_a, 240));
+        let held_b = scope.spawn(move || wait_output(child_b, 240));
+        let held_c = scope.spawn(move || wait_output(child_c, 240));
+        (
+            held_a.join().unwrap(),
+            held_b.join().unwrap(),
+            held_c.join().unwrap(),
+        )
+    });
+    assert_ok_json(&done_a);
+    assert_ok_json(&done_b);
+    assert_ok_json(&done_c);
+    use std::io::Read;
+    let mut renewals = String::new();
+    fs::File::open(codex_dir.join(".renewals"))
+        .unwrap()
+        .take(32)
+        .read_to_string(&mut renewals)
+        .unwrap();
+    assert_eq!(
+        renewals, "renewed 660\n",
+        "one renewal with both starts waiting"
+    );
+    let holder = fs::File::open(&auth).unwrap();
+    assert_eq!(holder.metadata().unwrap().mode() & 0o777, 0o600);
+    let mut held = String::new();
+    holder.take(4096).read_to_string(&mut held).unwrap();
+    assert!(
+        held.contains("rt-2"),
+        "the host holds the renewal: {held:?}"
+    );
+}
+
+/// A file that is really wrong with no renewal running
+/// is still refused with the same code — the recheck under the free
+/// lock changes nothing. The file is young, so no renewal runs at
+/// all; after the repair the next seat turns.
+#[test]
+fn real_iso_loginrenew_codex_wrong_rights_no_renewal_still_refused() {
+    if !require_bwrap() {
+        return;
+    }
+    let (rig, agent_a, run_a) = admit(
+        (CODEX, CODEX_MODEL, "low"),
+        "bin/codex",
+        CODEX_STANDIN,
+        (
+            CODEX,
+            CODEX_PROTOCOL,
+            CODEX_VERSION,
+            "bin/codex",
+            CODEX_STANDIN.as_bytes(),
+        ),
+        &[(".codex/auth.json", &codex_token(1))],
+        "Reply OK",
+    );
+    let auth = rig.data.join("logins/openai.codex/auth.json");
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o640)).unwrap();
+    let start = Instant::now();
+    let denied = rig.run_once(&agent_a, &run_a);
+    let elapsed = start.elapsed();
+    assert!(
+        !denied.status.success(),
+        "a wrong file is refused: {}",
+        String::from_utf8_lossy(&denied.stdout)
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&denied.stdout),
+        String::from_utf8_lossy(&denied.stderr)
+    );
+    assert!(
+        text.contains("linux_login_bad_permissions"),
+        "the same code as before: {text:?}"
+    );
+    assert!(
+        text.contains("retained_spawn_refused"),
+        "the spawn is refused: {text:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(120),
+        "no retry loop, no long wait: {elapsed:?}"
+    );
+    // Repair the rights and the next seat turns: nothing else broke.
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o600)).unwrap();
+    let (agent_b, run_b) = spawn_seat(&rig, "worker-b", CODEX, CODEX_MODEL, "low", "Reply OK");
+    rig.assert_run_ok(&agent_b, &run_b);
 }

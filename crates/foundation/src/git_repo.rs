@@ -332,6 +332,7 @@ mod tests {
     /// R8 provenance: the constructors never touch the filesystem, so no worktree content
     /// can influence the value: missing folders construct as well as real ones.
     #[test]
+    // gitrepo-reviewed: constructors_read_nothing
     fn constructors_read_nothing() {
         let missing = Path::new("/nonexistent-wefton-r8-provenance/repo");
         let stored = VerifiedGitFolder::new(missing.join(".git"), 7, 9);
@@ -407,23 +408,52 @@ mod tests {
         "<unknown>".to_string()
     }
 
-    fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
+    fn walk(
+        dir: &std::path::Path,
+        files: &mut Vec<std::path::PathBuf>,
+        budget: &mut usize,
+        depth: usize,
+    ) {
+        assert!(depth < 64, "source tree is too deep: {}", dir.display());
+        let entries = std::fs::read_dir(dir).expect("source directory");
+        for entry in entries {
+            assert!(*budget > 0, "source tree exceeds entry limit");
+            *budget -= 1;
+            let entry = entry.expect("source entry");
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name == "target" || name == ".git" {
                 continue;
             }
-            if path.is_dir() {
-                walk(&path, files);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
+            let kind = entry.file_type().expect("source file type");
+            assert!(!kind.is_symlink(), "source symlink: {}", path.display());
+            if kind.is_dir() {
+                walk(&path, files, budget, depth + 1);
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
                 files.push(path);
             }
         }
+    }
+
+    fn source_text(path: &std::path::Path) -> String {
+        use std::io::Read;
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        let file = std::fs::File::open(path).expect("open source");
+        assert!(file.metadata().expect("source metadata").is_file());
+        let mut text = String::new();
+        let size = file
+            .take(LIMIT + 1)
+            .read_to_string(&mut text)
+            .expect("read source");
+        assert!(size as u64 <= LIMIT, "source too large: {}", path.display());
+        text
+    }
+
+    #[test]
+    fn construction_scan_limits_directory_entries() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(std::panic::catch_unwind(|| walk(root, &mut Vec::new(), &mut 0, 0)).is_err());
     }
 
     /// R8 provenance: every construction site of (a) to (c) in the workspace is a reviewed
@@ -431,21 +461,29 @@ mod tests {
     /// from a worktree's content. A new site fails here until it is reviewed and listed.
     /// (`wefton_made` takes no input, so no content can reach it.)
     #[test]
+    // gitrepo-reviewed: construction_sites_are_reviewed
     fn construction_sites_are_reviewed() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..");
         let root = root.canonicalize().expect("workspace root");
         let mut files = Vec::new();
-        walk(&root.join("crates"), &mut files);
+        walk(&root.join("crates"), &mut files, &mut 30_000, 0);
         let mut sites = std::collections::BTreeSet::new();
+        let mut recognized = std::collections::BTreeSet::new();
         for file in &files {
-            let Ok(text) = std::fs::read_to_string(file) else {
-                continue;
-            };
+            let text = source_text(file);
             let lines: Vec<&str> = text.lines().collect();
             for (at, line) in lines.iter().enumerate() {
                 let trimmed = line.trim_start();
+                if let Some(name) = trimmed.strip_prefix("// gitrepo-reviewed: ") {
+                    let rel = file.strip_prefix(&root).unwrap_or(file);
+                    let site = format!("{}:{}", rel.to_string_lossy().replace('\\', "/"), name);
+                    assert!(
+                        recognized.insert(site.clone()),
+                        "duplicate review entry: {site}"
+                    );
+                }
                 if trimmed.starts_with("//") {
                     continue;
                 }
@@ -463,10 +501,6 @@ mod tests {
                 }
             }
         }
-        let recognized: std::collections::BTreeSet<String> = RECOGNIZED_SITES
-            .iter()
-            .map(|site| site.to_string())
-            .collect();
         let unknown: Vec<&String> = sites.difference(&recognized).collect();
         assert!(
             unknown.is_empty(),
@@ -478,158 +512,4 @@ mod tests {
             "stale allowlist entries (remove them): {stale:?}"
         );
     }
-
-    /// Every reviewed construction site, as `path/to/file.rs:function`.
-    const RECOGNIZED_SITES: &[&str] = &[
-        // Cleanup writes kept refs in the project recorded on the leftover,
-        // both for the snapshot and its rollback. The worktree is pinned.
-        "crates/maintenance/src/ops_cleanup_remove.rs:delete_item",
-        "crates/maintenance/src/ops_cleanup_remove.rs:keep_dirty_snapshot_staged",
-        // HOSTGITB unit and integration fixtures supply their own temporary
-        // repository arguments and the linked seat's verified common directory.
-        "crates/process/src/host_git.rs:known_common_masks_missing_instruction_entries",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_large_lfs_and_rrcache_ok",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_plain_drivers_run_inside_wall1",
-        "crates/process/tests/it/hostgitb_r5.rs:hostgitb_r5_no_drivers_overhead_under_5ms",
-        "crates/process/tests/it/hostgitb_r5.rs:run_env",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_configured_but_unused_passes",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_discovery_limit_refuses_by_name",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_hostile_filter_shapes_refused_before_start",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_lfs_and_crypt_exact_forms_pass_wall0",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_lfs_filter_process_passes_wall0",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_merge_driver_and_textconv_refused",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_no_drivers_no_added_step",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_person_config_during_run_kept",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_submodule_update_procedure_refused_before_start",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_unknown_entry_left_alone_no_refusal",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_way1_rebase_exec_closed",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_way2_nested_repo_closed",
-        "crates/process/tests/it/hostgitb_r4.rs:hostgitb_r4_way3_submodule_git_closed",
-        "crates/process/tests/it/hostgitb_r4.rs:run",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_config_append_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_config_worktree_creation_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_escape_probe_hook_plant_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_hooks_plant_blocked_when_missing",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_hooks_plant_blocked_when_present",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_info_creation_blocked_when_missing",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_info_write_blocked_when_present",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_r3_hookspath_and_include_path_into_worktree_protected",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_r3_way1_rename_dotgit_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_r3_way2_commondir_create_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_r3_way3_linked_worktree_commondir_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_r3_way4_seat_worktree_commondir_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_r3_way5_submodule_hook_and_config_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:hostgitb_worktree_common_config_worktree_blocked",
-        "crates/process/tests/it/hostgitb_ways.rs:run_env",
-        // The watchdog takes the worktree from the seat record, resolves it,
-        // matches the recorded replay cwd and uses the verified project folder.
-        "crates/agents/src/runner_svc/watchdog/prelaunch_replay.rs:continue_once",
-        "crates/code-index/tests/it/linked_worktree.rs:build_and_find_on_a_linked_worktree_project",
-        "crates/foundation/src/git_repo.rs:construction_sites_are_reviewed",
-        "crates/foundation/src/git_repo.rs:constructors_read_nothing",
-        "crates/maintenance/src/ops_cleanup.rs:remove_git_worktree_at",
-        "crates/maintenance/src/ops_cleanup.rs:whose_for_leftover",
-        "crates/maintenance/src/ops_host_worktrees.rs:copy",
-        // The path comes from the project's record, is absolute and pinned
-        // by checked_path, not from the content of a worktree.
-        "crates/maintenance/src/ops_integration_branches.rs:run_for_project",
-        // Repair retention gets the project folder and verified identity from
-        // the project record before asking the host to use it.
-        "crates/review/src/review_assign/repair_apply.rs:commit_repair",
-        "crates/messages/src/task_lifecycle.rs:dependency_decision",
-        "crates/messages/src/task_lifecycle.rs:dependency_main",
-        "crates/messages/src/task_lifecycle.rs:start_dependent",
-        "crates/messages/src/task_lifecycle/brief_scope.rs:compute",
-        "crates/messages/src/task_lifecycle/flow/report.rs:assignee_tip_from",
-        "crates/messages/src/task_lifecycle/flow/report.rs:seat_commit_state",
-        "crates/messages/src/task_lifecycle/report_guard/linux.rs:clean_tip_counted",
-        "crates/messages/src/task_lifecycle/report_guard/hidden.rs:require_untouched",
-        "crates/messages/src/wait_events/mod.rs:project_main",
-        "crates/messages/src/task_lifecycle/restack.rs:build_join_report",
-        "crates/messages/src/task_lifecycle/restack.rs:build_linear_scope",
-        "crates/messages/src/task_lifecycle/restack.rs:check_report_parents",
-        "crates/messages/src/task_lifecycle/restack.rs:project_main_repo",
-        "crates/messages/src/task_lifecycle/restack.rs:work_still_on_current_main",
-        "crates/process/src/host_git.rs:git_repo_legacy_row_plain_folder_goes_on",
-        "crates/process/src/host_git.rs:git_repo_project_bare_exchange_refuses_before_git_starts",
-        "crates/process/src/host_git.rs:git_repo_project_folder_exchange_refuses_before_git_starts",
-        "crates/process/src/host_git.rs:git_repo_project_missing_dotgit_refuses_before_git_starts",
-        "crates/process/src/host_git.rs:git_repo_project_pointer_mismatch_names_complete_repair",
-        "crates/process/src/host_git.rs:git_repo_seat_own_clone_folder_is_not_compared",
-        "crates/process/src/host_git.rs:seat_claiming_another_seat_is_refused",
-        "crates/process/src/host_git.rs:seat_commondir_elsewhere_is_refused",
-        "crates/process/src/host_git.rs:seat_dotgit_symlink_is_refused",
-        "crates/process/src/host_git.rs:seat_gitdir_at_a_red_folder_is_refused",
-        "crates/process/src/host_git.rs:seat_gitdir_at_a_regular_file_is_refused",
-        "crates/process/src/host_git.rs:seat_gitdir_outside_the_home_is_refused",
-        "crates/process/src/host_git.rs:seat_relative_back_link_resolves_against_the_admin_folder",
-        "crates/process/src/host_git.rs:seat_worktree_confines_with_the_known_git_folder",
-        "crates/process/src/host_git.rs:within",
-        "crates/process/src/worktree_git.rs:a_linked_worktree_and_a_forged_tree_both_commit_as_the_project_says",
-        "crates/process/src/worktree_git.rs:constructors_ignore_hostile_worktree_content",
-        "crates/process/src/worktree_git.rs:linked_project_identity_is_read_through_the_record_value",
-        "crates/process/src/worktree_git.rs:persons_own_settings_are_read_without_a_repository",
-        "crates/process/src/worktree_git.rs:seat_worktree_runs_git_with_the_known_folder",
-        "crates/process/src/worktree_git.rs:source_validation_rejects_changed_head_and_redirected_git_environment",
-        "crates/process/tests/it/gitbytes_acceptance.rs:private_copy_from_a_linked_worktree_source",
-        "crates/process/tests/it/gitbytes_acceptance.rs:private_copy_round_trip_binds_to_the_recorded_identity",
-        "crates/process/tests/it/u_c5_process_a_worktree_git.rs:p_git_changed_files_lists_tracked_and_untracked_sorted",
-        "crates/process/tests/it/u_c5_process_a_worktree_git_hooks.rs:child_env",
-        "crates/projects/src/worker_git_copy.rs:prepare",
-        "crates/projects/src/worker_git_copy_sweep.rs:sweep_one",
-        "crates/projects/src/worktree_alloc.rs:ensure_verified_writer_worktree",
-        "crates/projects/src/worktree_alloc.rs:ensure_worktree",
-        "crates/projects/src/worktree_alloc/git_copy.rs:prepare_windows",
-        "crates/projects/src/worktree_alloc/ownership.rs:undo_allocation",
-        "crates/review/src/review_assign.rs:seat_repo_for",
-        "crates/review/src/review_copy.rs:seat_repo",
-        "crates/review/src/review_verify_cli/verify_impl.rs:seat_repo_for_verify",
-        "crates/review/src/verify_precheck.rs:seat_repo_for",
-        "crates/sessions/src/session_command.rs:seat_repo_for",
-        "crates/sessions/src/session_command/fresh_worktree.rs:make_git",
-        "crates/sessions/src/session_command/retry_break_tests.rs:break_linked_seat_value_runs_session_git_commands",
-        "crates/sessions/src/session_command/role_pack.rs:pack_index_notice",
-        "crates/wefton/src/agent_facade.rs:run_find",
-        // The canonical repository named by the person opening the project.
-        "crates/wefton/src/app_entry/check_detect.rs:commit_markers",
-        "crates/wefton/src/app_entry/n01_process.rs:bind_with_resource",
-        "crates/wefton/src/app_entry/n01_process_tests.rs:the_factory_hands_git_identity_to_the_launch_owner",
-        "crates/wefton/src/app_entry/n01_project.rs:derive_worker_source",
-        "crates/wefton/src/app_entry/n01_project.rs:finish_with",
-        "crates/wefton/src/app_entry/n01_project.rs:prepare",
-        "crates/wefton/src/app_entry/n01_project.rs:windows_prepare",
-        "crates/wefton/src/app_entry/n01_project_defaults.rs:repo",
-        "crates/wefton/src/app_entry/n01_project_e2e.rs:git_person",
-        "crates/wefton/src/app_entry/n01_project_tests.rs:owned_worktree_is_at_recorded_commit_and_rejects_mismatch",
-        "crates/wefton/src/app_entry/n01_sessions.rs:construct",
-        "crates/wefton/src/app_entry/n01_status.rs:code_index_status",
-        "crates/wefton/src/app_entry/seat_refresh.rs:fetch_earlier",
-        "crates/wefton/src/app_entry/seat_refresh.rs:stand_inner",
-        "crates/wefton/src/app_entry/setup_sandbox_init.rs:write_evidence",
-        "crates/wefton/src/app_entry/tool_servers.rs:prepare_export",
-        "crates/wefton/src/code_index_command.rs:execute_find_cli",
-        "crates/wefton/src/code_index_command.rs:execute_index_cli",
-        "crates/wefton/src/code_index_triggers.rs:resolve_integration_rev",
-        "crates/wefton/src/code_index_triggers.rs:trigger_base_build_with_result",
-        "crates/wefton/src/code_index_triggers.rs:trigger_space_overlay_with",
-        "crates/wefton/src/n01_review_refs.rs:whose",
-        "crates/wefton/src/project_main.rs:detect_at_open",
-        "crates/wefton/src/project_main.rs:refuse_main_branch_change",
-        // The seat row supplies the worktree and the registered project supplies its Git identity.
-        "crates/wefton/src/project_main.rs:request_folder_mark",
-        "crates/wefton/src/project_main.rs:resolve_for_project",
-        "crates/wefton/src/project_main.rs:resolve_in_repo_with_repair",
-        "crates/wefton/src/project_main.rs:verify_branch_in_repo",
-        "crates/wefton/src/project_checks_command.rs:export_main",
-        "crates/wefton/src/project_checks_command.rs:export_main_on_a_linked_worktree_project",
-        "crates/wefton/src/project_checks_command.rs:trial",
-        "crates/wefton/src/task_settlement.rs:git_text",
-        // The hand-over carry takes the seat folder from the agent row
-        // and the verified folder from the project row: both records,
-        // never worktree content.
-        "crates/wefton/src/task_handover_carry.rs:whose",
-        "crates/wefton/tests/it/n01_project_open_cli.rs:real_iso_missing_git_folder_repair_command_runs_as_printed",
-        "crates/wefton/tests/it/n01_project_open_cli.rs:real_iso_seat_mismatch_repair_command_runs_as_printed",
-        "crates/wefton/tests/it/writer_worktree_real.rs:git_known",
-    ];
 }

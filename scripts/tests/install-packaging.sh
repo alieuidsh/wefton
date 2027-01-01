@@ -146,8 +146,15 @@ if grep -q 'When all running turns finish' "$tmp/first-install.log"; then
     exit 1
 fi
 "$tmp/download-prefix/bin/wefton" --version | grep -q 'wefton 0.0.0-test'
+grep -q 'wefton setup' "$tmp/first-install.log"
 # An update must tell a person how to restart a runner after its turn ends.
 (cd "$tmp/download" && sh install.sh --archive "$mockball" --sums SHA256SUMS --prefix "$tmp/download-prefix") > "$tmp/update-guidance.log"
+grep -q 'Updated wefton' "$tmp/update-guidance.log"
+grep -q 'No further setup is needed' "$tmp/update-guidance.log"
+if grep -q 'wefton setup' "$tmp/update-guidance.log"; then
+    echo 'upgrade repeated first-install instructions' >&2
+    exit 1
+fi
 grep -q 'When all running turns finish' "$tmp/update-guidance.log"
 grep -Fqx "'$tmp/download-prefix/bin/wefton' runner stop --keep-auto-start --project \"\$PROJECT\" && '$tmp/download-prefix/bin/wefton' runner start --project \"\$PROJECT\"" "$tmp/update-guidance.log"
 # The printed command must work from another directory, even with a quote in
@@ -909,9 +916,13 @@ printf 'inner caller=%s cargo_home=%s commit=%s describe=%s test_key=%s test_env
     "${CALLER_FLAG-}" "$CARGO_HOME" "${WEFTON_BUILD_COMMIT-}" "${WEFTON_BUILD_DESCRIBE-}" \
     "${WEFTON_RELEASE_TEST_KEY-}" "${WEFTON_RELEASE_TEST_ENVELOPE-}"
 mkdir -p "$2/bin"
-printf fixture > "$2/bin/wefton"
+cat "$1/assets/runtime-list.envelope.json" > "$2/bin/wefton"
 BIN
 cat > "$bothrepo/scripts/package-release.sh" <<'BIN'
+if [ -n "${WEFTON_RELEASE_TEST_ENVELOPE-}" ]; then
+    cmp "$1/bin/wefton" "$WEFTON_RELEASE_TEST_ENVELOPE" || exit 1
+    cat "$1/bin/wefton"
+fi
 printf 'package caller=%s cargo_home=%s commit=%s describe=%s test_key=%s test_env=%s\n' \
     "${CALLER_FLAG-}" "$CARGO_HOME" "${WEFTON_BUILD_COMMIT-}" "${WEFTON_BUILD_DESCRIBE-}" \
     "${WEFTON_RELEASE_TEST_KEY-}" "${WEFTON_RELEASE_TEST_ENVELOPE-}"
@@ -946,8 +957,23 @@ if WEFTON_RELEASE_TEST_ENVELOPE="$bothrepo/assets/runtime-list.envelope.json" \
 fi
 grep -q 'WEFTON_RELEASE_TEST_ENVELOPE' "$tmp/tve.log"
 # With --test-list and --test-envelope on the command line, both enter the clean room.
-printf '{}\n' > "$tmp/test-env.json"
+printf '{"sequence":42}\n' > "$tmp/test-env.json"
 CALLER_FLAG=present CARGO_HOME="$tmp/both-caller-cargo" \
     sh -c 'cd "$1" && shift && exec "$@"' sh "$bothrepo" "$root/scripts/build-release.sh" HEAD "$tmp/both-out" --without-browser --test-list 't-test:abc' '1 2' --test-envelope "$tmp/test-env.json" >"$tmp/both-test.log" 2>&1
-grep -q 'package caller= .* test_key=t-test:abc test_env=.*/test-env\.json$' "$tmp/both-test.log"
+grep -q 'package caller= .* test_key=t-test:abc test_env=.*/assets/runtime-list\.envelope\.json$' "$tmp/both-test.log"
+grep -Fxq '{"sequence":42}' "$tmp/both-test.log"
+grep -Fxq '{}' "$bothrepo/assets/runtime-list.envelope.json"
+if (cd "$bothrepo" && "$root/scripts/build-release.sh" HEAD "$tmp/both-out" --without-browser \
+    --test-list 't-test:abc' '1 2' --test-envelope missing.json) >"$tmp/missing-env.log" 2>&1; then
+    echo 'build accepted a missing test envelope' >&2
+    exit 1
+fi
+grep -q 'cannot copy test envelope' "$tmp/missing-env.log"
+truncate -s 4194305 "$tmp/test-env.json"
+if (cd "$bothrepo" && "$root/scripts/build-release.sh" HEAD "$tmp/both-out" --without-browser \
+    --test-list 't-test:abc' '1 2' --test-envelope ../test-env.json) >"$tmp/over.log" 2>&1; then
+    echo 'build accepted an oversized test envelope' >&2
+    exit 1
+fi
+grep -q 'test envelope is over 4 MiB' "$tmp/over.log"
 echo 'install-packaging: PASS'

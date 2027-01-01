@@ -206,14 +206,13 @@ impl wefton_feature_ports::usage::UsageService for PacingCompose {
         &self,
         project_id: &str,
         agent_id: Option<&str>,
-        runtime: &str,
-        model: Option<&str>,
+        pool: &SeatPool,
         now: std::time::SystemTime,
     ) -> Result<
         Option<wefton_feature_ports::usage::QuotaHold>,
         wefton_foundation::core_error::WeftonError,
     > {
-        quota::peek(self, project_id, agent_id, runtime, model, now)
+        quota::peek(self, project_id, agent_id, pool, now)
     }
 
     fn fresh_quota_exhausted(

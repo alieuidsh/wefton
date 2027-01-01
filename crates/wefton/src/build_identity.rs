@@ -51,8 +51,15 @@ fn embedded_list_sequence() -> Option<u64> {
 /// The program's version, browser and source revision for `args`
 /// (validated like the `version` command's own arguments).
 pub fn version_info(args: &[String]) -> Result<VersionInfo, WeftonError> {
+    version_info_for_engine(args, crate::browser_embedded::version_engine())
+}
+
+fn version_info_for_engine(
+    args: &[String],
+    engine: Option<String>,
+) -> Result<VersionInfo, WeftonError> {
     let mut info = version_without_source(args, env!("CARGO_PKG_VERSION"))?;
-    info.browser = crate::browser_embedded::version_engine();
+    info.browser = engine;
     info.list_sequence = embedded_list_sequence();
     if let (Some(commit), Some(describe)) = (
         option_env!("WEFTON_BUILD_COMMIT"),
@@ -81,18 +88,16 @@ mod tests {
 
     #[test]
     fn version_info_with_declared_engine_reports_it() {
-        // Declaring the engine flips process-global state; no other unit
-        // test in this process may depend on the undeclared state (the
-        // undeclared paths are covered by the integration tests, which run
-        // the built binaries in their own processes).
-        crate::browser_embedded::declare();
-        assert!(crate::browser_embedded::embedded());
-        let info = version_info(&[]).unwrap();
+        let info =
+            version_info_for_engine(&[], Some(crate::browser_embedded::ENGINE_NAME.to_owned()))
+                .unwrap();
         assert_eq!(
             info.browser.as_deref(),
             Some(crate::browser_embedded::ENGINE_NAME)
         );
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        // This test binary has no engine. The simulated build must not change it.
+        assert_eq!(version_info(&[]).unwrap().browser, None);
     }
 
     #[test]

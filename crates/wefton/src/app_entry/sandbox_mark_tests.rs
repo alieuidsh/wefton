@@ -329,6 +329,7 @@ fn check_confined_git() {
     // so the mark below is vacuous and only checked where git
     // confines.
     if !wefton_process::host_git::bubblewrap_usable() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let data = scratch_dir("git-data");
@@ -425,6 +426,7 @@ fn brk_confined_git_carries_mark() {
     // so the mark below is vacuous and only checked where git
     // confines.
     if !wefton_process::host_git::bubblewrap_usable() {
+        eprintln!("SKIP: bubblewrap unavailable");
         return;
     }
     let data = scratch_dir("brk-git-data");

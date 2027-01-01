@@ -249,7 +249,7 @@ pub(super) fn timer_work_pending(
         if recipient_never_runs(store, &field_str(&row, "to").unwrap_or_default()) {
             continue;
         }
-        if field_str(&row, "from").is_none_or(|from| from.is_empty()) {
+        if timer_sender(&row).is_none() {
             continue;
         }
         let kind = if is_kind(&row, KIND_REVIEW) {
@@ -260,7 +260,7 @@ pub(super) fn timer_work_pending(
         if kind == KIND_REVIEW {
             let task_id = task_of(&row);
             let reviewer = field_str(&row, "to").unwrap_or_default();
-            if recorded_verdict(store, task_id.as_deref(), &reviewer)? {
+            if skip_verdict_timer(store, task_id.as_deref(), &reviewer)? {
                 continue;
             }
         } else if let Some(task) =
@@ -292,14 +292,14 @@ pub(super) fn timer_work_pending(
         if recipient_never_runs(store, &reviewer) {
             continue;
         }
-        if recorded_verdict(store, Some(&task.id), &reviewer)? {
+        if skip_verdict_timer(store, Some(&task.id), &reviewer)? {
             continue;
         }
         let request_row = store.get(COLL_MESSAGES, &request)?;
         if request_row.as_ref().is_some_and(is_queued) {
             continue;
         }
-        if live.contains(&request) {
+        if live.contains(&request) || review_requester(&task, request_row.as_ref()).is_none() {
             continue;
         }
         let created = request_row
@@ -426,7 +426,7 @@ fn task_of(row: &StoredRecord) -> Option<String> {
         })
 }
 
-fn recorded_verdict(
+fn skip_verdict_timer(
     store: RecordReader<'_>,
     task_id: Option<&str>,
     reviewer: &str,
@@ -440,6 +440,9 @@ fn recorded_verdict(
     let Some(task) = store.get(COLL_TASKS, task_id)? else {
         return Ok(false);
     };
+    if !wefton_feature_ports::task_wait::delivery_task(&task) {
+        return Ok(true);
+    }
     let revision = field_u64(&task, "reportRevision").unwrap_or(1);
     let Some(JsonValue::Array(reviews)) = task.fields.get("reviews") else {
         return Ok(false);
@@ -609,7 +612,7 @@ fn sweep_review_requests(
             continue;
         }
         let task_id = task_of(&row);
-        if recorded_verdict(RecordReader::Store(store), task_id.as_deref(), &reviewer)? {
+        if skip_verdict_timer(RecordReader::Store(store), task_id.as_deref(), &reviewer)? {
             continue;
         }
         let Some(created) = field_str(&row, "queued_at") else {
@@ -638,7 +641,7 @@ fn sweep_review_requests(
             {
                 continue;
             }
-            let Some(requester) = field_str(&row, "from").filter(|from| !from.is_empty()) else {
+            let Some(requester) = timer_sender(&row) else {
                 continue;
             };
             let status = hold_status_command(project_id);
@@ -692,7 +695,7 @@ fn sweep_review_requests(
         {
             continue;
         }
-        let Some(requester) = field_str(&row, "from").filter(|from| !from.is_empty()) else {
+        let Some(requester) = timer_sender(&row) else {
             continue;
         };
         let clear = review_inspect(project_id, task_name);
@@ -722,6 +725,16 @@ fn sweep_review_requests(
     Ok(())
 }
 
+fn timer_sender(row: &StoredRecord) -> Option<String> {
+    field_str(row, "from").filter(|id| !id.trim().is_empty())
+}
+
+fn review_requester(task: &StoredRecord, request: Option<&StoredRecord>) -> Option<String> {
+    request
+        .and_then(timer_sender)
+        .or_else(|| field_str(task, "creator").filter(|id| !id.trim().is_empty()))
+}
+
 #[allow(clippy::too_many_lines)]
 fn sweep_reported_tasks(
     runner: &RunnerService,
@@ -744,7 +757,7 @@ fn sweep_reported_tasks(
         if recipient_never_runs(RecordReader::Store(store), &reviewer) {
             continue;
         }
-        if recorded_verdict(RecordReader::Store(store), Some(&task.id), &reviewer)? {
+        if skip_verdict_timer(RecordReader::Store(store), Some(&task.id), &reviewer)? {
             continue;
         }
         let request_row = store.get(COLL_MESSAGES, &request)?;
@@ -780,12 +793,7 @@ fn sweep_reported_tasks(
             ) {
                 continue;
             }
-            let requester = request_row
-                .as_ref()
-                .and_then(|row| field_str(row, "from"))
-                .filter(|from| !from.is_empty())
-                .or_else(|| field_str(&task, "creator").filter(|creator| !creator.is_empty()));
-            let Some(requester) = requester else {
+            let Some(requester) = review_requester(&task, request_row.as_ref()) else {
                 continue;
             };
             let status = hold_status_command(project_id);
@@ -840,12 +848,7 @@ fn sweep_reported_tasks(
         ) {
             continue;
         }
-        let requester = request_row
-            .as_ref()
-            .and_then(|row| field_str(row, "from"))
-            .filter(|from| !from.is_empty())
-            .or_else(|| field_str(&task, "creator").filter(|creator| !creator.is_empty()));
-        let Some(requester) = requester else {
+        let Some(requester) = review_requester(&task, request_row.as_ref()) else {
             continue;
         };
         let clear = review_inspect(project_id, &task.id);
@@ -929,7 +932,7 @@ fn sweep_rework_requests(
         ) else {
             continue;
         };
-        let Some(requester) = field_str(&row, "from").filter(|from| !from.is_empty()) else {
+        let Some(requester) = timer_sender(&row) else {
             continue;
         };
         let worker = field_str(&row, "to").unwrap_or_default();

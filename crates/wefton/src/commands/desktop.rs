@@ -169,7 +169,9 @@ fn render_human(verb: &str, value: &serde_json::Value) -> String {
         }
         "act" => {
             let mut line = format!("{} {}", text(value, "ref"), text(value, "action"));
-            if value["done"] != true {
+            if value["done"] == true {
+                line.push_str(" (completed / 已執行)");
+            } else {
                 line.push_str(" (not completed / 未完成)");
             }
             if let Some(actual) = value["value"].as_str() {
@@ -178,8 +180,8 @@ fn render_human(verb: &str, value: &serde_json::Value) -> String {
             let change = text(value, "change");
             if change.starts_with("WARNING:") {
                 line = format!("{change}\n{line}");
-            } else if change == "unchanged" {
-                line.push_str(" — nothing changed");
+            } else if matches!(change.as_str(), "unchanged" | "nothing changed") {
+                line.push_str(" — nothing changed / 沒有變化");
             } else {
                 line.push_str(&format!(" — {change}"));
             }
@@ -190,7 +192,7 @@ fn render_human(verb: &str, value: &serde_json::Value) -> String {
             out
         }
         "shot" => plain(&format!(
-            "Saved {} {}x{} ({} bytes, {}) {}",
+            "Saved {} {}x{} ({} bytes, {}) / 已儲存截圖（{}） {}",
             text(value, "format").to_uppercase(),
             value["width"],
             value["height"],
@@ -199,6 +201,11 @@ fn render_human(verb: &str, value: &serde_json::Value) -> String {
                 "nonblank"
             } else {
                 "single color"
+            },
+            if value["nonblank"] == true {
+                "非單色"
+            } else {
+                "單色"
             },
             picture(value)
         )),
@@ -350,9 +357,14 @@ fn parse_request(args: &[String], json_default: bool) -> Result<Request, WeftonE
             request.query = Some(query.to_owned());
         }
         "act" => {
-            let mut step =
-                Step::parse(1, &flags.words[usize::from(!direct)..], false).ok_or_else(|| {
-                    usage(&format!("desktop act [ref|x,y] {ACTIONS} / 請選擇桌面動作"))
+            let words = &flags.words[usize::from(!direct)..];
+            let mut step = Step::parse(1, words, false).ok_or_else(|| {
+                    if words.is_empty() {
+                        return usage(&format!("desktop act [ref|x,y] {ACTIONS} / 請選擇桌面動作"));
+                    }
+                    usage(&format!(
+                        "desktop act [ref|x,y] <action> [value] ({ACTIONS}). Quote multi-word text. desktop act <ref> clicks if click is the only action, otherwise it lists actions. / 請指定桌面動作，含空格的文字請加引號。只指定參照時，若唯一動作是點擊就會直接點擊，否則會列出可用動作。"
+                    ))
                 })?;
             for mode in ["append", "replace"].into_iter().filter(|m| flags.has(m)) {
                 if step.action != "type" || reference(&step.target).is_none() {
@@ -720,6 +732,25 @@ mod tests {
     }
 
     #[test]
+    fn desktop_act_usage_explains_values_and_a_bare_reference() {
+        let dir = plain_dir();
+        let error = run(
+            &["desktop", "act", "e1@4", "type", "two", "values"],
+            dir.path(),
+        )
+        .unwrap_err();
+        for part in [
+            "[value]",
+            "Quote",
+            "desktop act <ref>",
+            "clicks",
+            "列出可用動作",
+        ] {
+            assert!(error.message.contains(part), "{}", error.message);
+        }
+    }
+
+    #[test]
     fn desktop_act_preserves_one_literal_value_and_allows_action_discovery() {
         let request = |args: &[&str]| {
             parse_request(
@@ -962,19 +993,22 @@ mod tests {
             "e1 push button"
         );
         assert!(render_human("find", &serde_json::json!({"matches": []})).contains(" / "));
-        assert!(
-            render_human(
+        for (done, status) in [(true, "已執行"), (false, "未完成")] {
+            let line = render_human(
                 "act",
-                &serde_json::json!({"ref": "e1", "action": "click", "done": true})
-            )
-            .contains("e1")
-        );
+                &serde_json::json!({"ref": "e1", "action": "click", "done": done, "change": "nothing changed"}),
+            );
+            assert!(
+                line.contains("e1 click") && line.contains(status) && line.contains("沒有變化"),
+                "{line}"
+            );
+        }
         assert_eq!(
             render_human(
                 "shot",
                 &serde_json::json!({"path": "/tmp/a.png","width":1280,"height":800,"format":"png","bytes":3249,"nonblank":true})
             ),
-            "Saved PNG 1280x800 (3249 bytes, nonblank) /tmp/a.png"
+            "Saved PNG 1280x800 (3249 bytes, nonblank) / 已儲存截圖（非單色） /tmp/a.png"
         );
     }
 

@@ -66,8 +66,7 @@ pub(in super::super) fn recover_checkout(
     {
         return Err(worktree_dirty(display_path(dir)?));
     }
-    let config =
-        hooks_config_value(std::path::Path::new("/dev/null")).ok_or_else(repo_unavailable)?;
+    let config = disabled_hooks_config(cfg!(windows))?;
     if (head != main
         && !git.ok(
             dir,

@@ -346,6 +346,24 @@ pub enum SeatAccount<'a> {
     LastUsed,
 }
 
+/// Apply the same account's last reported model without starting an index
+/// build during a seat preview. Use the bounded turn read until it is ready.
+pub fn peek_account_pool(
+    store: &dyn StorePort,
+    agent: &str,
+    runtime: &str,
+    label: &str,
+    stored: Option<&str>,
+) -> Result<wefton_contracts::model_ids::SeatPool, WeftonError> {
+    use wefton_state_ports::store::open_index;
+    let account = SeatAccount::Exact(Some(label));
+    if open_index::migration_done(store, open_index::KIND_SEAT_LAST)? {
+        seat_pool(store, agent, runtime, account, stored)
+    } else {
+        legacy_seat_pool(store, agent, runtime, account, stored)
+    }
+}
+
 /// The model pool of one seat on the specified account. The most recent
 /// turn can have no report. Launch choices in the run's `model` field
 /// are never vendor reports.

@@ -747,6 +747,19 @@ impl BoundRecoveryProvider {
                 work,
                 item.attempt_ref.as_deref(),
             )?;
+            // A broken dispatch can be absent from a message-id lookup.
+            // Its attempt still belongs to this claim. It may veto replay
+            // or settlement, never supply its missing identity.
+            if let Some(identity) = &claim
+                && let Some(row) = store.get(
+                    "tasks_messages_recovery",
+                    &format!("dispatch:{}", identity.attempt_id),
+                )?
+                && field(&row, "message_id").is_none_or(|id| id.trim().is_empty())
+            {
+                item.reason_code = "recovery_evidence_missing".into();
+                item.checkpoint_ref = None;
+            }
             let action = self.decide(request, item, claim.as_ref());
             // A stale pass may record its own hold, never one for its successor.
             let epoch = request.owner_epoch;
@@ -976,6 +989,33 @@ impl BoundRecoveryProvider {
     }
 }
 
+// An unidentified row stays in the store and is reported again until
+// repaired. It cannot have a releasable message hold: the row reference
+// must never be passed to an operation that accepts a message id.
+pub fn unidentified_evidence(result: &RecoveryReconcileResult) -> bool {
+    result.reason_code == "recovery_evidence_missing"
+}
+
+fn unidentified_item(collection: &str, row: &StoredRecord) -> RecoveryItem {
+    // A damaged record id may itself contain private or non-printing text.
+    let reference = format!(
+        "{collection}:{}",
+        wefton_foundation::sha256_hex(row.id.as_bytes())
+    );
+    RecoveryItem {
+        work_identity_ref: reference.clone(),
+        lifecycle_state_ref: reference,
+        reason_code: "recovery_evidence_missing".into(),
+        disposition: None,
+        effect_evidence: EffectEvidence::Unknown,
+        checkpoint_ref: None,
+        attempt_ref: None,
+        idempotency_evidence_ref: None,
+        safe_retry_after: None,
+        human_action_key: Some(HUMAN_RECONCILE.into()),
+    }
+}
+
 impl BoundRecoveryProvider {
     pub fn recover_project(
         &self,
@@ -997,8 +1037,16 @@ impl BoundRecoveryProvider {
             .as_ref()
             .ok_or_else(|| refusal("recovery_owner_missing"))?;
         let store = state.project_store(project)?;
+        let read = |collection: &str, include: &dyn Fn(&StoredRecord) -> bool| {
+            use wefton_state_ports::store::Bounded;
+            match store.list_bounded(collection, include, 100_000, 1_000_000)? {
+                Bounded::Complete(rows) => Ok(rows),
+                Bounded::Exceeded { .. } => Err(refusal("recovery_evidence_missing")),
+            }
+        };
+        let mut unknown = Vec::new();
         let mut work = BTreeMap::new();
-        for row in store.list("recovery_dispatch_claims", &|row| {
+        for row in read("recovery_dispatch_claims", &|row| {
             session.is_none_or(|id| field(row, "sessionId") == Some(id))
         })? {
             if let Some(id) = super::recovery_identity::decode_claim(&row)
@@ -1015,13 +1063,19 @@ impl BoundRecoveryProvider {
             ("tasks_messages_recovery", "run_id"),
             ("reply-settlements", "session_id"),
         ] {
-            for row in store.list(collection, &|row| {
+            for row in read(collection, &|row| {
                 row.fields.get("settled") != Some(&JsonValue::Bool(true))
                     && row.fields.get("staged_finalized") != Some(&JsonValue::Bool(true))
             })? {
-                let message = field(&row, "message_id")
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| refusal("recovery_evidence_missing"))?;
+                let Some(message) = field(&row, "message_id").filter(|id| !id.trim().is_empty())
+                else {
+                    if session.is_none_or(|id| {
+                        field(&row, "session_id").or_else(|| field(&row, key)) == Some(id)
+                    }) {
+                        unknown.push(unidentified_item(collection, &row));
+                    }
+                    continue;
+                };
                 let claim = super::recovery_identity::recovery_claim(
                     store,
                     project,
@@ -1050,7 +1104,21 @@ impl BoundRecoveryProvider {
         }
         let id = opaque_id_text(&new_id("recovery")?).to_owned();
         let mut results = Vec::new();
-        let receipts = store.list("settled-replies", &|_| true)?;
+        if !unknown.is_empty() {
+            results.push(RecoveryReconcileResult {
+                interface_revision: interface_revision(),
+                schema_version: schema_version(),
+                request_id: id.clone(),
+                scope: scope.clone(),
+                reason_code: "recovery_evidence_missing".into(),
+                status: RecoveryReconcileStatus::Blocked,
+                items: unknown,
+                summary_notice_id: format!("recover:{project}:{id}"),
+            });
+        }
+        let receipts = read("settled-replies", &|row| {
+            field(row, "message_id").is_some_and(|id| work.contains_key(id))
+        })?;
         let settled = receipts
             .iter()
             .filter_map(|r| field(r, "message_id"))

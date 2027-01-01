@@ -773,6 +773,7 @@ fn host_git_always_confined_and_hostile_settings_never_run() {
         );
     }
 
+    // gitrepo-reviewed: child_env
     fn child_env(home: &Path) -> BTreeMap<String, String> {
         BTreeMap::from([
             ("HOME".into(), home.to_str().unwrap().into()),

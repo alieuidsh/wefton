@@ -93,6 +93,7 @@ fn refusal(error: WeftonError) {
 #[rustfmt::skip]
 fn request() -> exec::RunChecksRequest {
     exec::RunChecksRequest {
+        hidden: None,
             space_id: "space-fixture".into(),
         root: abs("work"), temp_parent: abs("data/tmp"), cwd: ".".into(), timeout_ms: 1000,
         commands: vec![checks::CheckDefinition { name: "lint".into(), argv: vec!["node".into()], timeout_s: 1, sandbox: true, limits: checks::CheckLimitsSpec { wall_s: 1, cpu_s: 1, memory: None, processes: None, write: None, measured_ms: None } }],
@@ -137,6 +138,7 @@ fn undefined_required_check_is_unavailable() {
     assert_eq!(result.outcome, checks::CheckStepOutcome::Unavailable);
     assert_eq!(result.evidence.len(), 1);
     assert_eq!(result.evidence[0].name, "missing");
+    assert!(result.evidence[0].spawn_error.as_deref().unwrap().contains("未指定檢查「missing」的指令"));
     assert_eq!(result.evidence[0].isolation, exec::CheckIsolation::Process);
     assert!(result.evidence[0].infra_error);
 }

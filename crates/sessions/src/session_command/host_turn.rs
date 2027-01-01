@@ -199,6 +199,18 @@ fn record_outcome(
                 }
             })
         });
+        // With no answer to checkpoint (or a lost fence), a completed
+        // transport cannot deliver. Commit that failure with the native
+        // record so even an outage before settlement cannot publish Done.
+        let intent = if intent.is_none()
+            && result
+                .as_ref()
+                .is_ok_and(wefton_contracts::turn_text::turn_ended_final)
+        {
+            Some(host_run_record::undeliverable_turn(ids, at, &turn.turn_id)?)
+        } else {
+            intent
+        };
         let record = || {
             host_run_record::record_turn_with_intent(
                 *store,
@@ -1222,6 +1234,24 @@ pub(super) fn run(
             &turn.text[..prefix_bytes],
         )
     {
+        outcome.notices.push(
+            wefton_feature_ports::sessions::SessionHostNotice::PrefixUnavailable {
+                agent: key.agent_id.clone(),
+                turn: turn.turn_id.clone(),
+            },
+        );
+        if !is_schema_write_refusal(&error)
+            && let Err(notice) = prompt_prefix::report_unavailable(
+                run_store,
+                &turn,
+                super::stall_dispatch::epoch_ms(at),
+            )
+        {
+            wefton_foundation::eprintln_clean!(
+                "Prompt prefix notice unavailable: {}",
+                notice.message
+            );
+        }
         wefton_foundation::eprintln_clean!(
             "Prompt prefix observation unavailable: {}",
             error.message
@@ -1475,8 +1505,8 @@ pub(super) fn run(
     }
     let result = result?;
     if !wefton_contracts::turn_text::turn_ended_final(&result) {
+        // A fresh Muse launch also persisted its session before sending the prompt.
         if admitted.work.runtime_id == "meta.muse"
-            && admitted.runtime_session_id.is_some()
             && result.reason.as_deref() == Some("context_too_long")
             && let Ok(project_store) = coordinator._store.project_store(&key.project_id)
             && let Ok(Some((rec, version))) = crate::continuity::get(project_store, &key.agent_id)
@@ -1605,15 +1635,20 @@ pub(super) fn run(
             }
             return error;
         }
-        let recorded = host_launch_runtime::updated_at(coordinator._clock.now())
-            .map_err(|_| {
-                host_run_record::RecordFailure::Rows(vec![host_run_record::REPLY_DELIVERY])
-            })
-            .and_then(|at| {
-                host_run_record::record_reply_delivery_failure(store, &ids, &at, &turn.turn_id)
-            });
-        host_run_record::report_failure(recorded);
-        terminal_notice::deliver_reply_failure(coordinator, &key, &turn);
+        if checkpointed {
+            // The runner still owns this answer and retries settlement.
+            let recorded = host_launch_runtime::updated_at(coordinator._clock.now())
+                .map_err(|_| {
+                    host_run_record::RecordFailure::Rows(vec![host_run_record::REPLY_DELIVERY])
+                })
+                .and_then(|at| {
+                    host_run_record::record_reply_delivery_failure(store, &ids, &at, &turn.turn_id)
+                });
+            host_run_record::report_failure(recorded);
+        } else {
+            // No saved answer. The native batch already records the failure.
+            terminal_notice::deliver_reply_failure(coordinator, &key, &turn);
+        }
         error
     };
     // The answered turn's refusals note is recorded before either

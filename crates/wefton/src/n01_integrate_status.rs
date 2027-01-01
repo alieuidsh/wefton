@@ -183,6 +183,13 @@ pub(in super::super) fn op_status(
                 );
             }
             let state_name = text_field(&batch, "state").unwrap_or("unknown");
+            if state_name == "promoted"
+                && let Some(tip) = text_field(&batch, "stackedTip")
+            {
+                let summary =
+                    crate::check_summary::promotion(state.project_store(&project)?, &batch.id, tip);
+                extra.insert("checkSummary".into(), JsonValue::String(summary));
+            }
             let promoted_on_main = if state_name == "promoted" {
                 match text_field(&batch, "stackedTip").filter(|oid| is_oid(oid)) {
                     Some(tip) => {

@@ -105,6 +105,7 @@ impl T {
         }
     }
 
+    // gitrepo-reviewed: run
     fn run(&self, dir: &Path, args: &[&str]) -> Option<std::process::Output> {
         self.run_repo_env(dir, &GitRepo::person_argument(dir), args, &[])
             .map(|res| res.expect("confined git must start"))
@@ -194,6 +195,7 @@ fn assert_refused(
 /// Every hostile driver shape from the review: refused before the start,
 /// no marker anywhere, nothing half done.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_hostile_filter_shapes_refused_before_start
 fn hostgitb_r4_hostile_filter_shapes_refused_before_start() {
     // (name, driver command builder)
     let shapes: &[&str] = &[
@@ -282,6 +284,7 @@ fn hostgitb_r4_hostile_filter_shapes_refused_before_start() {
 /// so git itself stops without running it; no `exec` line can be left for
 /// the person's next rebase.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_way1_rebase_exec_closed
 fn hostgitb_r4_way1_rebase_exec_closed() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -334,6 +337,7 @@ fn hostgitb_r4_way1_rebase_exec_closed() {
 /// Reviewer way 2 through a real driver: the driver never runs, so no
 /// nested repository can be planted for the person's next git.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_way2_nested_repo_closed
 fn hostgitb_r4_way2_nested_repo_closed() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -377,6 +381,7 @@ fn hostgitb_r4_way2_nested_repo_closed() {
 /// Reviewer way 3 through a real driver: the driver never runs, so the
 /// submodule's `.git` pointer cannot be swapped for a hostile one.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_way3_submodule_git_closed
 fn hostgitb_r4_way3_submodule_git_closed() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -452,6 +457,7 @@ fn hostgitb_r4_way3_submodule_git_closed() {
 /// ordinary conflict with a one-line explanation), and hostile textconv /
 /// `diff.external` are neutralized so diffs succeed with zero markers.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_merge_driver_and_textconv_refused
 fn hostgitb_r4_merge_driver_and_textconv_refused() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -547,6 +553,7 @@ fn hostgitb_r4_merge_driver_and_textconv_refused() {
 /// A `submodule.sub.update` procedure starting with `!` is overridden to
 /// `!false`: it fails cleanly and never runs.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_submodule_update_procedure_refused_before_start
 fn hostgitb_r4_submodule_update_procedure_refused_before_start() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -611,6 +618,7 @@ fn hostgitb_r4_submodule_update_procedure_refused_before_start() {
 /// project run inside Wall 1; other programs like `/usr/bin/tr`,
 /// `/bin/true`, and `/bin/cat` are neutralized.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_plain_drivers_run_inside_wall1
 fn hostgitb_r4_plain_drivers_run_inside_wall1() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -756,6 +764,7 @@ fn hostgitb_r4_plain_drivers_run_inside_wall1() {
 /// Exact bare `git-lfs` and `git-crypt` forms on PATH outside the project
 /// run inside confinement with zero refusal.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_lfs_and_crypt_exact_forms_pass_wall0
 fn hostgitb_r4_lfs_and_crypt_exact_forms_pass_wall0() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -805,6 +814,7 @@ fn hostgitb_r4_lfs_and_crypt_exact_forms_pass_wall0() {
 
 /// The exact bare `git-lfs filter-process` form passes without our refusal.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_lfs_filter_process_passes_wall0
 fn hostgitb_r4_lfs_filter_process_passes_wall0() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -848,6 +858,7 @@ fn hostgitb_r4_lfs_filter_process_passes_wall0() {
 /// No size limits left: a large `.git/lfs` object and 5,000 rr-cache
 /// entries pass with an allow-listed `git-lfs` stand-in.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_large_lfs_and_rrcache_ok
 fn hostgitb_r4_large_lfs_and_rrcache_ok() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -977,6 +988,7 @@ fn hostgitb_r4_rerere_conflict_works() {
 /// The person's own `git config` during a run is kept: nothing compares
 /// or restores afterwards anymore.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_person_config_during_run_kept
 fn hostgitb_r4_person_config_during_run_kept() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -1019,6 +1031,7 @@ fn hostgitb_r4_person_config_during_run_kept() {
 /// A project without drivers: no added step, no added time. The merge
 /// just works, and preparing the confined command stays fast.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_no_drivers_no_added_step
 fn hostgitb_r4_no_drivers_no_added_step() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -1076,6 +1089,7 @@ fn hostgitb_r4_no_drivers_no_added_step() {
 /// not matter: no refusal. The person's global settings are treated the
 /// same way.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_configured_but_unused_passes
 fn hostgitb_r4_configured_but_unused_passes() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -1151,6 +1165,7 @@ fn hostgitb_r4_configured_but_unused_passes() {
 /// restores, reverts or deletes an entry of a person's `.git`, and no
 /// command refuses for it.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_unknown_entry_left_alone_no_refusal
 fn hostgitb_r4_unknown_entry_left_alone_no_refusal() {
     let t = T {
         base: tempfile::tempdir().unwrap(),
@@ -1190,6 +1205,7 @@ fn hostgitb_r4_unknown_entry_left_alone_no_refusal() {
 /// A breached discovery bound refuses the confined command by name
 /// instead of protecting half.
 #[test]
+// gitrepo-reviewed: hostgitb_r4_discovery_limit_refuses_by_name
 fn hostgitb_r4_discovery_limit_refuses_by_name() {
     let t = T {
         base: tempfile::tempdir().unwrap(),

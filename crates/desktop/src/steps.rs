@@ -15,7 +15,7 @@ pub fn point(text: &str) -> Option<(u16, u16)> {
     let (x, y) = text.split_once(',')?;
     let x = x.trim().parse().ok()?;
     let y = y.trim().parse().ok()?;
-    (x < 1280 && y < 800).then_some((x, y))
+    (x < crate::WIDTH && y < crate::HEIGHT).then_some((x, y))
 }
 
 pub fn reference(text: &str) -> Option<(&str, Option<u64>)> {
@@ -158,6 +158,9 @@ impl Step {
             }
         }
         let head = words.first()?.as_str();
+        if head.trim().is_empty() {
+            return None;
+        }
         let first = verb(head);
         let (mut target, mut action, rest) = if let Some(action) = first {
             ("", action, &words[1..])
@@ -180,24 +183,33 @@ impl Step {
                         || matches!(rest[0].as_str(), "front" | "front window"))))
         {
             target = &rest[0];
+            if target.trim().is_empty() {
+                return None;
+            }
             rest = &rest[1..];
         }
         if matches!(target, "front" | "front window") {
             target = "";
         }
-        if (target.contains(',') && point(target).is_none())
-            || (target.contains('@') && reference(target).is_none())
-            || target.len() > 1024
+        let window = target.starts_with("window ") && matches!(action, "key" | "type");
+        if target.len() > 1024
+            || !window
+                && ((target.contains(',') && point(target).is_none())
+                    || (target.contains('@') && reference(target).is_none()))
         {
             return None;
         }
         if action == "drag" && rest.first().is_some_and(|s| s == "to") {
             rest = &rest[1..];
         }
-        if batch && action == "type" && reference(target).is_some() && rest.len() == 2 {
-            let mode = rest
-                .iter()
-                .position(|s| matches!(s.as_str(), "--replace" | "--append"))?;
+        let is_mode = |s: &String| matches!(s.as_str(), "--replace" | "--append");
+        if batch
+            && action == "type"
+            && let Some(mode) = rest.iter().position(is_mode)
+        {
+            if reference(target).is_none() || rest.len() != 2 || is_mode(&rest[1 - mode]) {
+                return None;
+            }
             action = rest[mode].trim_start_matches("--");
             rest = &rest[1 - mode..2 - mode];
         }
@@ -230,7 +242,8 @@ impl Step {
             ("set", [s]) if s.parse::<f64>().is_ok_and(f64::is_finite) => Some(s.clone()),
             ("select", []) if !target.is_empty() => None,
             ("select" | "menu" | "wait", [s])
-                if !s.trim().is_empty()
+                if point(target).is_none()
+                    && !s.trim().is_empty()
                     && s.len() <= 1024
                     && (action != "wait" || batch && target.is_empty())
                     && s.split('>').count() <= 8
@@ -307,6 +320,8 @@ mod tests {
             &["key", "equal"],
             &["e1", "type", "--append", "tail"],
             &["type", "e2", "more", "--append"],
+            &["e1", "type", "", "--replace"],
+            &["window 報表,會計@台北", "key", "End"],
         ] {
             assert!(valid(row), "{row:?}");
         }
@@ -320,6 +335,11 @@ mod tests {
             &["e1", "oops"],
             &["e2", "click", "--append"],
             &["type", "more", "--append"],
+            &["e2", "type", "--append"],
+            &["e2", "type", "--replace", "--append"],
+            &["click", ""],
+            &["act", "", "type", "x"],
+            &["75,85", "select", "Write"],
             &["scroll", "down", "51"],
         ] {
             assert!(!valid(row), "{row:?}");

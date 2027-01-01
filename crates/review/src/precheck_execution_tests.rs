@@ -68,6 +68,7 @@ fn evidence(
         run_id: String::new(),
         name: name.into(),
         argv: vec!["cargo".into()],
+        hidden: None,
         exit_code: exit,
         timed_out: false,
         duration_ms: 7,

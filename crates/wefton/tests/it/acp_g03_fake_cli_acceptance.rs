@@ -26,6 +26,50 @@ fn fake_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_wefton-fake-acp"))
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_g03_writes_change_commits_the_word_in_the_session_directory() {
+    use crate::harness::ext::run_command_timeout;
+    use serde_json::json;
+    use std::process::Command;
+
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("session repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = run_command_timeout(
+            Command::new("git").args(args).current_dir(&repo),
+            Duration::from_secs(15),
+        )
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.join("README.md"), "original\n").unwrap();
+    let new = json!({"jsonrpc":"2.0", "id":1, "method":"session/new", "params":{"cwd":repo}});
+    let prompt = json!({"jsonrpc":"2.0", "id":2, "method":"session/prompt",
+        "params":{"prompt":[{"type":"text","text":"add rehearsal-word-abc123 please"}]}});
+    std::fs::write(root.path().join("frames"), format!("{new}\n{prompt}\n")).unwrap();
+    let output = run_command_timeout(
+        Command::new("sh")
+            .args(["-c", r#"exec "$1" writes_change < frames"#, "sh"])
+            .arg(fake_bin())
+            .current_dir(root.path()),
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("committed rehearsal-word-abc123"),
+        "{output:?}"
+    );
+    assert_eq!(
+        git(&["show", "HEAD:README.md"]),
+        b"original\nhello rehearsal-word-abc123\n"
+    );
+}
+
 fn bound(millis: u64) -> TurnDeadline {
     TurnDeadline {
         expires_at: Instant::now() + Duration::from_millis(millis),
@@ -291,6 +335,31 @@ fn acp_g03_fake_cli_ok_turn() {
     );
     drop(fx);
     wait_pid_gone(pid);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fake_acp_writes_change_commits_the_prompt_word_in_the_session_repo() {
+    use crate::harness::git_repo;
+    let repo = tempfile::tempdir().unwrap();
+    git_repo::init_git_repo_with_commit(repo.path());
+    let fx = fixture("writes-change", vec!["writes_change".into()], None);
+    let mut request = fx.open_request("writes-change");
+    request.cwd = repo.path().to_owned();
+    let id = fx.adapter.open_runtime(&request).unwrap();
+    let mut turn = turn_request(&id);
+    turn.text = "Please add hello rehearsal-word-c0ffee to README.md".into();
+    let result = fx.adapter.send_turn(&turn, &mut |_| {}).unwrap();
+    assert!(result.ok, "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("README.md")).unwrap(),
+        "hello rehearsal-word-c0ffee\n"
+    );
+    git_repo::git(
+        repo.path(),
+        &["diff", "--exit-code", "HEAD", "--", "README.md"],
+    );
+    git_repo::git(repo.path(), &["cat-file", "-e", "HEAD:README.md"]);
 }
 
 #[test]

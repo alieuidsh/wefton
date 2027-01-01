@@ -71,6 +71,23 @@ pub(super) fn record(
 ) -> Result<(), WeftonError> {
     let actual = JsonValue::String(wefton_foundation::sha256_hex(prompt.as_bytes()));
     let sources = JsonValue::String(sources);
+    // A lost acknowledgement can leave the baseline and notice committed.
+    // Re-read both before another attempt, never resend the turn.
+    match save(store, agent, turn, sources.clone(), actual.clone()) {
+        Err(error) if !wefton_foundation::core_error::is_schema_write_refusal(&error) => {
+            save(store, agent, turn, sources, actual)
+        }
+        result => result,
+    }
+}
+
+fn save(
+    store: &dyn StorePort,
+    agent: &str,
+    turn: &str,
+    sources: JsonValue,
+    actual: JsonValue,
+) -> Result<(), WeftonError> {
     let Some(mut row) = store.get(COLLECTION, agent)? else {
         store.insert(
             COLLECTION,
@@ -108,6 +125,31 @@ pub(super) fn record(
     }
     store.commit_batch(&changes)?;
     Ok(())
+}
+
+pub(super) fn report_unavailable(
+    store: &dyn StorePort,
+    turn: &wefton_contracts::turn_contract::TurnRequest,
+    at_ms: u64,
+) -> Result<(), WeftonError> {
+    use wefton_state_ports::leader_inbox;
+    let id = &turn.turn_id;
+    let agent = &turn.agent_id;
+    leader_inbox::tell(store, || {
+        Ok(vec![leader_inbox::enqueue(
+            store,
+            &turn.project_id,
+            leader_inbox::Notice {
+                id: format!("prompt-prefix/{id}"),
+                kind: "prompt_prefix_unavailable".into(),
+                agent: agent.clone(),
+                text: format!(
+                    "Could not check the prompt prefix for {agent} on turn {id}. / 無法檢查 {agent} 在回合 {id} 的提示詞前綴。"
+                ),
+                at_ms,
+            },
+        )?])
+    })
 }
 
 pub struct PrefixNotices<'a> {

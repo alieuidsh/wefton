@@ -242,6 +242,41 @@ fn plant_binary_and_helpers(
     (bin, bin_sha, relpath, helpers)
 }
 
+/// Serialize a hold panel with the volatile last-reading age blanked, in
+/// both languages, so restarts compare everything but the clock.
+fn without_reading_age(panel: &serde_json::Value) -> String {
+    let mut text = serde_json::to_string(panel).unwrap();
+    for (prefix, suffix) in [("last reading ", "s ago"), ("上次讀取 ", " 秒前")] {
+        let mut at = 0;
+        while let Some(found) = text[at..].find(prefix) {
+            let digits = at + found + prefix.len();
+            let end = text[digits..]
+                .find(|c: char| !c.is_ascii_digit())
+                .map(|n| digits + n)
+                .unwrap_or(text.len());
+            if text[end..].starts_with(suffix) {
+                text.replace_range(digits..end, "N");
+                at = digits + 1;
+            } else {
+                at = digits;
+            }
+        }
+    }
+    text
+}
+
+#[test]
+fn hold_age_normalization_handles_multiple_digits_and_unicode() {
+    let panel = serde_json::json!("last reading 12s ago / 上次讀取 123 秒前。 other 42");
+    assert_eq!(
+        without_reading_age(&panel),
+        serde_json::to_string(&serde_json::json!(
+            "last reading Ns ago / 上次讀取 N 秒前。 other 42"
+        ))
+        .unwrap()
+    );
+}
+
 fn run_vendor_row(row: &VendorRow, quota_case: Option<&str>) {
     let table = RuntimeRoleTable::shipped();
     for &(missing, _sub) in row.role_substitutes {
@@ -591,7 +626,13 @@ fn run_vendor_row(row: &VendorRow, quota_case: Option<&str>) {
         run_once();
         let after = read_status();
         assert!(held(&after), "{case}: {after}");
-        assert_eq!(after[panel], before, "{case}: restart changed the hold");
+        // The hold note names the last reading's age, which a fresh read
+        // between the two passes renews. Compare everything but that age.
+        assert_eq!(
+            without_reading_age(&after[panel]),
+            without_reading_age(&before),
+            "{case}: restart changed the hold"
+        );
         assert_eq!(
             env.picture()
                 .matches(&format!("String(\"{notice}\")"))
@@ -632,7 +673,7 @@ fn run_vendor_row(row: &VendorRow, quota_case: Option<&str>) {
                 .unwrap()
                 .as_millis() as u64;
             assert!(
-                end > now + 3300_000 && end <= now + 3600_000,
+                end > now + 3_300_000 && end <= now + 3_600_000,
                 "Copilot must use the request's 1h log retry, not a 5m provisional hold: {before}"
             );
         }
@@ -700,7 +741,7 @@ fn run_vendor_row(row: &VendorRow, quota_case: Option<&str>) {
     paste(&env, row.label, &allow);
     let (seat_ok, _, seat_err) = env.cmd(&assign_args);
     assert!(
-        !seat_ok,
+        seat_ok && !seat_err.contains("error:"),
         "[{}] assign without reviewer seat must wait for the seat",
         row.label
     );
@@ -713,6 +754,11 @@ fn run_vendor_row(row: &VendorRow, quota_case: Option<&str>) {
     // Choose the fixture's second model before
     // a running reviewer can take the first request. Pi's second route
     // is created only after the seat exists.
+    let reviewer_effort = if row.efforts.contains(&"xhigh") {
+        Some("xhigh")
+    } else {
+        row.effort_flag
+    };
     let rev_out = if row.runtime == "pi.pi" {
         assert!(rev_cmd.contains("--model gpt-6-pi "), "{rev_cmd}");
         paste(&env, row.label, &rev_cmd)
@@ -726,7 +772,7 @@ fn run_vendor_row(row: &VendorRow, quota_case: Option<&str>) {
         } else {
             args.extend(["--model", row.reviewer_model]);
         }
-        if let Some(effort) = row.effort_flag {
+        if let Some(effort) = reviewer_effort {
             args.extend(["--effort", effort]);
         }
         env.ok(row.label, &args)
@@ -760,7 +806,7 @@ fn run_vendor_row(row: &VendorRow, quota_case: Option<&str>) {
         "--actor",
         &actor,
     ];
-    if let Some(effort) = row.effort_flag {
+    if let Some(effort) = reviewer_effort {
         set_model.extend(["--effort", effort]);
     }
     env.ok(row.label, &set_model);
@@ -770,7 +816,9 @@ fn run_vendor_row(row: &VendorRow, quota_case: Option<&str>) {
     // cross-vendor.
     let (assign_ok, assign_out, assign_err) = env.cmd(&assign_args);
     assert!(
-        assign_ok,
+        assign_ok
+            && !assign_err.contains("has no effort set")
+            && !assign_err.contains("the reviewer'"),
         "[{}] assign after the answer failed:\nstdout={assign_out}\nstderr={assign_err}",
         row.label
     );
@@ -1476,7 +1524,7 @@ fn run_walk_row(row: &VendorRow, lang: &str, mode: WalkMode) {
     paste_mode(&env, label, lang, &actor, bound, &allow);
     let (seat_ok, _, seat_err) = env.cmd_mode(lang, &actor, bound, &assign_args);
     assert!(
-        !seat_ok,
+        seat_ok && !seat_err.contains("error:"),
         "[{label}] assign without reviewer seat must wait for the seat"
     );
     let rev_cmd = extract_cmd(&seat_err, "wefton agent spawn ");

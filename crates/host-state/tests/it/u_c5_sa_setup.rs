@@ -340,6 +340,7 @@ mod linux {
         let tree = Tree::new();
         let file = tree.write(b"unchanged");
         if std::fs::metadata(&tree.0).unwrap().uid() == 0 {
+            eprintln!("SKIP: privileged user bypasses file permissions");
             return;
         }
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();

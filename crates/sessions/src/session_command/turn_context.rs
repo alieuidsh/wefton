@@ -434,6 +434,7 @@ pub(super) mod tests {
         pub(super) Arc<AtomicBool>,
         pub(super) Arc<AtomicBool>,
         Arc<(Mutex<bool>, Condvar)>,
+        pub(super) Arc<std::sync::atomic::AtomicUsize>,
     );
     #[test]
     fn persisted_attempt_is_loaded_and_missing_or_mismatched_records_refuse() {
@@ -519,6 +520,9 @@ pub(super) mod tests {
             *rows = next; Ok(DurableCommit { value: () })
         }
         fn commit_audited(&self, changes: &[wefton_state_ports::store::AuditedChange], _: &[wefton_state_ports::store::AuditObligation]) -> Result<DurableCommit<()>, WeftonError> {
+            if self.5.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return Err(conflict("ledger_chain_contended"));
+            }
             let mut rows = self.0.lock().unwrap(); let mut next = rows.clone(); for change in changes { let wefton_state_ports::store::AuditedChange::Insert { collection, record } = change else { panic!("unexpected batch") };
                 if self.2.load(Ordering::SeqCst) && collection == "runtime-sessions" { return Err(conflict("injected_continuity_failure")); }
                 if next.contains_key(&(collection.clone(), record.id.clone())) { return Err(conflict("duplicate")); } next.insert((collection.clone(), record.id.clone()), StoredRecord { id: record.id.clone(), version: 1, fields: record.fields.clone() }); }

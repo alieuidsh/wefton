@@ -26,7 +26,7 @@ use session::{
     fresh_cookie, read_session, shared_dir_policy,
 };
 
-const SCREEN: &str = "1280x800x24";
+const SCREEN_PIXELS: usize = crate::WIDTH as usize * crate::HEIGHT as usize;
 const TREE_CAP_BYTES: usize = 8192;
 const START_WAIT_MS: u64 = 10_000;
 

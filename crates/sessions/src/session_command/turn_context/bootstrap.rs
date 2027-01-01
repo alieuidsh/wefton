@@ -3,6 +3,8 @@ use wefton_state_ports::store::{AuditObligation, AuditedChange};
 
 mod admission;
 #[cfg(test)]
+mod authorization_recheck_tests;
+#[cfg(test)]
 mod creation_admission_tests;
 #[cfg(test)]
 mod race_evidence_tests;
@@ -111,112 +113,136 @@ pub(super) fn create_and_admit(
     let mut result = None;
     let mut finished = None;
     let mut pending_input = Some(input);
-    host.effects
-        .with_effect(host.evidence, host.actor, action, host.scope, &mut || {
-            // The one capability read of this admission. The decision is
-            // derived from it here and committed with the turn below.
-            let runtime = permit.run_context.runtime_plugin_id.as_str();
-            let decided = decide_capability(runtime, (host.capability)(runtime));
-            let mut recorded = false;
-            let context = create_first_inner(
-                lock_store,
-                project_store,
-                pending_input
-                    .take()
-                    .ok_or_else(|| conflict("turn_admission_reentered"))?,
-                permit,
-                allow_create,
-                true,
-                &mut || Ok(host.clock.clone()),
-                relay,
-                &mut |candidate| {
-                    let changes =
-                        evidence_changes(project_store, candidate, host.run, host.task, &decided)?;
-                    recorded = true;
-                    Ok(changes)
-                },
-                &mut |context, work, lock| {
-                    if host.request.message != context.message_id
-                        || host.request.turn != context.turn_id
-                        || host.request.session != context.session_id
-                        || host.request.prompt != context.prompt_message_ids
-                        || host.clock != context.operation_clock
-                    {
-                        return Err(conflict("turn_invocation_stale"));
-                    }
-                    let epoch =
-                        crate::sessions::recovery_identity::current_epoch(project_store, work)?;
-                    if epoch != work.owner_epoch || host.clock.owner_epoch != epoch {
-                        return Err(conflict("recovery_scope_epoch_changed"));
-                    }
-                    if permit.stop_owner.stop_intent_revision(&work.scope)?
-                        != work.stop_intent_revision
-                    {
-                        return Err(conflict("stop_intent_revision_changed"));
-                    }
-                    let key = crate::turn_admission::TurnAdmissionKey {
-                        project_id: context.project_id.clone(),
-                        runtime_plugin_id: context.runtime.clone(),
-                        agent_id: context.agent_id.clone(),
-                        actor: host.actor.into(),
-                        model: context.pinned_model.clone(),
-                        attempt: context.attempt,
-                        ignore_quota: context.ignore_quota,
-                    };
-                    let token = wefton_feature_ports::usage::__mint_from_session_grant(
-                        &context.project_id,
-                        host.actor,
-                        work,
-                    );
-                    let admitted = match host.admission.admit_message(
-                        host.request.message,
-                        &key,
-                        host.pool,
-                        &token,
-                        lock,
-                    )? {
-                        crate::turn_admission::TurnAdmissionOutcome::Admitted(value) => value,
-                        crate::turn_admission::TurnAdmissionOutcome::QuotaHeld(hold) => {
-                            return Err(crate::session_command::host_runtime_holds::ledger_refusal(
-                                conflict("turn_quota_held"), &hold,
-                            ));
-                        }
-                        crate::turn_admission::TurnAdmissionOutcome::BudgetRefused(budget) => {
-                            let mut err = conflict("turn_budget_refused");
-                            err.message = "Turn budget limit reached; turn held / 已達回合預算上限；回合已暫停".into();
-                            err.details.insert("used".into(), V::Number(JsonNumber::Unsigned(budget.used)));
-                            if let Some(max) = budget.max {
-                                err.details.insert("limit".into(), V::Number(JsonNumber::Unsigned(max)));
-                            }
-                            if let Some(retry_ms) = budget
-                                .window_ends
-                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                                .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-                            {
-                                err.details.insert(
-                                    "retry_at_ms".into(),
-                                    V::Number(JsonNumber::Unsigned(retry_ms)),
-                                );
-                            }
-                            return Err(err);
-                        }
-                    };
-                    (host.reserved)(&admitted);
-                    result = Some((work.clone(), admitted));
-                    Ok(())
-                },
-            )?;
-            let (work, admission) = result
+    // The authorization check runs under the effect lock; the session
+    // creation (project lock, store reads and writes, usage admission)
+    // runs outside it. Holding the machine-wide effect lock across the
+    // creation serializes concurrent starts until waiters time out. The
+    // re-check refuses an admission whose authorization was suspended,
+    // revoked, or lease-moved while it prepared; the outer flow refunds
+    // the reservation like any other admission failure.
+    host.effects.with_effect(
+        host.evidence,
+        host.actor,
+        action,
+        host.scope,
+        &mut || Ok(()),
+    )?;
+    let mut prepare = || -> Result<(), WeftonError> {
+        // The one capability read of this admission. The decision is
+        // derived from it here and committed with the turn below.
+        let runtime = permit.run_context.runtime_plugin_id.as_str();
+        let decided = decide_capability(runtime, (host.capability)(runtime));
+        let mut recorded = false;
+        let context = create_first_inner(
+            lock_store,
+            project_store,
+            pending_input
                 .take()
-                .ok_or_else(|| err(ErrorCode::IntegrityFailure, "admission"))?;
-            finished = Some(AdmittedCarrier {
-                context,
-                work,
-                admission,
-                evidence: recorded.then_some(decided),
-            });
-            Ok(())
-        })?;
+                .ok_or_else(|| conflict("turn_admission_reentered"))?,
+            permit,
+            allow_create,
+            true,
+            &mut || Ok(host.clock.clone()),
+            relay,
+            &mut |candidate| {
+                let changes =
+                    evidence_changes(project_store, candidate, host.run, host.task, &decided)?;
+                recorded = true;
+                Ok(changes)
+            },
+            &mut |context, work, lock| {
+                if host.request.message != context.message_id
+                    || host.request.turn != context.turn_id
+                    || host.request.session != context.session_id
+                    || host.request.prompt != context.prompt_message_ids
+                    || host.clock != context.operation_clock
+                {
+                    return Err(conflict("turn_invocation_stale"));
+                }
+                let epoch = crate::sessions::recovery_identity::current_epoch(project_store, work)?;
+                if epoch != work.owner_epoch || host.clock.owner_epoch != epoch {
+                    return Err(conflict("recovery_scope_epoch_changed"));
+                }
+                if permit.stop_owner.stop_intent_revision(&work.scope)? != work.stop_intent_revision
+                {
+                    return Err(conflict("stop_intent_revision_changed"));
+                }
+                let key = crate::turn_admission::TurnAdmissionKey {
+                    project_id: context.project_id.clone(),
+                    runtime_plugin_id: context.runtime.clone(),
+                    agent_id: context.agent_id.clone(),
+                    actor: host.actor.into(),
+                    model: context.pinned_model.clone(),
+                    attempt: context.attempt,
+                    ignore_quota: context.ignore_quota,
+                };
+                let token = wefton_feature_ports::usage::__mint_from_session_grant(
+                    &context.project_id,
+                    host.actor,
+                    work,
+                );
+                let admitted = match host.admission.admit_message(
+                    host.request.message,
+                    &key,
+                    host.pool,
+                    &token,
+                    lock,
+                )? {
+                    crate::turn_admission::TurnAdmissionOutcome::Admitted(value) => value,
+                    crate::turn_admission::TurnAdmissionOutcome::QuotaHeld(hold) => {
+                        return Err(crate::session_command::host_runtime_holds::ledger_refusal(
+                            conflict("turn_quota_held"),
+                            &hold,
+                        ));
+                    }
+                    crate::turn_admission::TurnAdmissionOutcome::BudgetRefused(budget) => {
+                        let mut err = conflict("turn_budget_refused");
+                        err.message =
+                            "Turn budget limit reached; turn held / 已達回合預算上限；回合已暫停"
+                                .into();
+                        err.details
+                            .insert("used".into(), V::Number(JsonNumber::Unsigned(budget.used)));
+                        if let Some(max) = budget.max {
+                            err.details
+                                .insert("limit".into(), V::Number(JsonNumber::Unsigned(max)));
+                        }
+                        if let Some(retry_ms) = budget
+                            .window_ends
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                        {
+                            err.details.insert(
+                                "retry_at_ms".into(),
+                                V::Number(JsonNumber::Unsigned(retry_ms)),
+                            );
+                        }
+                        return Err(err);
+                    }
+                };
+                (host.reserved)(&admitted);
+                result = Some((work.clone(), admitted));
+                Ok(())
+            },
+        )?;
+        let (work, admission) = result
+            .take()
+            .ok_or_else(|| err(ErrorCode::IntegrityFailure, "admission"))?;
+        finished = Some(AdmittedCarrier {
+            context,
+            work,
+            admission,
+            evidence: recorded.then_some(decided),
+        });
+        Ok(())
+    };
+    prepare()?;
+    host.effects.with_effect(
+        host.evidence,
+        host.actor,
+        action,
+        host.scope,
+        &mut || Ok(()),
+    )?;
     finished.ok_or_else(|| err(ErrorCode::IntegrityFailure, "admission"))
 }
 
@@ -517,10 +543,15 @@ fn create_first_inner(
         // The admission evidence rides in the same transaction as the turn
         // it admits: no stored state has the turn without its evidence.
         // The chain number is read again when another writer took it.
+        use wefton_state_ports::store::ledger_chain::{
+            CHAIN_WRITE_TRIES, chain_contended, chain_exhausted, chain_retry_pause,
+        };
         let base = changes;
         let mut committed = false;
-        let mut last = None;
-        for _ in 0..wefton_state_ports::store::ledger_chain::CHAIN_WRITE_TRIES {
+        for attempt in 0..CHAIN_WRITE_TRIES {
+            if attempt > 0 {
+                chain_retry_pause(project_store, attempt as u32 - 1);
+            }
             let mut changes = base.clone();
             changes.extend(decided(&candidate)?);
             match project_store.commit_audited(&changes, permit.obligations) {
@@ -528,14 +559,12 @@ fn create_first_inner(
                     committed = true;
                     break;
                 }
-                Err(error) if wefton_state_ports::store::ledger_chain::chain_contended(&error) => {
-                    last = Some(error);
-                }
+                Err(error) if chain_contended(&error) => continue,
                 Err(error) => return Err(error),
             }
         }
         if !committed {
-            return Err(last.expect("chain write tries"));
+            return Err(chain_exhausted());
         }
         let row = project_store
             .get(COLLECTION, &id)?

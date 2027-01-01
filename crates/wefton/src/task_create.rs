@@ -1,6 +1,7 @@
 use super::*;
 use std::io::Read;
 use std::path::Path;
+use wefton_contracts::review_wait::{HIDDEN_FACT_KEY, HiddenFact, hidden_notice};
 use wefton_feature_ports::required_checks::{self as checks, acceptance};
 use wefton_messages::task_lifecycle::{TaskLifecycle, create_brief_task};
 use wefton_state_ports::store::StoredRecord;
@@ -29,9 +30,11 @@ fn classifications(row: &StoredRecord, include_commands: bool) -> Vec<String> {
             };
             let name = acceptance::name(i);
             if let Some(command) = acceptance::display(&row.fields, &name) {
-                include_commands.then(|| format!("will run {command}"))
+                include_commands.then(|| format!("will run {command} / 將執行此指令"))
             } else {
-                Some(format!("not checked by running (reviewer): {text}"))
+                Some(format!(
+                    "not checked by running (reviewer) / 由審查者判斷，不執行指令：{text}"
+                ))
             }
         })
         .collect()
@@ -56,25 +59,33 @@ fn trial(
     let verifier = check_verifier(state, Arc::new(executor))
         .with_git(Arc::new(wefton_process::worktree_git::GitRunAdapter));
     let runs = runner::run(&verifier, task, repo, base, actor, true)?;
+    let mut failed = std::collections::BTreeMap::new();
     let issues = runs
         .iter()
         .filter_map(|row| {
             let reason = match check_outcome(project, row) {
                 CheckOutcome::CouldNotRun { reason } => reason,
                 CheckOutcome::Unfinished { command, .. } => command,
-                _ => return None,
+                CheckOutcome::Failed { code } => {
+                    failed.insert(row.name.clone(), JsonValue::String(code.to_string()));
+                    return None;
+                }
+                CheckOutcome::Passed => return None,
             };
             Some((row.name.clone(), JsonValue::String(reason)))
         })
         .collect();
-    Ok(JsonValue::Object(
-        [
-            ("base".into(), JsonValue::String(base.into())),
-            ("green".into(), runner::green_before(project, &runs)),
-            ("unavailable".into(), JsonValue::Object(issues)),
-        ]
-        .into(),
-    ))
+    let mut trial = std::collections::BTreeMap::from([
+        ("base".into(), JsonValue::String(base.into())),
+        ("green".into(), runner::green_before(project, &runs)),
+        ("failed".into(), JsonValue::Object(failed)),
+        ("unavailable".into(), JsonValue::Object(issues)),
+    ]);
+    // The joined fact of the trial rows, in the same write as the trial.
+    if let Some(fact) = HiddenFact::join(runs.iter().filter_map(|row| row.hidden.clone())) {
+        trial.insert(HIDDEN_FACT_KEY.into(), fact.to_json());
+    }
+    Ok(JsonValue::Object(trial))
 }
 
 fn before_notes(
@@ -91,8 +102,19 @@ fn before_notes(
             if let JsonValue::String(name) = name
                 && let Some(command) = acceptance::display(&row.fields, name)
             {
-                notes.push(format!("{command} was green before"));
+                notes.push(format!("{command} was green before / 此指令在變更前已通過"));
             }
+        }
+    }
+    if evidence.is_none()
+        && let Some(failed) = trial.and_then(|t| t.get("failed")).and_then(checks::object)
+    {
+        for (name, code) in failed {
+            let cmd = acceptance::display(&row.fields, name).unwrap_or(name);
+            let JsonValue::String(code) = code else {
+                continue;
+            };
+            notes.push(format!("{cmd} ran and failed on the base (exit {code}). This can be expected before the work."));
         }
     }
     if evidence.is_none()
@@ -103,9 +125,21 @@ fn before_notes(
         for (name, reason) in issues {
             if let JsonValue::String(reason) = reason {
                 let cmd = acceptance::display(&row.fields, name).unwrap_or(name);
-                notes.push(format!("Could not run {cmd} on the base ({reason}). Check the sandbox or create a new brief with an offline test that needs no keys."));
+                notes.push(format!("Could not run {cmd} on the base ({reason}). Check the sandbox or create a new brief with an offline test that needs no keys. / 基準版本無法執行此指令，請檢查沙盒或另建使用免金鑰離線測試的任務。"));
             }
         }
+    }
+    // Until a real run exists the trial's own fact speaks, if it has one.
+    if evidence.is_none()
+        && let Some(fact) =
+            trial.and_then(|t| t.get(HIDDEN_FACT_KEY).and_then(HiddenFact::from_json))
+    {
+        let failed = trial.is_some_and(|t| {
+            t.get("failed")
+                .and_then(checks::object)
+                .is_some_and(|failed| !failed.is_empty())
+        });
+        notes.push(hidden_notice(&fact, failed));
     }
     notes
 }
@@ -185,15 +219,12 @@ pub(super) fn show_acceptance(
     project: &str,
     task: &mut StoredRecord,
 ) -> Result<(), WeftonError> {
-    task.fields.insert(
-        "checkSummary".into(),
-        JsonValue::String(crate::check_summary::task(task)),
-    );
     let fields = &task.fields;
     if !acceptance::has_commands(fields) {
         return Ok(());
     }
     let evidence = checks::current_evidence(fields);
+    let real_run = evidence.is_some();
     let count = acceptance::commands(fields).count();
     let mut notes = before_notes(task, evidence);
     let status = if let Some(tip) = evidence.and_then(|r| checks::string(r, acceptance::COMMIT)) {
@@ -202,19 +233,30 @@ pub(super) fn show_acceptance(
             .count();
         if let Some(base) = evidence.and_then(|r| checks::string(r, acceptance::BASE)) {
             match changed_files(state, project, task, base, tip)? {
-                Some(files) if !files.is_empty() => {
-                    notes.push(format!("changed by the work: {}", files.join(", ")))
-                }
-                None => notes.push("changed files unavailable".into()),
+                Some(files) if !files.is_empty() => notes.push(format!(
+                    "changed by the work: {} / 本次變更的檔案",
+                    files.join(", ")
+                )),
+                None => notes.push("changed files unavailable / 無法取得變更檔案清單".into()),
                 _ => {}
             }
         }
-        format!("{green} of {count} passed on {tip}")
+        format!("{green} of {count} passed on {tip} / 此提交通過 {green} 項，共 {count} 項")
     } else {
-        format!("{count} commands awaiting a checked commit")
+        format!("{count} commands awaiting a checked commit / {count} 項指令等待提交驗收")
     };
     task.fields
         .insert("acceptance".into(), JsonValue::String(status));
+    // A real run speaks from its rows, passing, failing and retried alike.
+    if real_run {
+        let rows: Vec<_> = match task.fields.get("checks") {
+            Some(JsonValue::Array(items)) => items.iter().filter_map(checks::object).collect(),
+            _ => Vec::new(),
+        };
+        if let Some((fact, failed)) = crate::check_summary::hidden_from_rows(&rows) {
+            notes.push(hidden_notice(&fact, failed));
+        }
+    }
     notes.extend(classifications(task, false));
     if !notes.is_empty() {
         task.fields.insert(
@@ -324,8 +366,26 @@ pub(super) fn run(
     file.take(wefton_task_rules::brief_cap::MAX_BRIEF_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
+    // Masking can shorten the capped read or replace invalid UTF-8. Check the
+    // input first so a truncated or lossy copy cannot become a valid task.
+    let original = wefton_task_rules::brief_hash::parse_brief_bytes(&bytes)?;
     // The brief is stored and handed to agents: it is saved without secrets.
-    let bytes = wefton_foundation::redact::scrub_bytes(&bytes).into_owned();
+    let bytes = wefton_foundation::redact::scrub_bytes(&bytes);
+    if let std::borrow::Cow::Owned(clean) = &bytes {
+        let masked = wefton_task_rules::brief_hash::parse_brief_bytes(clean)?;
+        let command = |item: &&str| item.starts_with("run:");
+        if original
+            .acceptance
+            .into_iter()
+            .filter(command)
+            .ne(masked.acceptance.into_iter().filter(command))
+        {
+            return Err(invalid_reason(
+                "brief_acceptance_command_invalid",
+                "Masking would change an acceptance command. Use a script or remove the sensitive-looking argument. / 遮罩會改變驗收指令，請改用腳本或移除看似敏感的參數。",
+            ));
+        }
+    }
     // Resolve the project's main branch BEFORE creating any task so a renamed
     // or missing main branch fails with THE ONE refusal instead of skipping.
     let resolved_main = match project_row.and_then(|row| match row.fields.get("repo") {
@@ -343,6 +403,7 @@ pub(super) fn run(
     };
     // Lines of a batch are meant: each line is its own command, so two
     // equal briefs make two tasks instead of tripping the twin guard.
+    let global_reads = state.store().hold_read_connection();
     let result = create_brief_task(
         tasks,
         project,
@@ -375,6 +436,7 @@ pub(super) fn run(
     // Read back the choice on a replay too. A stored tier or acceptance
     // is never replaced by the defaults of the current program.
     let store = state.project_store(project)?;
+    drop(global_reads);
     let row = store
         .get("tasks", &id)?
         .ok_or_else(|| error("task not found"))?;
@@ -469,11 +531,11 @@ pub(super) fn run(
                     current.fields.insert("acceptanceTrial".into(), value.clone());
                     Ok(Some(current.clone()))
                 }).is_err() {
-                    items.push("Could not save the trial. The host will check the assigned base on report.".into());
+                    items.push("Could not save the trial. The host will check the assigned base on report. / 無法儲存試跑結果，回報時會檢查指派的基準版本。".into());
                 }
                 row.fields.insert("acceptanceTrial".into(), value);
             }
-            Err(e) => items.push(format!("Could not run acceptance on the base. Check the project sandbox and try an offline test. {}",e.message)),
+            Err(e) => items.push(format!("Could not run acceptance on the base. Check the project sandbox and try an offline test. / 基準版本無法驗收，請檢查專案沙盒並改用離線測試。 {}",e.message)),
         }
     }
     items.extend(before_notes(&row, None));
@@ -647,7 +709,6 @@ pub(super) fn show(
     });
     Ok(())
 }
-
 pub(super) fn show_deadline(row: &mut wefton_state_ports::store::StoredRecord) {
     use wefton_foundation::deadline;
     use wefton_state_ports::reminders::{handover, number};
@@ -669,4 +730,75 @@ pub(super) fn show_deadline(row: &mut wefton_state_ports::store::StoredRecord) {
             .insert("lastHandover".into(), JsonValue::Object(last));
     }
     row.fields.remove("handoverMove");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use wefton_contracts::review_wait::{HIDDEN_FACT_KEY, HiddenFact, HiddenKind};
+
+    fn trial_row(failed: bool) -> StoredRecord {
+        let fact = HiddenFact {
+            paths: vec![("src/redacted.txt".to_string(), HiddenKind::OwnRule)],
+            total: 1,
+            own_total: 1,
+            builtin_total: 0,
+        };
+        let trial = JsonValue::Object(BTreeMap::from([
+            ("green".into(), JsonValue::Array(Vec::new())),
+            (
+                "failed".into(),
+                JsonValue::Object(
+                    failed
+                        .then(|| ("acceptance.1".to_string(), JsonValue::String("3".into())))
+                        .into_iter()
+                        .collect(),
+                ),
+            ),
+            ("unavailable".into(), JsonValue::Object(BTreeMap::new())),
+            (HIDDEN_FACT_KEY.into(), fact.to_json()),
+        ]));
+        StoredRecord {
+            id: "t-trial".into(),
+            version: 1,
+            fields: BTreeMap::from([("acceptanceTrial".into(), trial)]),
+        }
+    }
+
+    #[test]
+    fn before_notes_renders_the_trial_fact_until_a_real_run_exists() {
+        let row = trial_row(false);
+        let notes = before_notes(&row, None);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("1 hidden by your red-list.txt"),
+            "{}",
+            notes[0]
+        );
+        assert!(notes[0].contains("src/redacted.txt"), "{}", notes[0]);
+        assert!(!notes[0].contains("may come from them"), "{}", notes[0]);
+        let row = trial_row(true);
+        let notes = before_notes(&row, None);
+        assert!(
+            notes.iter().any(|note| note.contains("may come from them")),
+            "{notes:?}"
+        );
+        let blank = BTreeMap::new();
+        assert!(
+            before_notes(&row, Some(&blank))
+                .iter()
+                .all(|note| !note.contains("red-list.txt")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn before_notes_without_a_fact_prints_as_before() {
+        let mut row = trial_row(false);
+        if let Some(JsonValue::Object(trial)) = row.fields.get_mut("acceptanceTrial") {
+            trial.remove(HIDDEN_FACT_KEY);
+        }
+        assert!(before_notes(&row, None).is_empty());
+    }
 }

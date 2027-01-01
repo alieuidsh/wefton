@@ -14,6 +14,7 @@ pub(crate) const FLAG: &str = "flag";
 pub(crate) const AGENT: &str = "agent";
 pub(crate) const POLICY: &str = "policy";
 pub(crate) const DEFAULT: &str = "default";
+const POLICY_FALLBACK: &str = "policy_fallback";
 
 pub(crate) struct ChoiceInputs {
     pub(crate) policy: SpawnModelPolicy,
@@ -246,21 +247,6 @@ fn ambiguous_model(lang: Language, routes: &[String]) -> WeftonError {
         "dispatch_model_ambiguous",
         text.replace("{routes}", &routes.join(", ")),
     )
-}
-
-/// One route is the obvious default of pi; several are not.
-fn refuse_ambiguous(inputs: &ChoiceInputs, key: &str, lang: Language) -> Result<(), WeftonError> {
-    let routes: Vec<String> = inputs
-        .policy
-        .catalog
-        .iter()
-        .filter(|row| row.runtime == key)
-        .map(|row| row.model.clone())
-        .collect();
-    if key == "pi.pi" && routes.len() > 1 {
-        return Err(ambiguous_model(lang, &routes));
-    }
-    Ok(())
 }
 
 /// ACP manifest facts for the one start function: the live levels the
@@ -563,26 +549,19 @@ fn fill_model(
     // pi turns bill a stored route. One stored route is taken and
     // named; none or several are refused here at spawn, with the
     // list, never at the turn.
-    let picked_model = match picked_model {
-        Some(picked) => Some(picked),
-        None if pi => {
-            let routes: Vec<&str> = inputs
-                .policy
-                .catalog
-                .iter()
-                .filter(|row| row.runtime == key || row.runtime == "pi.pi")
-                .map(|row| row.model.as_str())
-                .collect();
-            match routes.as_slice() {
-                [] => return Err(no_model(lang.clone(), "pi.pi")),
-                [one] => Some((*one, ValueSource::Default)),
-                _ => {
-                    refuse_ambiguous(inputs, "pi.pi", lang.clone())?;
-                    None
-                }
-            }
-        }
-        None => None,
+    let picked_model = if pi {
+        Some(
+            wefton_feature_ports::launch_plan::pi_spawn_choice(&inputs.policy, picked_model)
+                .map_err(|routes| {
+                    if routes.is_empty() {
+                        no_model(lang.clone(), "pi.pi")
+                    } else {
+                        ambiguous_model(lang.clone(), &routes)
+                    }
+                })?,
+        )
+    } else {
+        picked_model
     };
     let Some((model, source)) = picked_model else {
         let cell_effort = cell.and_then(|cell| cell.effort.as_deref());
@@ -656,10 +635,6 @@ fn fill_model(
             }
         };
     };
-    // Several routes of pi need a choice: a guess would bill the wrong provider.
-    if source == ValueSource::Default {
-        refuse_ambiguous(inputs, key, lang.clone())?;
-    }
     let model = model.to_string();
     let model_source = match source {
         ValueSource::Written => FLAG,
@@ -782,7 +757,9 @@ fn fill_model(
     };
     match verdict {
         StartAnswer::Launch(launch) => {
-            let effort_source = if wanted_effort.is_none() && launch.effort.is_some() {
+            let effort_source = if retry_without_cell_effort {
+                POLICY_FALLBACK
+            } else if wanted_effort.is_none() && launch.effort.is_some() {
                 DEFAULT
             } else {
                 effort_source
@@ -1332,8 +1309,24 @@ pub(crate) fn choose_for_agent(
     })
 }
 
+// Only a successful retry in fill_model sets POLICY_FALLBACK.
+fn effort_display(choice: &Choice) -> (&'static str, Option<(&'static str, &'static str)>) {
+    if choice.effort_source == POLICY_FALLBACK {
+        (
+            DEFAULT,
+            Some((
+                "The selected model does not support the policy effort. The runtime will use its default.",
+                "所選模型不支援政策指定的強度，將使用執行環境的預設強度。",
+            )),
+        )
+    } else {
+        (choice.effort_source, None)
+    }
+}
+
 pub(crate) fn json_fields(choice: &Choice) -> String {
     let text = super::n01_agent::json_text;
+    let (source, note) = effort_display(choice);
     let effort = choice.effort.as_deref().map_or("null".into(), text);
     let model = choice
         .model
@@ -1346,8 +1339,14 @@ pub(crate) fn json_fields(choice: &Choice) -> String {
         effort,
         text(choice.runtime_source),
         text(choice.model_source),
-        text(choice.effort_source),
+        text(source),
     );
+    if let Some((en, zh)) = note {
+        out.push_str(&format!(
+            ",\"effortNote\":{}",
+            text(&format!("{en} / {zh}"))
+        ));
+    }
     if let Some(note) = choice.not_checked.as_deref() {
         out.push_str(&format!(",\"modelNotChecked\":{}", text(note)));
     }
@@ -1378,6 +1377,7 @@ fn source_label(lang: Language, source: &str) -> &'static str {
 }
 
 pub(crate) fn human_line(choice: &Choice, lang: Language) -> String {
+    let (source, note) = effort_display(choice);
     let effort = choice
         .effort
         .clone()
@@ -1396,8 +1396,12 @@ pub(crate) fn human_line(choice: &Choice, lang: Language) -> String {
         source_label(lang.clone(), choice.model_source),
         pick_lang(lang.clone(), "effort", "強度"),
         effort,
-        source_label(lang.clone(), choice.effort_source),
+        source_label(lang.clone(), source),
     );
+    if let Some((en, zh)) = note {
+        line.push_str(". ");
+        line.push_str(pick_lang(lang.clone(), en, zh));
+    }
     if let Some(note) = choice.not_checked.as_deref() {
         line.push_str("; ");
         line.push_str(note);

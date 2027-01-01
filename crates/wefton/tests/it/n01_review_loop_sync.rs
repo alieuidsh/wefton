@@ -423,7 +423,31 @@ fn p15_zero_budget_blocks_initial_fail() {
     seed_project(&dir, Some(0), false, &[TASK]);
     let assigned = assign(&dir, TASK, REVIEWER);
     let request = assigned["review_request"]["message_id"].as_str().unwrap();
-    let failed = record_ok(&dir, TASK, REVIEWER, "FAIL", request);
+    let recorded = record(&dir, TASK, REVIEWER, "FAIL", request);
+    assert!(recorded.status.success(), "{recorded:?}");
+    let verified = run(
+        &dir,
+        &[
+            "review",
+            "verify",
+            "--task",
+            TASK,
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:operator",
+        ],
+    );
+    assert_eq!(verified.status.code(), Some(1));
+    for output in [&recorded, &verified] {
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!said.contains("wefton task report"), "{said}");
+        assert!(
+            said.contains(&format!("next: wefton task show {TASK}")),
+            "{said}"
+        );
+    }
+    let failed = json(recorded);
     assert!(messages_with_kind(&dir, "rework_request").is_empty());
     assert_eq!(failed["reworkLimitReached"], true);
     let record = loop_record(&dir, TASK);
@@ -432,6 +456,41 @@ fn p15_zero_budget_blocks_initial_fail() {
     assert_eq!(messages_with_kind(&dir, "rework_limit").len(), 1);
     let task = project_store(&dir).get("tasks", TASK).unwrap().unwrap();
     assert_eq!(task.fields["state"], text("REPORTED"));
+}
+
+#[test]
+fn verify_fail_does_not_send_a_retired_worker_back_to_report() {
+    let (_root, dir) = setup_dir();
+    seed_project(&dir, None, false, &[TASK]);
+    let assigned = assign(&dir, TASK, REVIEWER);
+    let request = assigned["review_request"]["message_id"].as_str().unwrap();
+    project_store(&dir)
+        .update("agents", AUTHOR, None, &mut |row| {
+            row.fields.insert("status".into(), text("RETIRED"));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    record_ok(&dir, TASK, REVIEWER, "FAIL", request);
+    let verified = run(
+        &dir,
+        &[
+            "review",
+            "verify",
+            "--task",
+            TASK,
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:operator",
+        ],
+    );
+    let said = String::from_utf8_lossy(&verified.stderr);
+    assert_eq!(verified.status.code(), Some(1), "{said}");
+    assert!(!said.contains("wefton task report"), "{said}");
+    assert!(
+        said.contains(&format!("next: wefton task show {TASK}")),
+        "{said}"
+    );
 }
 
 #[test]
@@ -1901,6 +1960,12 @@ fn a_reviewers_small_repair_is_published_without_moving_the_worker_branch() {
     let command = format!("git merge --ff-only {reference}");
     assert!(
         String::from_utf8_lossy(&response.stderr).contains(&command),
+        "{response:?}"
+    );
+
+    assert!(
+        String::from_utf8_lossy(&response.stderr)
+            .contains(&format!("merge {reference} or rebase onto it")),
         "{response:?}"
     );
 

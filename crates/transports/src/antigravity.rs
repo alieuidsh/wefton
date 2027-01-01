@@ -74,8 +74,12 @@ pub(crate) fn remap_print_result(
         return result;
     }
     let now = std::time::SystemTime::now();
-    let answer: serde_json::Value =
-        serde_json::from_str(result.partial_output.trim()).unwrap_or_default();
+    let (answer, _) = crate::structured_cli::json_answer(&result.partial_output, |text| {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .filter(serde_json::Value::is_object)
+    });
+    let answer = answer.unwrap_or_default();
     // A signed-out turn classifies AuthFailed: the seat waits
     // for a sign-in instead of retrying.
     let short = answer["short_error"]

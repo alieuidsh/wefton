@@ -96,7 +96,6 @@ pub mod browser_embedded;
 pub mod browser_session;
 pub mod build_identity;
 pub mod channel_permission;
-#[cfg(target_os = "linux")]
 mod check_summary;
 pub mod close_sequence;
 pub mod code_index_command;

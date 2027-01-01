@@ -546,8 +546,11 @@ pub(super) fn claim(
     mut holder: Holder,
     validate: impl Fn() -> Result<(), WeftonError>,
 ) -> Result<bool, WeftonError> {
-    let mut attempts = 0;
-    while attempts < 100 {
+    // A live retiring holder may never finish. Bound the handover wait
+    // like the starter's wait for a live holder, without taking ownership.
+    const ATTEMPTS: usize = 100;
+    let elapsed = runner._clock.elapsed_origin();
+    for attempt in 0..ATTEMPTS {
         let current = read_control(runner, project)?;
         if given.is_some_and(|epoch| epoch != current.epoch) {
             return Ok(false);
@@ -561,6 +564,13 @@ pub(super) fn claim(
         }
         if let Some(other) = live_holder(runner, &current)? {
             if current.retiring && current.halt_epoch.is_none() {
+                if attempt + 1 == ATTEMPTS || elapsed() >= Duration::from_secs(5) {
+                    return Err(conflict(
+                        "The previous runner is still retiring. Check wefton runner status and retry when it exits. / 前一個執行器仍在退出中。請用 wefton runner status 確認並在退出後重試。",
+                        "runner_retirement_timeout",
+                        BTreeMap::new(),
+                    ));
+                }
                 cas_hook("retirement_wait", false);
                 #[cfg(feature = "test-runtime")]
                 if let Some(hook) = &runner.test_control_checkpoint {
@@ -594,7 +604,6 @@ pub(super) fn claim(
         if given.is_some() {
             return Ok(false);
         }
-        attempts += 1;
     }
     Err(changed())
 }
@@ -740,10 +749,13 @@ pub(super) fn note_round_done(
     let Ok(current) = read_control(runner, project_id) else {
         return;
     };
-    if !current
-        .holder
-        .as_ref()
-        .is_some_and(|holder| (holder.pid, holder.started_ms) == (pid, started))
+    if current.retiring
+        || current.wanted != Wanted::Run
+        || current.halt_epoch.is_some()
+        || !current
+            .holder
+            .as_ref()
+            .is_some_and(|holder| (holder.pid, holder.started_ms) == (pid, started))
     {
         return;
     }

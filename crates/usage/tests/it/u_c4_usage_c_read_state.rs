@@ -694,6 +694,21 @@ fn edge_time_bound_probes() {
         ReadingValidity::Unknown
     );
     let (_, state) = setup();
+    // A pre-epoch measurement is still accepted when it is the newest;
+    // unticketed reads keep recency, so an older one after a newer one
+    // is ignored instead of moving success back.
+    let ancient_at = UNIX_EPOCH - Duration::from_secs(60);
+    let ancient = save_weekly(
+        &state,
+        "p",
+        "openai.codex",
+        "bind-epoch",
+        10.0,
+        at("2026-10-27T00:00:00Z"),
+        ancient_at,
+    )
+    .expect("pre-epoch read");
+    assert_eq!(ancient.health.last_success_at, Some(ancient_at));
     let epoch_snapshot = save_weekly(
         &state,
         "p",
@@ -716,19 +731,20 @@ fn edge_time_bound_probes() {
     )
     .expect("normal read");
     assert_eq!(normal.health.last_success_at, Some(observed));
-    let ancient = save_weekly(
+    let stale = save_weekly(
         &state,
         "p",
         "openai.codex",
         "bind-epoch",
         10.0,
         at("2026-10-27T00:00:00Z"),
-        UNIX_EPOCH - Duration::from_secs(60),
+        ancient_at,
     )
-    .expect("pre-epoch read");
+    .expect("older read after a newer one");
     assert_eq!(
-        ancient.health.last_success_at,
-        Some(UNIX_EPOCH - Duration::from_secs(60))
+        stale.health.last_success_at,
+        Some(observed),
+        "an older unticketed read must not move success back"
     );
 }
 

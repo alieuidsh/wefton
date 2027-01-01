@@ -456,9 +456,9 @@ pub(super) fn run_next_bound(
     let mut scoped = request.clone();
     scoped.project = Some(identity.project_id);
     scoped.agent = identity.agent_id;
-    let result = run_for_message(coordinator, &scoped, &message, None)?;
-    if result.is_some() {
-        super::host_poll::poll_more_turns(coordinator, &scoped)?;
+    let mut result = run_for_message(coordinator, &scoped, &message, None)?;
+    if let Some(outcome) = &mut result {
+        super::host_poll::poll_more_turns(coordinator, &scoped, outcome)?;
     }
     Ok(result)
 }

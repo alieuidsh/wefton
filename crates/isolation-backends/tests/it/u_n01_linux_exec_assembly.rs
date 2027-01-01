@@ -280,6 +280,7 @@ fn full_network_with_unusable_helper_refuses_before_any_spawn() {
         return;
     }
     if !wefton_isolation_backends::desktop_launch::landlock_scoping_available() {
+        eprintln!("SKIP: kernel lacks Landlock scoping");
         return; // Old kernel: no scope to require.
     }
     if crate::run_alone(

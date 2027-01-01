@@ -1648,6 +1648,41 @@ fn usage_report_route_retry_keeps_the_interrupted_turn_and_prefers_the_host_end(
 }
 
 #[test]
+fn usage_report_direct_pi_input_is_stable_across_dimensions_and_cache_gaps() {
+    let (_dir, context) = service_setup("pi-cache-input");
+    seed_project(&context);
+    seed_agent(&context, "pi-1", PI_RUNTIME);
+    for (turn, read, write, expected) in [
+        ("pi-known", Some(25), Some(5), 100),
+        ("pi-gap", None, None, 200),
+    ] {
+        record_split_turn(
+            &context,
+            turn,
+            &format!("usage-{turn}"),
+            "pi-1",
+            PI_RUNTIME,
+            100,
+            10,
+            read,
+            write,
+            read.map(|_| 140),
+            false,
+            &[],
+        );
+        for group in ["runtime", "project", "agent", "model"] {
+            let rows = binary_report_rows(&context, group);
+            assert_eq!(rows.len(), 1, "{group}: {rows:?}");
+            assert_eq!(rows[0]["input_tokens"], expected, "{group}: {rows:?}");
+            if read.is_some() {
+                assert_eq!(rows[0]["cache_read_tokens"], 25);
+                assert_eq!(rows[0]["cache_write_tokens"], 5);
+            }
+        }
+    }
+}
+
+#[test]
 fn usage_report_cached_percent_for_known_and_unknown_turns() {
     let (_dir, context) = service_setup("cache-percent");
     seed_project(&context);
@@ -3366,6 +3401,27 @@ fn tokensave_cost_reads_task_show_and_usage() {
         cli(&["usage", "report", "--task", "known"])["task_costs"],
         serde_json::json!([scores[0]])
     );
+    // An undated turn leaves an accounting gap in the task and report views.
+    store
+        .update("host-run-records", "record-known-1", None, &mut |row| {
+            row.fields.remove("at");
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    let task = cli(&["task", "show", "known"]);
+    assert_eq!(task.get("turns"), Some(&serde_json::Value::Null));
+    assert_eq!(task["result_cost"], "not known");
+    assert_eq!(task["result_cost_reason"], "usage_turn_time_unknown");
+    let report = cli(&["usage", "report"]);
+    assert_eq!(report.get("task_costs"), Some(&serde_json::Value::Null));
+    assert_eq!(report["task_costs_reason"], "usage_turn_time_unknown");
+    store
+        .update("host-run-records", "record-known-1", None, &mut |row| {
+            row.fields
+                .insert("at".into(), text("2026-01-01T00:00:00.000Z"));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
     state
         .store()
         .update("projects", PROJECT, None, &mut |row| {
@@ -3788,6 +3844,10 @@ fn usage_status_saved_zone_host_override_and_health_read() {
             .unwrap()
             .contains("固定偏移")
     );
+    // JSON instants are always UTC, even when the saved text preference is invalid.
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(&["usage", "status", "--json"])).unwrap();
+    assert!(json["checked_at"].as_str().unwrap().ends_with('Z'));
     assert!(ok(&["usage", "status", "--zone", "UTC"]).contains(" UTC"));
 }
 

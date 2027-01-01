@@ -158,7 +158,7 @@ pub(crate) fn status(
             }
             .into();
         }
-        let answer = crate::app_entry::readiness::assess(context, None);
+        let answer = crate::app_entry::readiness::status(&report, context, false);
         // Before setup there is no rest: the missing folder plus the one
         // next step, never a second "Next step" line nor a blank path.
         let head = if value["data_dir_missing"] == true {
@@ -166,12 +166,7 @@ pub(crate) fn status(
         } else {
             human_status(&value)
         };
-        writeln!(
-            out,
-            "{head}\n{}",
-            answer.screen(&wefton_cli::ui_text::lang())
-        )
-        .map_err(io_failure)?;
+        writeln!(out, "{head}\n{answer}").map_err(io_failure)?;
         crate::app_entry::n01_status::write_build_cache(&value, out).map_err(io_failure)?;
         return Ok(ExitCode::Success);
     }
@@ -180,14 +175,6 @@ pub(crate) fn status(
         let mut value: serde_json::Value =
             serde_json::from_str(&report).map_err(|_| usage("invalid status output"))?;
         crate::leader_queue::prepare_status(&mut value, context);
-        if value.get("dataDir").is_none() {
-            value["dataDir"] = if value["data_dir_missing"] == true {
-                missing_data_dir_display(context)
-            } else {
-                context.data_dir.display().to_string()
-            }
-            .into();
-        }
         writeln!(out, "{}", human_status(&value)).map_err(io_failure)?;
         crate::app_entry::n01_status::write_build_cache(&value, out).map_err(io_failure)?;
     } else {

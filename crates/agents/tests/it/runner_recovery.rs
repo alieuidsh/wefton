@@ -49,6 +49,8 @@ struct Faulty {
     withdraw: bool,
     conflict_runs: AtomicBool,
     conflicts_seen: AtomicU64,
+    catalog_reads: AtomicU64,
+    message_scans: AtomicU64,
 }
 
 impl Faulty {
@@ -102,6 +104,9 @@ impl StorePort for Faulty {
             *left -= 1;
             return Err(failure(ErrorCode::IoError, "the store cannot be read"));
         }
+        if collection == "model-policy" && id == "policy" {
+            self.catalog_reads.fetch_add(1, Ordering::Relaxed);
+        }
         self.data.store.get(collection, id)
     }
     fn list(
@@ -117,6 +122,9 @@ impl StorePort for Faulty {
         {
             *left -= 1;
             return Err(failure(ErrorCode::IoError, "one passing read error"));
+        }
+        if collection == "messages" {
+            self.message_scans.fetch_add(1, Ordering::Relaxed);
         }
         self.data.store.list(collection, predicate)
     }
@@ -400,6 +408,8 @@ impl World {
             withdraw: false,
             conflict_runs: AtomicBool::new(false),
             conflicts_seen: AtomicU64::new(0),
+            catalog_reads: AtomicU64::new(0),
+            message_scans: AtomicU64::new(0),
         })
     }
 }
@@ -733,6 +743,31 @@ fn a_refused_agent_is_left_alone_for_a_growing_time() {
 }
 
 #[test]
+fn a_clock_rollback_cannot_extend_a_refused_wake_past_its_backoff() {
+    let world = World::new();
+    world.agent_with_message("a", 1);
+    world.set(Child::Exits(75, "the agent is busy (reason=agent_busy)"));
+    let hour = 3_600_000;
+    world.pass(hour);
+    round(&world.runner());
+    world.now_ms.fetch_sub(hour, Ordering::SeqCst);
+    world.set(Child::Works);
+
+    // A fresh runner cannot rely on having observed the clock step.
+    round(&world.runner());
+    let pause = &world.rows("runner-wake-pauses")[0];
+    assert_eq!(pause.fields["retry_after_ms"], number(1_010_000));
+    assert_eq!(pause.fields["tries"], number(1));
+    world.pass(9_999);
+    round(&world.runner());
+    assert_eq!(world.spawned.load(Ordering::SeqCst), 1);
+    world.pass(1);
+    round(&world.runner());
+    assert_eq!(world.state_of("msg_a"), "ACKNOWLEDGED");
+    assert_eq!(world.worked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn wake_settlement_exhaustion_is_reported() {
     const CHILD: &str = "WEFTON_TEST_WAKE_SETTLEMENT_CONFLICT";
     if std::env::var_os(CHILD).is_some() {
@@ -918,6 +953,142 @@ fn an_uncertain_launch_counts_against_the_limit() {
     world.set(Child::Uncertain);
     round(&world.runner_on(world.data.clone(), 1));
     assert_eq!(world.spawned.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_large_backlog_does_not_stop_the_project_round() {
+    let world = World::new();
+    world.agent_with_message("a", 1);
+    world.agent_with_message("b", 2);
+    // The earliest request sorts last by id. Avoid taking a newer page
+    // just because it happens to be read first.
+    let first = world.data.store.get_rec("messages", "msg_a").unwrap();
+    for seq in 3..=2_002 {
+        let mut queued = first.clone();
+        queued.id = format!("msg_{seq}");
+        queued.fields.insert("message_id".into(), text(&queued.id));
+        queued.fields.insert("seq".into(), number(seq));
+        world.data.store.put("messages", queued);
+    }
+    round(&world.runner());
+    assert!(
+        world
+            .rows("runs")
+            .iter()
+            .any(|row| row.fields.get("requestMessageId") == Some(&text("msg_a")))
+    );
+    assert_eq!(world.state_of("msg_a"), "ACKNOWLEDGED");
+    assert_eq!(world.state_of("msg_b"), "ACKNOWLEDGED");
+    assert_eq!(world.worked.load(Ordering::SeqCst), 2);
+    assert_eq!(world.state_of("msg_3"), "QUEUED");
+}
+
+#[test]
+fn an_uncertain_launch_holds_just_one_place_on_the_next_round() {
+    let world = World::new();
+    world.agent_with_message("a", 1);
+    world.set(Child::Uncertain);
+    let runner = world.runner_on(world.data.clone(), 2);
+    round(&runner);
+    world.agent_with_message("b", 2);
+    world.agent_with_message("c", 3);
+    world.set(Child::Works);
+    round(&runner);
+    assert_eq!(world.state_of("msg_b"), "ACKNOWLEDGED");
+    assert_eq!(world.state_of("msg_c"), "QUEUED");
+    assert_eq!(world.state_of("msg_a"), "QUEUED");
+    assert_eq!(world.spawned.load(Ordering::SeqCst), 2);
+    round(&runner);
+    assert_eq!(world.state_of("msg_c"), "ACKNOWLEDGED");
+    assert_eq!(world.spawned.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_foreground_turn_counts_toward_the_project_limit_until_it_finishes() {
+    let world = World::new();
+    world.agent_with_message("a", 1);
+    world.put(
+        "agents",
+        "by-hand",
+        &[
+            ("projectId", text("p")),
+            ("runtimePluginId", text("runtime_b")),
+            ("role", text("worker")),
+            ("status", text("BUSY")),
+        ],
+    );
+    let manual = |status| {
+        world.put(
+            "runs",
+            "manual-run",
+            &[
+                ("projectId", text("p")),
+                ("agentId", text("by-hand")),
+                ("status", text(status)),
+            ],
+        );
+    };
+    let runner = world.runner_on(world.data.clone(), 1);
+    for status in ["running", "starting"] {
+        manual(status);
+        round(&runner);
+        assert_eq!(world.spawned.load(Ordering::SeqCst), 0);
+        assert_eq!(world.state_of("msg_a"), "QUEUED");
+        assert_eq!(
+            world.rows("runner-waiting")[0].fields["reason"],
+            text("limit_global")
+        );
+    }
+    manual("completed");
+    round(&runner);
+    assert_eq!(world.state_of("msg_a"), "ACKNOWLEDGED");
+    assert_eq!(world.worked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn one_foreground_route_and_its_run_hold_only_one_place() {
+    let world = World::new();
+    world.agent_with_message("a", 1);
+    world.agent_with_message("b", 2);
+    world.agent_with_message("c", 3);
+    world.put(
+        "messages",
+        "msg_a",
+        &[
+            ("project_id", text("p")),
+            ("to", text("a")),
+            ("delivery_state", text("INJECTED")),
+            ("route_turn_id", text("turn-a")),
+            ("route_run_id", text("run-a")),
+        ],
+    );
+    world.put(
+        "message-route-runs",
+        "turn-a",
+        &[
+            ("message_id", text("msg_a")),
+            ("run_id", text("run-a")),
+            ("status", text("running")),
+            ("pid", number(999)),
+            ("start_secs", number(10)),
+            ("start_nanos", number(0)),
+        ],
+    );
+    world.put(
+        "runs",
+        "run-a",
+        &[
+            ("projectId", text("p")),
+            ("agentId", text("a")),
+            ("requestMessageId", text("msg_a")),
+            ("status", text("running")),
+        ],
+    );
+    round(&world.runner_on(world.data.clone(), 2));
+    assert_eq!(world.state_of("msg_a"), "INJECTED");
+    assert_eq!(world.state_of("msg_b"), "ACKNOWLEDGED");
+    assert_eq!(world.state_of("msg_c"), "QUEUED");
+    assert_eq!(world.worked.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -1756,4 +1927,61 @@ fn promises_runner_clock_jump_observes_each_deadline_stage_once() {
     world.pass(600_000);
     round(&runner);
     assert!(take().is_empty());
+}
+
+#[test]
+fn idle_daemon_scans_message_history_independently_of_seat_count() {
+    let scans = |seats| {
+        let world = World::new();
+        for i in 0..seats {
+            world.put(
+                "agents",
+                &format!("worker-{i}"),
+                &[
+                    ("projectId", text("p")),
+                    ("role", text("worker")),
+                    ("status", text("IDLE")),
+                ],
+            );
+        }
+        world.put(
+            "messages",
+            "old",
+            &[
+                ("to", text("worker-0")),
+                ("delivery_state", text("ACKNOWLEDGED")),
+            ],
+        );
+        world.stop_after_sleeps.store(1, Ordering::SeqCst);
+        let state = world.faulty(i64::MAX, None);
+        run_daemon(&world.runner_on(state.clone(), 8), &daemon()).unwrap();
+        assert_eq!(world.spawned.load(Ordering::SeqCst), 0);
+        state.message_scans.load(Ordering::Relaxed)
+    };
+    let one = scans(1);
+    assert!(one > 0);
+    assert_eq!(scans(30), one);
+}
+
+#[test]
+fn quota_scan_reads_one_catalog_per_round_across_waiting_seats() {
+    let world = World::new();
+    world.agent_with_message("a", 1);
+    world.agent_with_message("b", 2);
+    let state = world.faulty(i64::MAX, None);
+    let runner = world.runner_on(state.clone(), 8).with_holds(Arc::new(|_| {
+        Ok(vec![wefton_agents::runner_svc::RunnerHold {
+            pool: "runtime_a".into(),
+            quota_group: "default".into(),
+            class: "quota".into(),
+            next_eligible: None,
+            agent: None,
+            note: None,
+        }])
+    }));
+    for expected in 1..=2 {
+        round(&runner);
+        assert_eq!(world.rows("runner-waiting").len(), 2);
+        assert_eq!(state.catalog_reads.load(Ordering::Relaxed), expected);
+    }
 }

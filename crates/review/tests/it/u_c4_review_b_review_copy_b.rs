@@ -622,6 +622,48 @@ fn t_edge_copy_hardlinked_file_copied_as_content() {
 }
 
 #[test]
+fn removal_audit_finds_the_task_and_reviewer_of_an_earlier_part() {
+    let state = make_state();
+    let (_base, data, work) = setup_tree(&[("review.md", "reviewed")]);
+    let first = create_ok(&state, &data, &work, "task_parts", "agent_first", 1);
+    attach(&state, "task_parts", &first);
+    let last_value = JsonValue::Object(BTreeMap::from([
+        ("dir".into(), JsonValue::String("other-part".into())),
+        (
+            "reviewerAgentId".into(),
+            JsonValue::String("agent_last".into()),
+        ),
+    ]));
+    state
+        .store
+        .update("tasks", "task_parts", None, &mut |row| {
+            let first_value = row
+                .fields
+                .insert("reviewCopy".into(), last_value.clone())
+                .unwrap();
+            let part = JsonValue::Object(BTreeMap::from([("copy".into(), first_value)]));
+            row.fields.insert(
+                "reviewPartsRevision".into(),
+                JsonValue::Number(JsonNumber::Unsigned(1)),
+            );
+            row.fields.insert(
+                "reviewParts".into(),
+                JsonValue::Object(BTreeMap::from([("p1".into(), part)])),
+            );
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    remove_review_copy(&copies_of(&state), &first, CopyRemovalReason::Verdict).unwrap();
+    let events = audit_data(&state, "review.copy_removed");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "task:task_parts");
+    assert_eq!(
+        events[0].1["reviewerAgentId"],
+        JsonValue::String("agent_first".into())
+    );
+}
+
+#[test]
 fn t_edge_remove_missing_project_scope_refused() {
     let state = make_state();
     let (_base, data, work) = setup_tree(&[("review.md", "reviewed")]);
@@ -1322,6 +1364,32 @@ fn unicode_absolute_link_copy() {
     rm(&base);
 }
 
+#[cfg(unix)]
+#[test]
+fn absolute_link_keeps_a_literal_backslash_after_a_parent_step() {
+    let state = make_state();
+    let (_base, data, work) = setup_tree(&[
+        (r"a\b", "literal"),
+        ("a/b", "nested"),
+        ("a/nested/leaf", "leaf"),
+    ]);
+    let root = work.canonicalize().unwrap();
+    for (name, suffix) in [("direct", r"a\b"), ("parent", r"a/../a\b")] {
+        plant_archive_link(&root.join(suffix), &work.join("a").join(name), false);
+    }
+    plant_archive_link(Path::new("a/nested"), &work.join("alias"), true);
+    plant_archive_link(&root.join(r"alias/../a\b"), &work.join("ambiguous"), false);
+    plant_archive_link(&root.join(r"missing/../a\b"), &work.join("broken"), false);
+    let copy = create_ok(&state, &data, &work, "task_link", "agent_r", 1);
+    for name in ["ambiguous", "broken"] {
+        assert!(!copy.dir.join(name).is_symlink());
+    }
+    for name in ["direct", "parent"] {
+        let alias = copy.dir.join("a").join(name);
+        assert_eq!(std::fs::read_to_string(alias).unwrap(), "literal");
+    }
+}
+
 #[test]
 fn w1_absolute_link_inside_tree_is_kept() {
     if !crate::review_copy_fakes::probe::symlink_privilege_available() {
@@ -1340,6 +1408,15 @@ fn w1_absolute_link_inside_tree_is_kept() {
     let target_root = std::path::PathBuf::from(work.to_string_lossy().to_ascii_uppercase());
     #[cfg(not(windows))]
     let target_root = work.clone();
+    #[cfg(unix)]
+    {
+        std::fs::write(work.join(r"dir\file"), "literal").unwrap();
+        plant_archive_link(
+            &work.join(r"directory/../dir\file"),
+            &work.join("literal"),
+            false,
+        );
+    }
     plant_archive_link(&target_root.join("file"), &work.join("file-link"), false);
     plant_archive_link(&target_root.join("directory"), &work.join("dir-link"), true);
     plant_archive_link(&data, &work.join("outside-link"), true);
@@ -1348,6 +1425,8 @@ fn w1_absolute_link_inside_tree_is_kept() {
         &mkreq(&data, &work, "task_absolute", "agent_r", 1, 1024 * 1024),
     )
     .expect("copy created");
+    #[cfg(unix)]
+    assert_eq!(std::fs::read(copy.dir.join("literal")).unwrap(), b"literal");
     if copy.skipped_symlinks.contains(&"file-link".to_string()) {
         assert_eq!(copy.skipped_symlinks, vec!["file-link", "outside-link"]);
         assert_skipped_file_link(&copy, "file-link", "file", b"reviewed");

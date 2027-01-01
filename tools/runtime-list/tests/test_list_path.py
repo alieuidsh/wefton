@@ -62,6 +62,13 @@ class ListPathTest(unittest.TestCase):
             for link in raw:
                 self.assertTrue(link.endswith(f'/runtime-list/{WANT}'), link)
 
+    def test_roles_point_to_the_workflow_for_list_signing(self):
+        for language, manual in (('', 'signing a release list'), ('.zh-TW', '簽署發行清單')):
+            with self.subTest(language=language):
+                text = (ROOT / f'docs/roles{language}.md').read_text()
+                self.assertNotIn(manual, text)
+                self.assertIn(f'(runtime-list-signing{language}.md)', text)
+
     def test_no_fallback_to_an_old_address(self):
         hits = [str(path) for path in (ROOT / 'crates').rglob('*.rs')
                 if 'OLD_LIST_URL' in path.read_text()]

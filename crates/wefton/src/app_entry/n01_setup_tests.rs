@@ -1717,6 +1717,7 @@ mod first_use_notice_tests {
     #[test]
     fn missing_install_says_so_without_an_installed_version() {
         let (en, zh) = first_use_intent("openai.codex", &plan());
+        assert!(en.contains("60 to 565 MB") && zh.contains("60 至 565 MB"));
         assert!(
             en.contains("no checked copy of openai.codex is installed"),
             "{en}"
@@ -1772,7 +1773,12 @@ mod first_use_notice_tests {
 
     #[test]
     fn broken_transfer_says_what_failed_and_that_nothing_was_installed() {
-        let (en, zh) = first_use_failure("openai.codex", "0.171.0", &failed(FetchReason::Offline));
+        let (en, zh) = first_use_failure(
+            std::path::Path::new("data"),
+            "openai.codex",
+            "0.171.0",
+            &failed(FetchReason::Offline),
+        );
         assert!(en.contains("fetching openai.codex 0.171.0 failed"), "{en}");
         assert!(en.contains("not reachable"), "{en}");
         assert!(en.contains("Nothing was installed"), "{en}");
@@ -1786,6 +1792,7 @@ mod first_use_notice_tests {
     #[test]
     fn refused_admission_says_the_copy_is_placed_but_not_used() {
         let (en, zh) = first_use_failure(
+            std::path::Path::new("data"),
             "openai.codex",
             "0.171.0",
             &failed(FetchReason::AdmissionRefused),
@@ -1906,6 +1913,64 @@ mod first_use_guard_tests {
         }
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn loopback_guard_covers_first_use_redirects_and_vendor_metadata() {
+        use crate::app_entry::runtime_fetch::{HostFetch, RuntimeFetchPort};
+        use crate::app_entry::setup_fetch::{download_spec, download_table, loopback_only};
+        use wefton_contracts::runtime_list::refresh::{DownloadKind, PlannedFetch};
+
+        // Isolate the environment change from concurrent setup tests.
+        if std::env::var_os("WEFTON_TEST_FETCH_TABLE").as_deref()
+            != Some(std::ffi::OsStr::new("loopback-only"))
+        {
+            let mut child = wefton_testkit::command_from(std::env::current_exe().unwrap())
+                .arg("loopback_guard_covers_first_use_redirects_and_vendor_metadata")
+                .env("WEFTON_TEST_FETCH_TABLE", "loopback-only")
+                .spawn()
+                .unwrap();
+            for _ in 0..500 {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success());
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("loopback guard test timed out");
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let http = Arc::new(FailHttp {
+            called: AtomicBool::new(false),
+        });
+        assert!(loopback_only());
+        let fetch = HostFetch::new(http.clone(), root.path().join("stage"));
+        let url = "https://vendor.invalid/release";
+        assert!(fetch.fetch(url, 1024).is_err());
+        assert!(!http.called.load(Ordering::SeqCst));
+        let table = table_for("2.0.0").replace("http://127.0.0.1:9/none.tgz", url);
+        let plan = first_use_plan(&table, ID, root.path(), None, None).unwrap();
+        assert!(plan.url.starts_with("http://127.0.0.1:9/"));
+        let mut rows: serde_json::Value = serde_json::from_str(&table).unwrap();
+        rows[0]["redirect_host"] = "cdn.invalid".into();
+        let escaped = rows.to_string().replace("https://", r"https:\/\/");
+        let rewritten = download_table(&escaped);
+        assert!(!rewritten.contains("cdn.invalid"));
+        assert!(rewritten.contains(&plan.url));
+        let guarded = download_spec(PlannedFetch {
+            version: plan.version,
+            url: url.into(),
+            host: "vendor.invalid".into(),
+            sri: String::new(),
+            max_bytes: 1024,
+            entry: "bin/x".into(),
+            kind: DownloadKind::NpmTarball,
+            redirect_host: Some("cdn.invalid".into()),
+        });
+        assert_eq!(guarded.url, plan.url);
+        assert_eq!(guarded.redirect_host, None);
+    }
+
     #[test]
     fn newest_present_fetched_keeps_usable_only() {
         let root = tempfile::tempdir().unwrap();
@@ -2007,6 +2072,30 @@ mod first_use_guard_tests {
             http.called.load(Ordering::SeqCst),
             "a newer table copy must be attempted"
         );
+    }
+
+    #[test]
+    fn signed_fetched_executable_needs_no_archive_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "meta.muse";
+        let version = "1.4.28-R10562.1";
+        let dir = root.path().join("runtimes/fetched").join(id).join(format!(
+            "{version}-{}-{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executable = dir.join("muse");
+        std::fs::write(&executable, b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\necho \"muse 1.4.28-R10562.1\"\nelse\necho \"muse --json --disable-approval --yolo --trust-workspace --model --reasoning-effort --contributor-mode --session-id\"\nfi\n").unwrap();
+        std::fs::write(dir.join("fetch-receipt.json"), serde_json::json!({"runtime_id":id,"version":version,"sri":"sha512-vzxOPeBqvEunmqG4pn0qrITetpxlpHdizlaRFL3KusqW7570rl7Dab8K4E7gIM9gRxvp7f2XY6viKzvMjkne5w==","executable":"muse","executable_sha256":"09d5d70059de7947f5d805b91d15fa2c52113c041b57269cedcb8e8bb42aefa5"}).to_string()).unwrap();
+        let list = wefton_contracts::runtime_list::document::parse_document(include_bytes!(
+            "../../tests/it/fixtures/lnx_d47_muse_floor.json"
+        ))
+        .unwrap();
+        let table = table_for("1.5.5-R11585.1").replace(ID, id);
+        assert!(first_use_plan(&table, id, root.path(), Some(&list), None).is_none());
+        std::fs::write(executable, b"untrusted").unwrap();
+        assert!(first_use_plan(&table, id, root.path(), Some(&list), None).is_some());
     }
 
     #[test]
@@ -2221,6 +2310,7 @@ mod paid_consent_tests {
     #[test]
     fn no_to_yes_passes_for_a_named_person_on_the_host() {
         if !wefton_cli::cli_context::outside_sandbox() {
+            eprintln!("SKIP: requires a host outside the sandbox");
             return;
         }
         let dir = tempfile::tempdir().unwrap();

@@ -23,6 +23,6 @@
     ],
     "exit": 0,
     "stderr": "",
-    "stdout": "{\"ready\":false,\"next\":\"wefton setup --data-dir '<DATA>/missing'\",\"data_dir_missing\":true,\"version\":{\n  \"version\": \"0.1.0\",\n  \"note\": \"version only (not a git checkout, no archive info)\",\n  \"browser\": {\n    \"builtIn\": false,\n    \"engine\": null\n  },\n  \"listSequence\": 5\n},\"runtime_list\":{\"expiresAt\":\"9999-12-31T23:59:59Z\",\"sequence\":0,\"source\":\"floor\"}}\n"
+    "stdout": "{\"ready\":false,\"next\":\"wefton setup --data-dir '<DATA>/missing'\",\"data_dir_missing\":true,\"version\":{\n  \"version\": \"0.1.1\",\n  \"note\": \"version only (not a git checkout, no archive info)\",\n  \"browser\": {\n    \"builtIn\": false,\n    \"engine\": null\n  },\n  \"listSequence\": 5\n},\"runtime_list\":{\"expiresAt\":\"9999-12-31T23:59:59Z\",\"sequence\":0,\"source\":\"floor\"}}\n"
   }
 }

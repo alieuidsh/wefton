@@ -298,27 +298,110 @@ pub fn is_own_resume_unit(name: &str) -> bool {
         })
 }
 
-pub fn user_units_dir() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        return Some(xdg.join("systemd/user"));
+struct ResumeDir {
+    dir: PathBuf,
+    runtime: Option<String>,
+}
+
+impl ResumeDir {
+    fn paths(&self, data_dir: &Path) -> (PathBuf, PathBuf) {
+        let name = resume_unit_name(data_dir);
+        (
+            self.dir.join(&name),
+            self.dir.join("default.target.wants").join(name),
+        )
     }
-    std::env::var_os("HOME")
+
+    fn reload(&self) -> Result<(), WeftonError> {
+        if let Some(runtime) = &self.runtime
+            && !run_systemctl(runtime, &["daemon-reload"], Duration::from_secs(10))
+                .is_some_and(|answer| answer.exit_code() == Some(0) && !answer.output_overflow)
+        {
+            return Err(io_err(
+                "resume_unit_reload_failed",
+                "could not reload the systemd user manager after changing login resume files. Retry the operation / 變更登入恢復檔案後無法重新載入 systemd 使用者管理員，請重試",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn resume_manager(home: Option<&Path>) -> Option<String> {
+    let runtime = user_runtime_dir()?;
+    // Never reload the host manager for an alternate HOME. A test can
+    // supply its own manager and socket alongside its temporary home.
+    #[cfg(any(test, feature = "test-runtime"))]
+    if systemctl_program() != SYSTEMCTL && std::env::var_os("WEFTON_TEST_XDG_RUNTIME_DIR").is_some()
+    {
+        return Some(runtime);
+    }
+    let account = real_passwd_home()?;
+    (canonical(home?) == canonical(&account)).then_some(runtime)
+}
+
+fn unit_search_path(runtime: &str) -> Result<String, WeftonError> {
+    run_systemctl(
+        runtime,
+        &["show", "--property=UnitPath", "--value"],
+        Duration::from_secs(5),
+    )
+    .filter(|out| out.exit_code() == Some(0) && !out.output_overflow)
+    .and_then(|out| String::from_utf8(out.stdout).ok())
+    .ok_or_else(|| io_err(
+        "resume_unit_path_unknown",
+        "cannot read the systemd user manager's unit search path / 無法讀取 systemd 使用者管理員的單元搜尋路徑",
+    ))
+}
+
+fn manager_searches(list: &str, candidate: &Path) -> bool {
+    // systemctl prints space-separated absolute paths. Spaces inside a
+    // directory name need not mark the start of another path.
+    let Some(paths) = list.trim_end().strip_prefix('/') else {
+        return false;
+    };
+    paths.split(" /").any(|entry| {
+        candidate
+            .strip_prefix("/")
+            .is_ok_and(|path| path == Path::new(entry))
+    })
+}
+
+fn resume_candidates(home: Option<&Path>) -> impl Iterator<Item = PathBuf> {
+    let default = home
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(".config/systemd/user"));
+    let custom = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .map(|home| home.join(".config/systemd/user"))
+        .map(|p| p.join("systemd/user"));
+    [default, custom].into_iter().flatten()
+}
+
+/// The manager's list is evidence of visibility, never authority to
+/// create a file at a new path. Prefer the stable home location when
+/// visible, even under shells with a private XDG_CONFIG_HOME.
+fn resume_dir(home: Option<&Path>) -> Result<ResumeDir, WeftonError> {
+    let runtime = resume_manager(home);
+    let paths = runtime.as_deref().map(unit_search_path).transpose()?;
+    let dir = resume_candidates(home)
+        .find(|candidate| paths.as_deref().is_none_or(|list| manager_searches(list, candidate)))
+        .ok_or_else(|| io_err(
+            "resume_unit_no_config_dir",
+            "cannot locate a user unit directory. Set HOME and XDG_CONFIG_HOME to match the systemd user manager / 找不到使用者單元目錄，請將 HOME 和 XDG_CONFIG_HOME 設為與 systemd 使用者管理員相同",
+        ))?;
+    Ok(ResumeDir { dir, runtime })
+}
+
+fn current_resume_dir() -> Result<ResumeDir, WeftonError> {
+    resume_dir(std::env::var_os("HOME").as_deref().map(Path::new))
+}
+
+pub fn user_units_dir() -> Option<PathBuf> {
+    current_resume_dir().ok().map(|units| units.dir)
 }
 
 pub fn user_units_dir_for(home: &Path) -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        return xdg.join("systemd/user");
-    }
-    home.join(".config/systemd/user")
+    resume_dir(Some(home)).map_or_else(|_| home.join(".config/systemd/user"), |units| units.dir)
 }
 
 pub fn resume_unit_path_for(home: &Path, data_dir: &Path) -> PathBuf {
@@ -331,16 +414,34 @@ pub fn resume_wants_link_path_for(home: &Path, data_dir: &Path) -> PathBuf {
         .join(resume_unit_name(data_dir))
 }
 
+/// Resolve the unit and its link from the same manager observation.
+fn resume_unit_paths(data_dir: &Path) -> Result<(PathBuf, PathBuf), WeftonError> {
+    Ok(current_resume_dir()?.paths(data_dir))
+}
+
+/// Uninstall needs no manager when neither candidate has any files.
+/// An uncertain lookup still requires a verified location and the caller's
+/// independent ownership checks on the pinned entries.
+pub fn resume_paths_for_uninstall(data: &Path) -> Result<Option<(PathBuf, PathBuf)>, WeftonError> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for dir in resume_candidates(home.as_deref()) {
+        let (unit, link) = ResumeDir { dir, runtime: None }.paths(data);
+        for path in [unit, link] {
+            if !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return resume_dir(home.as_deref()).map(|units| Some(units.paths(data)));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn resume_unit_path(data_dir: &Path) -> Option<PathBuf> {
-    Some(user_units_dir()?.join(resume_unit_name(data_dir)))
+    resume_unit_paths(data_dir).ok().map(|paths| paths.0)
 }
 
 pub fn resume_wants_link_path(data_dir: &Path) -> Option<PathBuf> {
-    Some(
-        user_units_dir()?
-            .join("default.target.wants")
-            .join(resume_unit_name(data_dir)),
-    )
+    resume_unit_paths(data_dir).ok().map(|paths| paths.1)
 }
 
 fn valid_env_key(key: &str) -> bool {
@@ -556,6 +657,14 @@ fn clear_stale_unit(runtime_dir: &str, service: &str) {
 /// 25 s covers it with room for the exec itself.
 const PENDING_RESTART_TIMEOUT: Duration = Duration::from_secs(25);
 
+fn start_wait_deadline(timeout: Duration) -> Instant {
+    #[cfg(test)]
+    if tests::EXPIRE_START_WAIT.replace(false) {
+        return Instant::now();
+    }
+    Instant::now() + timeout
+}
+
 /// A unit with no live main whose restart is on its way (`activating` /
 /// `auto-restart`, `MainPID=0`): systemd brings the runner back by itself.
 fn unit_restart_pending(status: &RunnerUnitStatus) -> bool {
@@ -570,7 +679,7 @@ enum PendingRestart {
 
 /// Wait (bounded) for a pending auto-restart's process to appear.
 fn await_pending_restart(runtime_dir: &str, service: &str) -> PendingRestart {
-    let deadline = Instant::now() + PENDING_RESTART_TIMEOUT;
+    let deadline = start_wait_deadline(PENDING_RESTART_TIMEOUT);
     loop {
         match query_unit_with(runtime_dir, service) {
             Some(status) if status.main_pid > 0 => {
@@ -591,6 +700,17 @@ fn await_pending_restart(runtime_dir: &str, service: &str) -> PendingRestart {
     }
 }
 
+fn start_timeout(service: &str, pending_restart: bool) -> WeftonError {
+    let message = if pending_restart {
+        format!("timed out waiting for {service} pending restart / 等待 {service} 自動重新啟動逾時")
+    } else {
+        format!(
+            "timed out waiting for {service} MainPID / 等待 {service} 回報主程序編號（MainPID）逾時"
+        )
+    };
+    io_err("runner_unit_start_timeout", message)
+}
+
 /// What a start does with a loaded unit that has no live main. A pending
 /// auto-restart is never reset: systemd's count of crashes stays, so a
 /// crashing runner still reaches its start limit instead of being kept
@@ -605,10 +725,7 @@ fn clear_or_await_stale_unit(
         return match await_pending_restart(runtime_dir, service) {
             PendingRestart::Live(pid) => Err(already_running_err(pid)),
             PendingRestart::Gone => Ok(()),
-            PendingRestart::Timeout => Err(io_err(
-                "runner_unit_start_timeout",
-                format!("timed out waiting for {service} pending restart"),
-            )),
+            PendingRestart::Timeout => Err(start_timeout(service, true)),
         };
     }
     clear_stale_unit(runtime_dir, service);
@@ -811,7 +928,7 @@ fn wait_for_unit_main(
     service: &str,
     unit: &str,
 ) -> Result<Option<RunnerUnitStart>, WeftonError> {
-    let deadline = Instant::now() + START_WAIT_TIMEOUT;
+    let deadline = start_wait_deadline(START_WAIT_TIMEOUT);
     loop {
         if let Some(status) = query_unit_with(runtime_dir, service) {
             if status.main_pid > 0 {
@@ -833,10 +950,7 @@ fn wait_for_unit_main(
             }
         }
         if Instant::now() >= deadline {
-            return Err(io_err(
-                "runner_unit_start_timeout",
-                format!("timed out waiting for {service} MainPID"),
-            ));
+            return Err(start_timeout(service, false));
         }
         std::thread::sleep(START_POLL_INTERVAL);
     }
@@ -974,69 +1088,52 @@ fn real_passwd_home() -> Option<PathBuf> {
     }
 }
 
-fn daemon_reload_if_real_dir(unit_dir: &Path) {
-    // Only reload the real host user manager when the unit file was written
-    // under the real user's systemd config directory; tests using a temporary
-    // fake HOME/XDG_CONFIG_HOME must never trigger a reload on the host manager
-    // (which can briefly interrupt concurrent `systemd-run --user --scope`).
-    let Some(real_home) = real_passwd_home() else {
-        return;
-    };
-    let expected = real_home.join(".config/systemd/user");
-    if canonical(unit_dir) != canonical(&expected) {
-        return;
-    }
-    if let Some(runtime) = user_runtime_dir() {
-        let _ = run_systemctl(&runtime, &["daemon-reload"], Duration::from_secs(10));
-    }
-}
-
 /// Proof of ownership for a persistent login-resume unit file.
 pub fn is_owned_resume_unit(path: &Path, data_dir: &Path) -> bool {
     let expected_name = resume_unit_name(data_dir);
     if path.file_name().and_then(|n| n.to_str()) != Some(expected_name.as_str()) {
         return false;
     }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
         return false;
     };
     #[allow(unsafe_code)]
     let uid = unsafe { libc::geteuid() };
-    if !meta.is_file() || meta.uid() != uid {
+    const MAX_UNIT: u64 = 64 * 1024;
+    if !meta.is_file() || meta.uid() != uid || meta.len() > MAX_UNIT {
         return false;
     }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    text.starts_with(&resume_unit_header(data_dir))
+    let mut text = String::new();
+    file.take(MAX_UNIT + 1).read_to_string(&mut text).is_ok()
+        && text.len() as u64 <= MAX_UNIT
+        && text.starts_with(&resume_unit_header(data_dir))
 }
 
 fn link_points_to(link: &Path, target: &Path) -> bool {
-    std::fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink())
-        && std::fs::read_link(link).is_ok_and(|dest| dest == target)
+    std::fs::read_link(link).is_ok_and(|dest| dest == target)
 }
 
 pub fn resume_unit_installed(data_dir: &Path) -> bool {
-    let (Some(unit), Some(link)) = (resume_unit_path(data_dir), resume_wants_link_path(data_dir))
-    else {
+    let Ok((unit, link)) = resume_unit_paths(data_dir) else {
         return false;
     };
     is_owned_resume_unit(&unit, data_dir) && link_points_to(&link, &unit)
 }
 
 pub fn install_resume_unit(exe: &Path, data_dir: &Path) -> Result<PathBuf, WeftonError> {
-    let unit = resume_unit_path(data_dir).ok_or_else(|| {
-        io_err(
-            "resume_unit_no_config_dir",
-            "cannot locate systemd user unit directory (HOME/XDG_CONFIG_HOME unset)",
-        )
-    })?;
-    let link = resume_wants_link_path(data_dir).ok_or_else(|| {
-        io_err(
-            "resume_unit_no_config_dir",
-            "cannot locate systemd user wants directory",
-        )
-    })?;
+    install_in(&current_resume_dir()?, exe, data_dir)
+}
+
+fn install_in(units: &ResumeDir, exe: &Path, data_dir: &Path) -> Result<PathBuf, WeftonError> {
+    let (unit, link) = units.paths(data_dir);
     if std::fs::symlink_metadata(&unit).is_ok() && !is_owned_resume_unit(&unit, data_dir) {
         return Err(io_err(
             "resume_unit_unowned",
@@ -1050,32 +1147,28 @@ pub fn install_resume_unit(exe: &Path, data_dir: &Path) -> Result<PathBuf, Wefto
             .map_err(|e| io_err("resume_unit_write_failed", format!("create wants dir: {e}")))?;
     }
     if std::fs::symlink_metadata(&link).is_ok() {
-        if link_points_to(&link, &unit) {
-            if let Some(dir) = unit.parent() {
-                daemon_reload_if_real_dir(dir);
-            }
-            return Ok(unit);
+        if !link_points_to(&link, &unit) {
+            return Err(io_err(
+                "resume_unit_unowned",
+                format!("refusing to replace unowned link {}", link.display()),
+            ));
         }
-        return Err(io_err(
-            "resume_unit_unowned",
-            format!("refusing to replace unowned link {}", link.display()),
-        ));
+    } else {
+        std::os::unix::fs::symlink(&unit, &link)
+            .map_err(|e| io_err("resume_unit_write_failed", format!("symlink wants: {e}")))?;
     }
-    std::os::unix::fs::symlink(&unit, &link)
-        .map_err(|e| io_err("resume_unit_write_failed", format!("symlink wants: {e}")))?;
-    if let Some(dir) = unit.parent() {
-        daemon_reload_if_real_dir(dir);
-    }
+    units.reload()?;
     Ok(unit)
 }
 
 /// Remove the persistent login-resume unit for `data_dir` only if ownership
 /// matches. Returns `Ok(true)` when a unit or its wants symlink was removed.
 pub fn remove_resume_unit(data_dir: &Path) -> Result<bool, WeftonError> {
-    let (Some(unit), Some(link)) = (resume_unit_path(data_dir), resume_wants_link_path(data_dir))
-    else {
-        return Ok(false);
-    };
+    remove_in(&current_resume_dir()?, data_dir)
+}
+
+fn remove_in(units: &ResumeDir, data_dir: &Path) -> Result<bool, WeftonError> {
+    let (unit, link) = units.paths(data_dir);
     let mut removed = false;
     let unit_exists = std::fs::symlink_metadata(&unit).is_ok();
     if unit_exists && !is_owned_resume_unit(&unit, data_dir) {
@@ -1105,9 +1198,9 @@ pub fn remove_resume_unit(data_dir: &Path) -> Result<bool, WeftonError> {
             }
         }
     }
-    if removed && let Some(dir) = unit.parent() {
-        daemon_reload_if_real_dir(dir);
-    }
+    // An interruption or a failed reload can leave both paths absent.
+    // Repeating disable must still finish the reload.
+    units.reload()?;
     Ok(removed)
 }
 
@@ -1125,6 +1218,7 @@ pub fn start_at_login_enabled(data_dir: &Path) -> bool {
 }
 
 pub fn set_start_at_login(exe: &Path, data_dir: &Path, enabled: bool) -> Result<bool, WeftonError> {
+    let units = current_resume_dir()?;
     let path = start_at_login_setting_path(data_dir);
     let body = if enabled {
         "{\"startAtLogin\":true}\n"
@@ -1133,10 +1227,10 @@ pub fn set_start_at_login(exe: &Path, data_dir: &Path, enabled: bool) -> Result<
     };
     atomic_write_file(&path, body.as_bytes(), true)?;
     if enabled {
-        install_resume_unit(exe, data_dir)?;
+        install_in(&units, exe, data_dir)?;
         Ok(true)
     } else {
-        remove_resume_unit(data_dir)
+        remove_in(&units, data_dir)
     }
 }
 
@@ -1220,6 +1314,24 @@ mod tests {
     }
 
     #[test]
+    fn start_timeouts_name_the_unit_and_wait_in_both_languages() {
+        let service = "wefton-runner-demo.service";
+        for (pending, english, chinese) in [
+            (true, "pending restart", "自動重新啟動"),
+            (false, "MainPID", "主程序編號"),
+        ] {
+            let error = start_timeout(service, pending);
+            let (en, zh) = error.message.split_once(" / ").unwrap();
+            assert!(en.contains(service) && en.contains(english));
+            assert!(zh.contains(service) && zh.contains(chinese) && zh.contains("逾時"));
+            assert_eq!(
+                error.details.get("reason"),
+                Some(&JsonValue::String("runner_unit_start_timeout".into()))
+            );
+        }
+    }
+
+    #[test]
     fn no_manager_lines_name_the_cause_and_the_cost_in_both_languages() {
         for line in [
             detached_without_manager_line("/usr/bin/systemctl is missing"),
@@ -1289,7 +1401,7 @@ mod tests {
 
     impl Standin {
         /// `version`: first line number faked for `systemctl --version`.
-        /// `show`: `not_found` once then active, or `always_active`.
+        /// `show`: evolving, always active, pending restart or never loaded.
         /// `refuse`: shell `case` patterns the fake run refuses, `|`-joined.
         fn new(version: &str, show: &str, refuse: &str) -> Self {
             let guard = STANDIN_ENV.lock().unwrap();
@@ -1299,7 +1411,12 @@ mod tests {
             let socket = std::os::unix::net::UnixListener::bind(rt.join("bus")).unwrap();
             let state = temp.path().join("show_count");
             let ctl = temp.path().join("systemctl");
-            let show_body = if show == "always_active" {
+            let show_body = if show == "pending_restart" {
+                "echo 'LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nMainPID=0'"
+                    .to_string()
+            } else if show == "never_loaded" {
+                "echo 'LoadState=not-found'".to_string()
+            } else if show == "always_active" {
                 "echo \"LoadState=loaded\"\n  echo \"ActiveState=active\"\n  echo \"SubState=running\"\n  echo \"Result=success\"\n  echo \"MainPID=424242\"\n  echo \"NRestarts=0\"\n  echo \"ExecMainExitTimestamp=\"\n  echo \"KillMode=process\"".to_string()
             } else {
                 format!(
@@ -1487,6 +1604,35 @@ mod tests {
             "second starts without the optional ones: {}",
             calls[1]
         );
+    }
+
+    thread_local! {
+        // Expire only the next wait on this thread, after the normal status query.
+        pub(super) static EXPIRE_START_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn runner_start_timeouts_name_the_unit_and_wait_in_both_languages() {
+        for (show, english, chinese, launches) in [
+            ("pending_restart", "pending restart", "自動重新啟動", 0),
+            ("never_loaded", "MainPID", "主程序", 1),
+        ] {
+            let standin = Standin::new("257", show, "");
+            let data = standin.data_dir();
+            let service = runner_service_name(&data, "project_timeout");
+            EXPIRE_START_WAIT.set(true);
+            let error = start_runner_unit(&data, "project_timeout", &standin_request(data.clone()))
+                .expect_err("the unit never supplies a main process");
+            assert_eq!(standin.run_calls().len(), launches);
+            assert_eq!(error.code, ErrorCode::IoError);
+            assert_eq!(
+                error.details.get("reason"),
+                Some(&JsonValue::String("runner_unit_start_timeout".into()))
+            );
+            let (en, zh) = error.message.split_once(" / ").expect("bilingual timeout");
+            assert!(en.contains(&service) && en.contains("timed out") && en.contains(english));
+            assert!(zh.contains(&service) && zh.contains("逾時") && zh.contains(chinese));
+        }
     }
 
     #[test]

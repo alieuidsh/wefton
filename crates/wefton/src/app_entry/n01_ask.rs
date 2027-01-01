@@ -1,5 +1,5 @@
 use super::dispatch_choice::{self, ChoiceInputs, Explicit};
-use super::flag_pairs::parse_pairs;
+use super::flag_pairs::agent_pairs;
 use wefton_feature_ports::agents::AgentService;
 use wefton_feature_ports::commands::{GlobalContext, flags};
 use wefton_feature_ports::sessions::{AskRequest, SeatModelAnswer, SessionService};
@@ -41,7 +41,7 @@ pub(super) fn checked_tier(value: Option<String>) -> Result<Option<String>, Weft
 type Plan<'a> = &'a dyn Fn(&str, &str, &str, &str, Option<&str>) -> Result<(), WeftonError>;
 
 fn parse_inputs(argv: &[String], context: &GlobalContext) -> Result<Inputs, WeftonError> {
-    let pairs = parse_pairs(
+    let pairs = agent_pairs(
         argv,
         |name| flags::find(flags::AGENT_ASK, name).is_some_and(|flag| flag.value.is_some()),
         invalid,

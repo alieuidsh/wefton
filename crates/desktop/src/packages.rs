@@ -66,6 +66,11 @@ pub fn readiness(missing: &[&str]) -> serde_json::Value {
 
 /// The package that carries `program`, if the desktop uses it.
 pub fn package_of(program: &str) -> Option<&'static str> {
+    // Only native XWD export invokes timeout. Its absence must not
+    // disable the display, accessibility, or the default PNG path.
+    if program == "timeout" {
+        return Some("coreutils");
+    }
     PROGRAMS
         .iter()
         .find(|(name, _, _)| *name == program)
@@ -103,6 +108,15 @@ mod tests {
             install_line(&["xvfb", "x11-apps"]),
             "sudo apt update && sudo apt install xvfb x11-apps"
         );
+    }
+
+    #[test]
+    fn native_capture_names_the_timeout_package() {
+        assert_eq!(
+            install_line(&[package_of("timeout").unwrap()]),
+            "sudo apt update && sudo apt install coreutils"
+        );
+        assert!(missing_with(|path| !path.ends_with("timeout")).is_empty());
     }
 
     #[test]

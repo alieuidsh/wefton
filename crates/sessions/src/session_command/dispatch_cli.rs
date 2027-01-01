@@ -40,6 +40,34 @@ pub fn dispatch_session_command_with_id(
             } else {
                 _sessions.run_host(&request)?
             };
+            for notice in outcome.notices {
+                use wefton_feature_ports::sessions::SessionHostNotice;
+                let fields = JsonValue::Object(match notice {
+                    SessionHostNotice::WorktreeMoved {
+                        moved_to,
+                        show_command,
+                    } => [
+                        ("reason".into(), JsonValue::String("worktree_moved".into())),
+                        ("movedTo".into(), JsonValue::String(moved_to)),
+                        ("showCommand".into(), JsonValue::String(show_command)),
+                    ]
+                    .into(),
+                    SessionHostNotice::PrefixUnavailable { agent, turn } => [
+                        (
+                            "reason".into(),
+                            JsonValue::String("prompt_prefix_unavailable".into()),
+                        ),
+                        ("agentId".into(), JsonValue::String(agent)),
+                        ("turnId".into(), JsonValue::String(turn)),
+                    ]
+                    .into(),
+                });
+                _on_event(wefton_foundation::redact::redact_for_sink(
+                    wefton_foundation::redact::RedactionDestination::Ui,
+                    &fields,
+                    &held_value_registry(),
+                ));
+            }
             if let Some(signal) = outcome.l1_instruction_file_signal {
                 let fields = JsonValue::Object(
                     [

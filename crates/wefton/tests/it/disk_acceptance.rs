@@ -183,7 +183,22 @@ fn real_iso_a_setup_that_cannot_wait_longer_changes_nothing() {
     std::fs::create_dir_all(&fresh.data).unwrap();
     let held = std::fs::File::open(&fresh.data).unwrap();
     held.lock().unwrap();
-    let out = fresh.output(&SETUP);
+    let mut command = fresh.command(&SETUP);
+    // Jump only after this exact directory lock blocks. Leave the last
+    // second of setup's 20 s deadline for real retries under contention.
+    #[cfg(target_env = "gnu")]
+    let clock = {
+        let clock = crate::lock_clock::inject(&mut command, &fresh.data);
+        command.env("WEFTON_TEST_CLOCK_JUMP", "19");
+        clock
+    };
+    let out = crate::harness::ext::run_command_timeout_without_pins(
+        &mut command,
+        std::time::Duration::from_secs(35),
+    )
+    .unwrap();
+    #[cfg(target_env = "gnu")]
+    clock.assert_triggered();
     let said = text(&out);
     assert!(
         !out.status.success()

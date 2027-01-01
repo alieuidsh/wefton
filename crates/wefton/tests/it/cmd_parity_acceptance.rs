@@ -521,7 +521,14 @@ fn message_wait_result_and_resource_match() {
     // The leader's own outbound task text does not wake the leader.
     let spawned = spawn_worker(&fx, &project, &leader, "worker");
     let worker = spawned["agentId"].as_str().expect("worker id").to_string();
-    let (own, value) = wait(&fx, &project, Some(&cursor));
+    let worker_actor = format!("agent:{worker}");
+    // Both readers start from the same cursor. Keep both real one-second
+    // timeouts and join before changing the sender of the letter.
+    let ((own, value), private_wait) = std::thread::scope(|scope| {
+        let private =
+            scope.spawn(|| wait_as(&fx, &project, &worker_actor, Some(&worker), Some(&cursor)));
+        (wait(&fx, &project, Some(&cursor)), private.join().unwrap())
+    });
     println!("OWN {} {}", own.status, own.stdout.trim());
     assert_eq!(own.status, 3, "{} {}", own.stdout, own.stderr);
     assert_eq!(value["timeout"], true);
@@ -548,8 +555,7 @@ fn message_wait_result_and_resource_match() {
     );
     // The sender is the office. Its letter cannot be replayed through
     // wait by the recipient. An ordinary letter to the same worker wakes it.
-    let worker_actor = format!("agent:{worker}");
-    let (private, value) = wait_as(&fx, &project, &worker_actor, Some(&worker), Some(&cursor));
+    let (private, value) = private_wait;
     assert_eq!(private.status, 3, "{value}");
     assert_eq!(
         parse_wait_cursor(value["cursor"].as_str()).unwrap(),

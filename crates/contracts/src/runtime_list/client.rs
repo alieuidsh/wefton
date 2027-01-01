@@ -43,10 +43,12 @@ impl Skipped {
                 .take(64)
                 .collect()
         };
-        match &self.version {
-            Some(version) => format!("{} {}", clean(&self.runtime_id), clean(version)),
-            None => clean(&self.runtime_id),
-        }
+        std::iter::once(self.runtime_id.as_str())
+            .chain(self.version.as_deref())
+            .map(clean)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 

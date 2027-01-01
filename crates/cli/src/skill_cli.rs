@@ -183,7 +183,7 @@ pub fn parse_skill_command(argv: &[String]) -> Result<SkillCommand, WeftonError>
         "route" => {
             let words = read(rest, flags::SKILL_ROUTE)?;
             words.none()?;
-            let top = match words.get("top") {
+            let top = match words.values.get("top") {
                 None => 3,
                 Some(text) => text
                     .parse()

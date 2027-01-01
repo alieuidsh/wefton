@@ -86,15 +86,19 @@ pub(super) fn run(
         print(row, &actor, json, already_done, out)?;
     }
     if rows.len() > PAGE {
-        let next = wefton_foundation::next_command::command(&[
-            "wefton".into(),
-            "promise".into(),
-            "list".into(),
-            "--project".into(),
-            project,
-            "--after".into(),
-            rows[PAGE - 1].id.clone(),
-        ]);
+        let mut next =
+            wefton_foundation::next_command::PrintedCommand::wefton(&["promise", "list"])
+                .flag("project", &project)
+                .flag("actor", &actor)
+                .flag("after", &rows[PAGE - 1].id);
+        if json {
+            next = next.raw("--json");
+        }
+        let next = crate::next_commands::command_at_data_dir(
+            next.to_string(),
+            &context.data_dir,
+            &context.data_source,
+        );
         if json {
             writeln!(out, "{}", serde_json::json!({"next":next})).map_err(io_failure)?;
         } else if actor.starts_with("agent:") {

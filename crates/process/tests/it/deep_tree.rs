@@ -73,30 +73,18 @@ fn count(top: &Path) -> wefton_process::space_disk::DiskUsage {
     walk_roots(&[root], Instant::now() + Duration::from_secs(60))
 }
 
-/// Lower the process soft cap to `soft`, restoring it on drop. `None`
-/// when there is no room (then the test skips).
+/// Keep an already lower cap, never raise it for the test.
 struct NarrowedSoft {
     restore: rustix::process::Rlimit,
 }
 
 impl NarrowedSoft {
-    /// Whether the soft cap can go down to `soft`: a read-only
-    /// check, so the suite process can skip before spawning.
-    fn room_for(soft: u64) -> Option<()> {
-        use rustix::process::{Resource, getrlimit};
-        let current = getrlimit(Resource::Nofile);
-        if current.maximum.is_some_and(|hard| hard <= soft)
-            || current.current.is_some_and(|now| now <= soft)
-        {
-            return None;
-        }
-        Some(())
-    }
-
     fn to(soft: u64) -> Option<Self> {
         use rustix::process::{Resource, getrlimit, setrlimit};
-        Self::room_for(soft)?;
         let current = getrlimit(Resource::Nofile);
+        if current.current.is_some_and(|now| now <= soft) {
+            return Some(Self { restore: current });
+        }
         let lowered = rustix::process::Rlimit {
             current: Some(soft),
             maximum: current.maximum,
@@ -119,26 +107,36 @@ impl Drop for NarrowedSoft {
 /// so the suite process itself never narrows, and no runner (plain
 /// `cargo test` included) can interleave another test into the
 /// lowered window. In the suite process, runs the child and returns
-/// `None` after it passed (or skips when there is no room even to
-/// try); in the marked child, narrows and returns the guard.
+/// `None` after it passed. In the marked child, return the guard.
 fn narrowed_64(full_name: &str) -> Option<NarrowedSoft> {
+    use wefton_process::bounded::{BoundedSpec, BoundedStdin, run_bounded};
     const MARKER: &str = "WEFTON_DEEP_TREE_NARROWED";
-    if std::env::var(MARKER).is_err() {
-        if NarrowedSoft::room_for(64).is_none() {
-            eprintln!("SKIP: no room to lower the soft cap");
-            return None;
-        }
-        let exe = std::env::current_exe().unwrap();
-        let status = std::process::Command::new(exe)
-            .arg(full_name)
-            .args(["--exact", "--quiet"])
-            .env(MARKER, "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "narrowed child failed: {status:?}");
-        return None;
+    if std::env::var(MARKER).is_ok() {
+        return Some(NarrowedSoft::to(64).expect("narrow the test process"));
     }
-    Some(NarrowedSoft::to(64).expect("the parent verified room"))
+    let result = run_bounded(BoundedSpec {
+        program: std::env::current_exe()
+            .unwrap()
+            .into_os_string()
+            .into_string()
+            .unwrap(),
+        args: vec![full_name.into(), "--exact".into(), "--quiet".into()],
+        env: [(MARKER.into(), "1".into())].into(),
+        cwd: std::env::current_dir().unwrap(),
+        stdin: BoundedStdin::Null,
+        timeout: Duration::from_secs(45),
+        cleanup: Duration::from_secs(2),
+        max_output: 65536,
+        stdout_cap: 32768,
+        stderr_cap: 32768,
+        appcontainer_sid: None,
+    });
+    assert_eq!(result.exit_code(), Some(0), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "{result:?}"
+    );
+    None
 }
 
 fn roots_of(top: &Path) -> [DiskRoot; 1] {
@@ -212,11 +210,17 @@ fn deep_wide_tree(top: &Path, levels: usize, files: usize) {
     }
 }
 
-fn rss_kb() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+fn peak_rss_kb() -> u64 {
+    use std::io::Read;
+    let mut status = String::new();
+    File::open("/proc/self/status")
+        .unwrap()
+        .take(65536)
+        .read_to_string(&mut status)
+        .unwrap();
     status
         .lines()
-        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .find_map(|line| line.strip_prefix("VmHWM:"))
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|kb| kb.parse().ok())
         .unwrap()
@@ -270,11 +274,11 @@ fn deep_and_wide_tree_stays_under_64mb_more() {
     let top = folder.path().join("deepwide");
     std::fs::create_dir(&top).unwrap();
     deep_wide_tree(&top, 20, 20_000);
-    let before_kb = rss_kb();
+    let before_kb = peak_rss_kb();
     let roots = roots_of(&top);
     let mut walker = wefton_process::space_disk::DiskWalker::new();
     let usage = count_over_looks(&mut walker, &roots, 100_000);
-    let growth_kb = rss_kb().saturating_sub(before_kb);
+    let growth_kb = peak_rss_kb().saturating_sub(before_kb);
     assert_eq!(usage.status, DiskStatus::Complete, "{usage:?}");
     // The root's self-charge plus every dirent: 400,000 files and 20 subs.
     assert_eq!(usage.entries, 400_021, "{usage:?}");
@@ -293,7 +297,7 @@ fn two_looks_share_a_narrowed_process() {
     let folder = tempfile::tempdir().unwrap();
     let top = folder.path().join("wide");
     std::fs::create_dir(&top).unwrap();
-    wide_files(&top, 20_000);
+    deep_wide_tree(&top, 100, 200);
     let roots = roots_of(&top);
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let peer_roots = roots.clone();
@@ -310,8 +314,8 @@ fn two_looks_share_a_narrowed_process() {
     assert_eq!(here.status, DiskStatus::Complete, "{here:?}");
     assert_eq!(there.status, DiskStatus::Complete, "{there:?}");
     assert_eq!(here.total_allocated, there.total_allocated);
-    assert_eq!(here.entries, 20_001);
-    assert_eq!(there.entries, 20_001);
+    assert_eq!(here.entries, 20_101);
+    assert_eq!(there.entries, 20_101);
 }
 
 #[test]
@@ -359,19 +363,21 @@ fn folder_replaced_by_another_folder_between_looks_is_left_alone() {
     assert_eq!(first.status, DiskStatus::Unconfirmed, "{first:?}");
     assert_eq!(first.entries, 12, "{first:?}");
     let old_ino = ino_of(&work.join("sub"));
-    // The walker tells folders apart by inode: rebuild until the new
-    // folder has another one, so the swap is always detected.
-    for attempt in 0..20 {
-        let _ = std::fs::remove_dir_all(work.join("sub"));
-        std::fs::create_dir(work.join("sub")).unwrap();
-        std::fs::write(work.join("sub").join("n0"), vec![4u8; 111]).unwrap();
-        std::fs::write(work.join("sub").join("n1"), vec![5u8; 222]).unwrap();
-        std::fs::write(work.join("sub").join("n2"), vec![6u8; 333]).unwrap();
-        if ino_of(&work.join("sub")) != old_ino {
-            break;
-        }
-        assert!(attempt < 19, "the filesystem reuses the inode every time");
-    }
+    // The walker tells folders apart by inode, so the replacement
+    // needs another one. Rename the old folder away instead of
+    // removing it: it stays alive outside the walk root, so its inode
+    // cannot be handed to the new folder again (a freed inode may be
+    // reused at once).
+    std::fs::rename(work.join("sub"), folder.path().join("sub_old")).unwrap();
+    std::fs::create_dir(work.join("sub")).unwrap();
+    std::fs::write(work.join("sub").join("n0"), vec![4u8; 111]).unwrap();
+    std::fs::write(work.join("sub").join("n1"), vec![5u8; 222]).unwrap();
+    std::fs::write(work.join("sub").join("n2"), vec![6u8; 333]).unwrap();
+    assert_ne!(
+        ino_of(&work.join("sub")),
+        old_ino,
+        "a live inode cannot be given again"
+    );
     let done = count_over_looks(&mut walker, &roots, 100_000);
     assert_eq!(done.status, DiskStatus::Partial, "{done:?}");
     assert_eq!(done.unreadable_entries, 1, "{done:?}");

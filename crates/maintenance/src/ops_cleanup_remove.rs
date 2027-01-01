@@ -98,6 +98,9 @@ fn keep_dirty_snapshot(
     kept
 }
 
+// gitrepo-reviewed: keep_dirty_snapshot_staged
+// Cleanup writes kept refs in the project recorded on the leftover,
+// both for the snapshot and its rollback. The worktree is pinned.
 fn keep_dirty_snapshot_staged(
     process: &dyn ProcessPort,
     root: &std::path::Path,
@@ -111,14 +114,18 @@ fn keep_dirty_snapshot_staged(
     git_output_at(process, root, worktree, &["add", "-A"], whose_worktree)?;
     // A submodule's own uncommitted work is not in any commit of the
     // worktree: staging its gitlink alone would keep nothing.
-    let staged = git_output_at(
+    let staged = git_bytes_within(
         process,
         root,
         worktree,
         &["ls-files", "--stage", "-z"],
+        deadline().remaining_ms,
         whose_worktree,
     )?;
-    if staged.split('\0').any(|row| row.starts_with("160000 ")) {
+    if staged
+        .split(|b| *b == 0)
+        .any(|row| row.starts_with(b"160000 "))
+    {
         return Err(cleanup_error(
             ErrorCode::Conflict,
             "worktree holds a submodule with its own work",
@@ -188,7 +195,8 @@ pub(super) fn delete_item(
     item: &LeftoverItem,
     intent: &CleanupIntent,
     locks: &CleanupLocks,
-) -> Result<Result<DeletedItem, CleanupSkipReason>, WeftonError> {
+    kept: &mut Vec<String>,
+) -> Result<Result<Option<String>, CleanupSkipReason>, WeftonError> {
     let Some(path) = &item.path else {
         return Ok(Err(CleanupSkipReason::RemoveFailed));
     };
@@ -224,9 +232,7 @@ pub(super) fn delete_item(
         }
         let root = state.filesystem().real_path(Path::new("."))?;
         let whose = whose_for_leftover(path, item.repo.as_deref());
-        let dirty = !git_output_at(process, &root, path, &["status", "--porcelain"], &whose)?
-            .trim()
-            .is_empty();
+        let dirty = git_dirty(process, &root, path, &whose)?;
         if dirty && !request.force {
             return Ok(Err(CleanupSkipReason::Dirty));
         }
@@ -262,7 +268,6 @@ pub(super) fn delete_item(
         }
         // A `--force` removal of a dirty worktree destroys uncommitted
         // work: keep it in a ref first. Whatever cannot be kept stays.
-        let mut kept = Vec::new();
         if dirty && request.force {
             kept.push(keep_dirty_snapshot(
                 process,
@@ -274,38 +279,18 @@ pub(super) fn delete_item(
                 &whose,
             )?);
         }
-        if let Err(error) = remove_git_worktree_at(
+        remove_git_worktree_at(
             process,
             &root,
             Path::new(repo),
             &target,
             dirty && request.force,
-        ) {
-            // The worktree stays, so the minted refs would vouch for
-            // nothing removed: drop them again instead of leaving
-            // kept refs behind. The work itself is safe in the
-            // staying folder, and the next run keeps it afresh.
-            let whose_repo = wefton_foundation::git_repo::GitRepo::project_record_or_legacy(
-                None,
-                Path::new(repo),
-            );
-            for name in &kept {
-                let _ = git_output_at(
-                    process,
-                    &root,
-                    Path::new(repo),
-                    &["update-ref", "-d", name.as_str()],
-                    &whose_repo,
-                );
-            }
-            return Err(error);
-        }
+        )?;
         pinned.close()?;
-        return Ok(Ok(DeletedItem { branch, kept }));
     } else {
         return Ok(Err(CleanupSkipReason::EngineUnavailable));
     }
-    Ok(Ok(DeletedItem::branch(branch)))
+    Ok(Ok(branch))
 }
 
 pub(super) fn labelled_item(item: &LeftoverItem) -> String {

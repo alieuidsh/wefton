@@ -158,6 +158,7 @@ fn never_indexed_excludes_secrets_untracked_redlist_oversize_binary_locks_and_us
         user_homes: Vec::new(),
         user_patterns: Vec::new(),
         extra_red_paths: vec!["private/red_listed_vault.txt".into()],
+        ..Default::default()
     };
     let req1 = BaseBuildRequest {
         data_dir: data_dir.clone(),

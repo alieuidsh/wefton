@@ -74,6 +74,10 @@ fn what_is_wrong_is_named() {
         (&["list", "--project", "p1", "--json=1"], "--json"),
         (&["route", "--project", "p1"], "--task"),
         (
+            &["route", "--project", "p1", "--task", "t", "--top="],
+            "--top",
+        ),
+        (
             &["route", "--project", "p1", "--task", "t", "--top", "9"],
             "--top",
         ),

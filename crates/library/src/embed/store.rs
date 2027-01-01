@@ -224,7 +224,19 @@ pub fn available_memory_mb() -> Option<u64> {
         }
         None
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: status has the required length and is writable for the call.
+        #[allow(unsafe_code)]
+        unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+        Some(status.ullAvailPhys / (1024 * 1024))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }
@@ -548,6 +560,16 @@ fn default_ort_cache() -> &'static DefaultOrtCache {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Release the cache's reference outside the guard. An in-flight query
+/// can finish with its own reference.
+pub(crate) fn evict_default_ort(data_dir: &Path) {
+    let removed = default_ort_cache()
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.remove(data_dir));
+    drop(removed);
+}
+
 /// Process-wide cache of successfully loaded default ONNX embedders, keyed by
 /// data dir, so repeated hybrid/vector queries reuse one warm session instead
 /// of reloading the model on every request.
@@ -570,7 +592,10 @@ pub fn cached_default_ort_present(data_dir: &Path) -> Option<Arc<dyn Embedder>> 
     if let Ok(mut guard) = default_ort_cache().lock() {
         guard.insert(key, loaded.clone());
     }
-    Some(loaded)
+    // The setting may have changed while the model was loading.
+    // Observe it after insertion so a concurrent switch cannot leave
+    // a newly loaded model cached after turning meaning off.
+    (crate::parts::meaning(data_dir) != Some(false)).then_some(loaded)
 }
 
 /// Device preference from `config/embed.json` (`{"device":"auto|cpu|npu|gpu"}`),

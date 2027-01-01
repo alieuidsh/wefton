@@ -274,13 +274,9 @@ pub fn check_lines(summary: &str) -> Vec<String> {
         .collect()
 }
 
-/// A reply starts with a blocker line when its first non-blank line is
-/// `BLOCKER:` (any indent, exact case, like the worker profile demands).
+/// Use the same first-line rule as worker filing.
 pub fn blocker_first(reply: &str) -> bool {
-    reply
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| line.trim_start().starts_with("BLOCKER:"))
+    super::worker_reply::blocker_first(reply)
 }
 
 /// Machine outcome of one worker turn for the task it answers.

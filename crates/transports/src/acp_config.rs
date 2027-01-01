@@ -328,7 +328,10 @@ impl ConfiguredSession {
         let profile_id = match canonical.as_str() {
             "openai.codex" => "codex",
             "github.copilot" => "copilot",
+            // agy-alias-reviewed: the ACP runtime's executable name.
             "google.agy" => "agy",
+            // agy-alias-reviewed: documentation of the ACP executable mapping.
+            // The mapped executable is "agy".
             "meta.muse" => "muse",
             "pi.pi" => "pi",
             "xai.grok" => "grok",
@@ -386,6 +389,21 @@ impl ConfiguredSession {
                         .as_ref()
                         .is_some_and(|m| m.models.kind == "none"))
             });
+        // The admission list is already known when rendering argv and env.
+        // A session may offer a fresher spelling once it has answered.
+        if let (Some(m), Some(name)) = (&transport.manifest, &model) {
+            let listed: &[String] = if m.models.discover == "static" {
+                &m.models.ids
+            } else {
+                transport
+                    .admission
+                    .as_ref()
+                    .map_or(&[][..], |a| a.models.as_slice())
+            };
+            model = Some(wefton_contracts::launch_answer::canonical_choice_model(
+                listed, name,
+            ));
+        }
         let argv = if let Some(m) = &transport.manifest {
             crate::acp_manifest::launch_for(
                 m,
@@ -401,7 +419,7 @@ impl ConfiguredSession {
         } else {
             transport.config.argv.clone()
         };
-        let driver = Arc::new(spawn(transport, request, argv)?);
+        let driver = Arc::new(spawn(transport, request, argv, model.as_deref())?);
         if let Some(admitted) = &transport.admission {
             let hello = driver.initialize(&request.deadline)?;
             if hello["agentInfo"]["name"].as_str() != Some(&admitted.agent_name)
@@ -445,6 +463,10 @@ impl ConfiguredSession {
             };
             let advertised =
                 crate::acp_manifest::discovered_models(m, reported.unwrap_or_default());
+            // An advertised full id wins over splitting off a setting.
+            model = model.map(|name| {
+                wefton_contracts::launch_answer::canonical_choice_model(&advertised, &name)
+            });
             let adv_refs: Vec<&str> = advertised.iter().map(String::as_str).collect();
             let (check_model, implied_effort) = match model.as_deref().and_then(|name| {
                 wefton_contracts::acp_live_facts::split_model_setting_choice(
@@ -453,8 +475,14 @@ impl ConfiguredSession {
                     &adv_refs,
                 )
             }) {
-                Some((base, eff)) => (Some(base), Some(eff)),
-                None => (model.clone(), None),
+                Some((base, eff)) => (
+                    Some(wefton_contracts::launch_answer::canonical_choice_model(
+                        &advertised,
+                        &base,
+                    )),
+                    Some(eff),
+                ),
+                None => (model, None),
             };
             if let (Some(eff), Some(explicit)) = (implied_effort.as_deref(), effort)
                 && eff != explicit
@@ -487,11 +515,9 @@ impl ConfiguredSession {
                 }
                 return Err(refused);
             }
-            if let Some(eff) = implied_effort {
-                model = check_model;
-                if effort.is_none() {
-                    implied_open_effort = Some(eff);
-                }
+            model = check_model;
+            if effort.is_none() {
+                implied_open_effort = implied_effort;
             }
         }
         let mut configured = Self {
@@ -660,6 +686,7 @@ impl ConfiguredSession {
             } else {
                 restart_argv(self.template_argv.clone(), effort)
             },
+            self.model.as_deref(),
         )?);
         self.driver = driver.clone();
         driver.create(&launch.cwd, &transport.config.mcp_servers, Some(id), bound)?;
@@ -681,6 +708,7 @@ pub(super) fn spawn(
     transport: &AcpTransport,
     request: &RuntimeOpenRequest,
     argv: Vec<String>,
+    launch_model: Option<&str>,
 ) -> Result<Driver> {
     if let Some(index) = argv.iter().position(|v| {
         (transport.manifest.is_some() && v.contains(['{', '}']))
@@ -727,10 +755,7 @@ pub(super) fn spawn(
     if let Some(manifest) = &transport.manifest {
         let values = crate::acp_manifest::LaunchValues {
             effort: request.effort.as_deref(),
-            model: request
-                .model
-                .as_deref()
-                .or(transport.config.model.as_deref()),
+            model: launch_model,
         };
         extra.extend(
             crate::acp_manifest::launch_for(manifest, &values)

@@ -456,6 +456,7 @@ fn checkout(
 }
 
 impl WorkerCopies {
+    // gitrepo-reviewed: prepare
     pub(crate) fn prepare(
         &self,
         (clock, fs): (&dyn ClockPort, &dyn FilesystemPort),

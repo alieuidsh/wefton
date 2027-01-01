@@ -7,6 +7,7 @@
 //! - (c) word while the review runs;
 //! - (d) word after a PASS, before the merge;
 //! - (e) worker was given the word in the running turn, report ignores it.
+//!
 //! Plus: withdraw takes a word back, information-only words hold nothing,
 //! a word for a closed task is refused, and a worker that cannot go on
 //! gives the known notice.

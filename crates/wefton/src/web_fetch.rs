@@ -1098,7 +1098,7 @@ pub fn fetch_with(
             hint_needs_js: false,
         });
     }
-    let (title, markdown) = html_to_markdown(&text_body);
+    let (title, markdown) = convert_html(&text_body)?;
     let hint = needs_js(&text_body, &markdown);
     Ok(FetchedPage {
         url: final_url,
@@ -1119,11 +1119,35 @@ const NOISE_TAGS: [&str; 13] = [
 /// Elements nested deeper than this are left out of the converted text.
 const MAX_HTML_DEPTH: usize = 256;
 
+// The tree builder can walk all open elements for each new one, before
+// the converter's depth limit applies. Bound potential start tags without
+// parsing the page (even markup in scripts can count against this budget).
+fn within_html_budget(html: &str) -> bool {
+    html.as_bytes()
+        .windows(2)
+        .filter(|pair| pair[0] == b'<' && pair[1].is_ascii_alphabetic())
+        .nth(4096)
+        .is_none()
+}
+
 /// Convert HTML to Markdown with `htmd`. The readable part is the first
 /// `<article>`, else `<main>` (or `role="main"`), else `<body>`; page
 /// chrome (navigation, headers, footers, forms, scripts) is skipped. When
 /// that part converts to nothing, the whole document is converted.
+/// Over-budget documents yield no text. Fetch reports the limit to the caller.
 pub fn html_to_markdown(html: &str) -> (String, String) {
+    convert_html(html).unwrap_or_default()
+}
+
+fn convert_html(html: &str) -> Result<(String, String), WeftonError> {
+    if !within_html_budget(html) {
+        return Err(err(
+            ErrorCode::LimitExceeded,
+            "Too many HTML tags to convert. Use --raw to read the source.",
+            "HTML 標籤過多，無法轉換。請使用 --raw 讀取原始碼。",
+            "fetch_failed",
+        ));
+    }
     let converter = htmd::HtmlToMarkdown::builder()
         .skip_tags(NOISE_TAGS.to_vec())
         // A hostile page must not overflow the stack of the converter.
@@ -1133,7 +1157,7 @@ pub fn html_to_markdown(html: &str) -> (String, String) {
         })
         .build();
     let Ok(tree) = converter.html_to_tree(html) else {
-        return (String::new(), plain_text(html));
+        return Ok((String::new(), plain_text(html)));
     };
     let root = tree.root();
     let title = title_in(&root);
@@ -1160,7 +1184,7 @@ pub fn html_to_markdown(html: &str) -> (String, String) {
         .and_then(converted)
         .or_else(|| converted(&root))
         .unwrap_or_else(|| plain_text(html));
-    (title, markdown)
+    Ok((title, markdown))
 }
 
 fn plain_text(html: &str) -> String {
@@ -1190,6 +1214,9 @@ fn plain_text(html: &str) -> String {
 
 /// The document title, with its whitespace collapsed.
 pub fn extract_title(html: &str) -> String {
+    if !within_html_budget(html) {
+        return String::new();
+    }
     htmd::HtmlToMarkdown::new()
         .html_to_tree(html)
         .map(|tree| title_in(&tree.root()))
@@ -1231,6 +1258,28 @@ pub fn write_full_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fetch_bounds_tree_building_even_when_only_reading_the_title() {
+        let body = format!("<title>Title</title>{}", "<DIV>".repeat(100_000));
+        let fetch = |raw, kind: &str| {
+            fetch_with("https://good.example/", raw, &public_resolver, &mut |_| {
+                Ok(Hop {
+                    location: None,
+                    content_type: kind.into(),
+                    body: body.as_bytes().to_vec(),
+                })
+            })
+        };
+        let error = fetch(false, "text/html").err().expect("conversion limit");
+        assert_eq!(error.code, ErrorCode::LimitExceeded);
+        assert!(error.message.contains("--raw"));
+        for page in [fetch(true, "text/html"), fetch(false, "text/markdown")] {
+            let page = page.unwrap();
+            assert!(page.title.is_empty());
+            assert_eq!(page.markdown, body);
+        }
+    }
 
     #[test]
     fn deeply_nested_html_does_not_overflow_the_stack() {

@@ -101,7 +101,7 @@ fn sanitize_single_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
     for ch in text.chars() {
-        if ch.is_ascii_control() {
+        if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
             if !out.is_empty() {
                 pending_space = true;
             }
@@ -213,6 +213,17 @@ pub fn render_memory_page(
     offset: usize,
     max_bytes: usize,
 ) -> Result<MemoryPage, WeftonError> {
+    render_memory_page_for(entries, project_id, offset, max_bytes, None)
+}
+
+/// Keep an explicit host data directory in the continuation, inside the page budget.
+pub fn render_memory_page_for(
+    entries: &[MemoryEntry],
+    project_id: &str,
+    offset: usize,
+    max_bytes: usize,
+    data_dir: Option<&str>,
+) -> Result<MemoryPage, WeftonError> {
     let cap = max_bytes.clamp(1, MEMORY_L2_MAX_BYTES);
     let full = render_memory_document(entries, project_id);
     let total_bytes = full.len();
@@ -260,10 +271,14 @@ pub fn render_memory_page(
     }
 
     let make_hint = |next: usize| {
-        let show = wefton_foundation::next_command::PrintedCommand::wefton(&["context", "show"])
-            .arg("--memory")
-            .flag("project", project_id)
-            .flag("offset", next.to_string());
+        let mut show =
+            wefton_foundation::next_command::PrintedCommand::wefton(&["context", "show"])
+                .arg("--memory")
+                .flag("project", project_id);
+        if let Some(dir) = data_dir {
+            show = show.flag("data-dir", dir);
+        }
+        let show = show.flag("offset", next.to_string());
         format!("\n[cut; next page / 下一頁: {show}]")
     };
     let max_hint_len = make_hint(total_bytes).len();

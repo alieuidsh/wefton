@@ -1635,6 +1635,7 @@ fn prepared_turn_scope_is_not_collected_until_read() {
 #[test]
 fn oom_scope_hog_helper_allocates_and_sleeps() {
     if !std::env::var_os("WEFTON_TEST_OOM_HOG").is_some_and(|value| value == "1") {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     }
     let mut held = Vec::with_capacity(200);

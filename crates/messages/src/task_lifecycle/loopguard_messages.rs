@@ -200,10 +200,19 @@ fn open_parts(reply: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut inside = false;
     let mut length = 0;
-    for line in reply.lines() {
+    let scan = wefton_contracts::directive_lines::fence_scan_of(reply);
+    for (idx, line) in reply.lines().enumerate() {
         let trimmed = line.trim();
-        let bare = trimmed.trim_start_matches(['#', '*', '-', ' ']);
-        let opens = bare.starts_with("NOT DONE") || bare.starts_with("BLOCKER");
+        if scan.hidden[idx] || trimmed.starts_with('>') {
+            inside = false;
+            continue;
+        }
+        let field = crate::task_lifecycle::report_field(trimmed);
+        let opens = field.is_some_and(|(head, _)| {
+            ["NOT DONE", "BLOCKER", "BLOCKERS"]
+                .iter()
+                .any(|name| head.eq_ignore_ascii_case(name))
+        });
         let belongs = inside
             && (line.starts_with([' ', '\t']) || trimmed.starts_with(['-', '*']))
             && !trimmed.is_empty();
@@ -213,7 +222,9 @@ fn open_parts(reply: &str) -> Vec<String> {
         }
         inside = true;
         // "NOT DONE: none" leaves nothing open.
-        let rest = bare.split_once(':').map_or("", |(_, rest)| rest.trim());
+        let rest = field.map_or("", |(_, value)| {
+            crate::task_lifecycle::worker_reply::typography(value)
+        });
         if opens
             && matches!(
                 rest.to_ascii_lowercase().trim_end_matches('.'),
@@ -244,6 +255,11 @@ mod open_tests {
 
     #[test]
     fn open_parts_are_the_not_done_and_blocker_sections() {
+        assert_eq!(
+            open_parts("**Not done:** docs\nBlockers - none\n```\nBLOCKER: example\n```"),
+            ["**Not done:** docs"]
+        );
+        assert_eq!(open_parts("### Not done\n- docs"), ["### Not done - docs"]);
         let reply = "DONE: a\nNOT DONE:\n- run the suite\n- docs\nCHECK x: exit 0\nBLOCKERS: no key\nBLOCKER: none\nTASK_REPORT t: PARTIAL x";
         assert_eq!(
             open_parts(reply),

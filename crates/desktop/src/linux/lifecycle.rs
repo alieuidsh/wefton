@@ -7,10 +7,9 @@ use super::session::{
     write_session, write_session_conf, write_xauthority,
 };
 use super::{
-    DesktopRoots, SCREEN, START_WAIT_MS, any_xserver_on, bus_addr_path, bus_sock_path,
-    dbus_pid_path, dbus_unescape, fixed_lock, fixed_socket, fs_served, home_dir, io_error,
-    lock_path, pick_display, require_binary, run_dir, session_path, sh_quote, shots_dir,
-    xauthority_path,
+    DesktopRoots, START_WAIT_MS, any_xserver_on, bus_addr_path, bus_sock_path, dbus_pid_path,
+    dbus_unescape, fixed_lock, fixed_socket, fs_served, home_dir, io_error, lock_path,
+    pick_display, require_binary, run_dir, session_path, sh_quote, shots_dir, xauthority_path,
 };
 use crate::messages;
 use std::path::{Path, PathBuf};
@@ -222,7 +221,7 @@ pub fn start(
         .arg(&xauth)
         .arg("-screen")
         .arg("0")
-        .arg(SCREEN)
+        .arg(format!("{WIDTH}x{HEIGHT}x24"))
         .stdin(std::process::Stdio::null())
         .stdout(
             xvfb_log
@@ -416,7 +415,7 @@ fn frame(roots: &DesktopRoots, session: &super::SessionRecord) -> Result<Vec<u8>
     }
     file.rewind().map_err(shot_error)?;
     let mut bytes = Vec::new();
-    file.take(5 * 1024 * 1024)
+    file.take(4 * super::SCREEN_PIXELS as u64 + 4096 + 12 * 256 + 1)
         .read_to_end(&mut bytes)
         .map_err(shot_error)?;
     pixels(&bytes)?;
@@ -427,8 +426,8 @@ fn shot_error(e: std::io::Error) -> WeftonError {
     io_error(format!("cannot save desktop screenshot: {e}"))
 }
 
-const WIDTH: u32 = 1280;
-const HEIGHT: u32 = 800;
+const WIDTH: u32 = crate::WIDTH as u32;
+const HEIGHT: u32 = crate::HEIGHT as u32;
 
 /// XWD v7 has 25 big-endian header words, a name, 12-byte colors and
 /// the ZPixmap. Accept only the server layout we launch (24-bit TrueColor).
@@ -469,14 +468,24 @@ pub fn shot_area(
     out: Option<&Path>,
     area: Option<[u32; 4]>,
 ) -> Result<serde_json::Value, WeftonError> {
+    let ext = out.and_then(Path::extension);
+    let native = ext.is_some_and(|e| e.eq_ignore_ascii_case("xwd"));
+    if native && area.is_some() {
+        return Err(super::invalid_bilingual(
+            "Use PNG for --area",
+            "--area 需要 PNG 格式",
+            "usage_error",
+        ));
+    }
+    if !native && ext.is_some_and(|e| !e.eq_ignore_ascii_case("png")) {
+        return Err(super::invalid_bilingual(
+            "Desktop screenshots support .png or .xwd. Use no extension for PNG.",
+            "桌面截圖支援 .png 或 .xwd，省略副檔名時使用 PNG。",
+            "usage_error",
+        ));
+    }
     let (_op, session) = locked_session(roots)?;
-    if out
-        .and_then(Path::extension)
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("xwd"))
-    {
-        if area.is_some() {
-            return Err(io_error("use PNG for --area".into()));
-        }
+    if native {
         let bytes = frame(roots, &session)?;
         return publish(
             &roots.runtime,
@@ -641,6 +650,28 @@ pub fn batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shot_checks_output_format_before_capture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = DesktopRoots {
+            runtime: tmp.path().join("absent"),
+            x11: tmp.path().join("x11"),
+            state: None,
+        };
+        let usage = wefton_foundation::core_error::JsonValue::String("usage_error".into());
+        for name in ["shot.jpg", "shot.GIF", "shot.png.zip"] {
+            let err = shot(&roots, Some(Path::new(name))).unwrap_err();
+            assert_eq!(err.details["reason"], usage);
+            assert!(err.message.contains(".png") && err.message.contains(".xwd"));
+        }
+        for name in ["shot", "shot.PNG", "shot.XwD"] {
+            let err = shot(&roots, Some(Path::new(name))).unwrap_err();
+            assert_ne!(err.details["reason"], usage);
+        }
+        let err = shot_area(&roots, Some(Path::new("shot.xwd")), Some([0, 0, 2, 2])).unwrap_err();
+        assert_eq!(err.details["reason"], usage);
+    }
 
     #[test]
     fn invalid_or_truncated_xwd_cannot_be_published_as_png() {

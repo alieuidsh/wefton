@@ -44,6 +44,8 @@ Start in the intended checkout. Interactive setup asks which programs to use (ch
 **“Reuse my setup choices.”** · `setup --machine --answers-file <path> --confirm`
 Review the file before confirming. Leave secrets out. Sign-in can still require you.
 
+In the `setup --machine` JSON report, each entry in `steps` has `elapsed_ms`, the step’s wall time in milliseconds. Steps that do not run take 0 ms.
+
 **“What's missing before the first job?”** · `status --json`
 If `ready` is false, follow `next`. Local readiness can't guarantee a successful vendor request.
 
@@ -65,7 +67,7 @@ Use on the next setup. Recent launch timings in launch-times.log cover only 64 K
 ## Give the lead a task
 
 **“Find the first step.”** · `guide`
-Read “First run”, then `task create --help`. The guide is in English and doesn't cover every command available inside a turn.
+Read “First run” (“第一次派工” in Traditional Chinese), then `task create --help`. The guide doesn't cover every command available inside a turn.
 
 **“Lead this project for me.”** · `agent spawn --name lead --role leader --seat --project <id> --actor human:<name>`
 Use the returned `agentId` in `leader acquire --agent <agent-id> --project <id> --actor agent:<agent-id>`. A lease defaults to 15 minutes. Commands and waits by the lead refresh it for that project alone. Acquire again after expiry.
@@ -77,7 +79,7 @@ Follow `task create --example` for goal, limits and acceptance. The brief allows
 Repeat the identical creation request in the same scope with the original ID to recover the same task. A new ID can create another one.
 
 **“Give this to the worker who knows the form.”** · `agent ask --agent <worker> --task <task-id> --project <id> --actor <actor>`
-Create idle seats with `--seat` before sending a saved brief. Open a reviewer seat after the writers. Choose a signed-in vendor with allowance left that wrote none of the work. With one vendor ask the person about same-vendor review.
+Create idle seats with `--seat` before sending a saved brief. After the writers, open a reviewer seat only if no suitable reviewer seat is idle or on its way. Choose a signed-in vendor with allowance left that wrote none of the work. With one vendor ask the person about same-vendor review.
 
 **“Who needs an answer?”** · `inbox --project <id> --actor <actor>`
 You or the current lead can see questions and blocked tasks together. Check `wait` separately for quota holds and failed starts.
@@ -105,7 +107,7 @@ A connection counts even refused calls toward its default limit of 1,000. When w
 
 ## Divide the work
 
-When a task is too big, the worker stops and asks once, suggesting parts. The lead can reply to resume the same worker or create a task for each part and cancel the original.
+Ordered work proceeds in steps, with each finished step committed; a partial report names the rest and the next turn starts automatically. A worker asks to split only when parts need different people, conflict, or cannot meet the brief’s limit, and never repeats an answered question. The lead can answer to continue or create separate tasks and cancel the original.
 
 **“Show me the plan first.”** · `dispatch plan --task <task-id>`
 Use a saved task to preview people and time by difficulty. A warning about size invites a second look and still allows assignment.
@@ -164,18 +166,18 @@ With `review.rerun_failed_once` enabled, an eligible failing check runs alone on
 Only the current lead can waive a project check for a report on Linux. Task acceptance commands must still pass.
 
 **“Make this test part of the task.”** · `task create --example`
-In the brief, `acceptance: run: grep -q hello README.md` runs on main first and again on each reported commit. Linux runs it offline without shell expansion. Both the worker and reviewer see the written criteria.
+In the brief, `acceptance: run: grep -q hello README.md` runs on each reported commit. On Linux, `task create` also tries it on main. Tasks created by dispatch or `agent ask` skip that trial. Linux runs it offline without shell expansion. Both the worker and reviewer see the written criteria.
 
 **“Did the fix change the test too?”** · `task show <task-id>`
 Check the tested commit, pass count and command result. The warning only covers files recognized in command arguments.
 
-**“Did anyone touch files outside the brief?”** · `task report <task-id>`
-At delivery, compare edits with the brief's entry paths. The warning lists up to ten names and points to the full diff. It doesn't block the change.
+**“Did anyone touch files outside the brief?”** · `task show <task-id> --project <id> --actor <actor>`
+At delivery, compare edits with the brief's entry paths. The warning lists up to ten names and gives the command to list all changed files. It doesn't block the change.
 
 **“How much gets reviewed?”** · `task create --brief-file <file> --tier T2`
 Standard review — **T0 checks only, T1 one in five, T2 and T3 always**. T2 is the default. T1 repairs get reviewed again. T0 might have no required checks. The lead can change `review.mode`.
 
-**“Check edits to AI instructions closely.”** · `task report <task-id>`
+**“Check edits to AI instructions closely.”** · `task show <task-id> --project <id> --actor <actor>`
 Recognized instruction or automatic execution paths can trigger full review even in `t3-only`. This doesn't catch every path and doesn't add review in `off`.
 
 **“Require a different model vendor.”** · `settings set review.diversity require --project <id> --actor <actor>`
@@ -294,8 +296,8 @@ Experimental. Check flagged sources. The separate built-in retrieval evaluation 
 
 ## Share instructions and tools
 
-**“Remember the date format for everyone.”** · `project memory add --text "<text>"`
-A worker can add shared notes. Any role can read them before review. At capacity the oldest go first regardless of author.
+**“Remember the date format for everyone.”** · `project memory add --project <id> --text "<text>"`
+Omit `--actor` here. The command determines the author automatically. A worker can add shared notes. Any role can read them before review. At capacity the oldest go first regardless of author.
 
 **“Did we fix something like this before?”** · `agent ask --agent <worker> --task <task-id>`
 On assignment, workers see up to three similar closed tasks and dispatchers up to five. Only retained tasks in this project count. Default retention is 14 days.
@@ -312,7 +314,7 @@ Worker and research instructions explain when to ask the lead. Guidance alone ca
 **“Did the shared instructions change?”** · `settings show --project <id>`
 Check `tokensave.prefix_guard`. Repeated instructions keep a stable order and unexpected changes can raise a warning. The provider decides what it caches.
 
-**“Approve this skill for workers.”** · `skill add <folder> --project <id> --for worker`
+**“Approve this skill for workers.”** · `skill add <folder> --project <id> --actor <actor> --for worker`
 Approval covers the whole folder. Changes suspend matching until reapproval. No links, at most 512 files and 8 MiB.
 
 **“Which skills fit this job?”** · `skill route --project <id> --task "<text>"`

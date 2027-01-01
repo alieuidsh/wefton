@@ -144,6 +144,7 @@ fn redfull_p1_probe_survives_fd_exhaustion() {
     // later, fds freed) says scoped. GET_ABI stays correct under exhaustion.
     use wefton_isolation_backends::desktop_launch::landlock_scoping_available;
     if !landlock_scoping_available() {
+        eprintln!("SKIP: kernel lacks Landlock scoping");
         return; // old kernel without scope: nothing to prove here
     }
     let mut held = Vec::new();
@@ -190,6 +191,7 @@ fn redfull_p1_non_utf8_helper_does_not_silently_skip_scope() {
         landlock_scoping_available, wrap_shared_network_runtime,
     };
     if !landlock_scoping_available() {
+        eprintln!("SKIP: kernel lacks Landlock scoping");
         return; // old kernel: no scope to skip
     }
     let bytes = b"/bin/wefton-\xff";

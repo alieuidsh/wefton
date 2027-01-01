@@ -5,6 +5,8 @@
 //! it. When the store will not even take the record, it is a file in the data
 //! folder that the runner takes in.
 
+#[cfg(test)]
+use super::tests::{assert_first_notice, with_notice_host};
 use super::*;
 use wefton_contracts::turn_contract::{TurnDeadline, TurnRequest, TurnTimeouts};
 use wefton_foundation::core_error::JsonNumber;
@@ -1574,3 +1576,15 @@ fn register(
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn refused_report_notice_replay_keeps_one_copy_per_recipient() {
+    with_notice_host(|host| {
+        let turn = bare_turn(host, "p1", "a1", "m1", "t1").unwrap();
+        for reason in ["original", "changed"] {
+            named::refused(host, &turn, "task-1", reason, "未登記").unwrap();
+        }
+        assert_first_notice(host, "report-refused-writer:t1");
+        assert_first_notice(host, "report-refused-leader:t1");
+    });
+}

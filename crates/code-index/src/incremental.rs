@@ -66,7 +66,7 @@ pub fn base_build_identity(
         "{}:{}:{}:{:?}",
         SCHEMA_VERSION,
         commit,
-        exclusions.policy_fingerprint(),
+        exclusions.generation_fingerprint(&request.repo_root, None),
         request.bounds
     ))
 }
@@ -246,23 +246,59 @@ fn build_incremental_locked<H: PublishHook>(
         degraded_reason = Some("file_cap".to_owned());
     }
 
+    let fingerprint = exclusions.generation_fingerprint(&request.repo_root, None);
     let prev = if request.force_full || hit_file_cap {
         None
     } else {
         GenerationReader::open_base(paths).ok().filter(|opened| {
             opened.pointer.schema_version == SCHEMA_VERSION
                 && opened.pointer.grammar_version == extractor.grammar_version()
-                && get_meta(&opened.conn, "exclusion_policy_fp")
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(exclusions.policy_fingerprint())
                 && get_meta(&opened.conn, "degraded_reason")
                     .ok()
                     .flatten()
                     .is_none_or(|s| s.is_empty())
         })
     };
+
+    // Check repository identity before invalidating reuse for a different
+    // path. A different repository must still get the id conflict.
+    if let Some(prev_commit) = prev.as_ref().map(|g| &g.pointer.commit)
+        && resolve_commit(&request.repo_root, prev_commit, whose).is_err()
+    {
+        // The folder is caller data (spaces, quotes): it prints through
+        // the quoting helper, never bare, so the pasted line runs as
+        // shown and nothing else.
+        let root = request.repo_root.to_string_lossy().into_owned();
+        let example_en =
+            wefton_foundation::next_command::PrintedCommand::wefton(&["index", "build"])
+                .flag_raw("repo", "<id>")
+                .flag("repo-root", &root);
+        let example_zh =
+            wefton_foundation::next_command::PrintedCommand::wefton(&["index", "build"])
+                .flag_raw("repo", "<編號>")
+                .flag("repo-root", &root);
+        return Err(bilingual_error(
+            ErrorCode::InvalidInput,
+            "index_repo_id_taken",
+            &format!(
+                "repository id '{}' already holds another repository (commit {} is unknown here); build this folder under another id, for example: {example_en}",
+                request.repo_id,
+                &prev_commit[..prev_commit.len().min(12)]
+            ),
+            &format!(
+                "儲存庫編號「{}」已有另一個儲存庫（提交 {} 不在此處）；請以另一個編號建立此資料夾，例如：{example_zh}",
+                request.repo_id,
+                &prev_commit[..prev_commit.len().min(12)]
+            ),
+        ));
+    }
+    let prev = prev.filter(|opened| {
+        get_meta(&opened.conn, "exclusion_policy_fp")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(fingerprint.as_str())
+    });
 
     let mut skip_counts = SkipCounts::default();
     let mut reused_blobs = 0u64;
@@ -289,37 +325,6 @@ fn build_incremental_locked<H: PublishHook>(
         drop(opened);
 
         request.bounds.check_budget(started, true)?;
-        // The previous commit is unknown here: this repository id already
-        // holds another repository. Name the way out (another id) instead of
-        // the git range failure the diff below would report.
-        if resolve_commit(&request.repo_root, &prev_commit, whose).is_err() {
-            // The folder is caller data (spaces, quotes): it prints through
-            // the quoting helper, never bare, so the pasted line runs as
-            // shown and nothing else.
-            let root = request.repo_root.to_string_lossy().into_owned();
-            let example_en =
-                wefton_foundation::next_command::PrintedCommand::wefton(&["index", "build"])
-                    .flag_raw("repo", "<id>")
-                    .flag("repo-root", &root);
-            let example_zh =
-                wefton_foundation::next_command::PrintedCommand::wefton(&["index", "build"])
-                    .flag_raw("repo", "<編號>")
-                    .flag("repo-root", &root);
-            return Err(bilingual_error(
-                ErrorCode::InvalidInput,
-                "index_repo_id_taken",
-                &format!(
-                    "repository id '{}' already holds another repository (commit {} is unknown here); build this folder under another id, for example: {example_en}",
-                    request.repo_id,
-                    &prev_commit[..prev_commit.len().min(12)]
-                ),
-                &format!(
-                    "儲存庫編號「{}」已有另一個儲存庫（提交 {} 不在此處）；請以另一個編號建立此資料夾，例如：{example_zh}",
-                    request.repo_id,
-                    &prev_commit[..prev_commit.len().min(12)]
-                ),
-            ));
-        }
         let changes = diff_commits(&request.repo_root, &prev_commit, &commit, whose)?;
         let mut removed_or_changed = BTreeSet::new();
         let mut changed_new_paths = BTreeSet::new();
@@ -414,7 +419,7 @@ fn build_incremental_locked<H: PublishHook>(
                     indexed_text_bytes,
                     &skip_counts,
                     text_backend.schema_part(),
-                    exclusions.policy_fingerprint(),
+                    &fingerprint,
                     &dynamic_cap,
                     &mut symbol_count,
                     &mut edge_count,
@@ -485,7 +490,7 @@ fn build_incremental_locked<H: PublishHook>(
                     indexed_text_bytes,
                     &skip_counts,
                     text_backend.schema_part(),
-                    exclusions.policy_fingerprint(),
+                    &fingerprint,
                     &dynamic_cap,
                     &mut symbol_count,
                     &mut edge_count,

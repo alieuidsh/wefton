@@ -32,3 +32,30 @@ pub fn in_order<'a>(
             .map(|value| (value, source))
     })
 }
+
+/// Pi bills a named route. A written choice still needs a nonempty
+/// catalogue. The ordinary model check validates the chosen name.
+/// On refusal return the names the caller can offer, empty for no route.
+pub fn pi_spawn_choice<'a>(
+    policy: &'a crate::models::SpawnModelPolicy,
+    picked: Option<(&'a str, ValueSource)>,
+) -> Result<(&'a str, ValueSource), Vec<String>> {
+    let mut routes = policy
+        .catalog
+        .iter()
+        .filter(|row| matches!(row.runtime.as_str(), "pi" | "pi.pi"))
+        .map(|row| row.model.as_str())
+        .filter(|name| !name.trim().is_empty());
+    let first = routes.next().ok_or_else(Vec::new)?;
+    if let Some(picked) = picked {
+        return Ok(picked);
+    }
+    let mut others = routes.filter(|name| *name != first).peekable();
+    if others.peek().is_some() {
+        return Err(std::iter::once(first)
+            .chain(others)
+            .map(str::to_owned)
+            .collect());
+    }
+    Ok((first, ValueSource::Default))
+}

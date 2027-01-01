@@ -1451,6 +1451,7 @@ fn bring_earlier(
     fetch_earlier(seat, from, &short, repo, verified)
 }
 
+// gitrepo-reviewed: fetch_earlier
 fn fetch_earlier(
     seat: &Path,
     from: &Path,
@@ -1545,6 +1546,7 @@ pub fn stand_locked(
     )
 }
 
+// gitrepo-reviewed: stand_inner
 fn stand_inner(
     store: &dyn StorePort,
     root: &Arc<dyn StatePorts>,
@@ -1579,7 +1581,7 @@ fn stand_inner(
     };
     let seat = Path::new(worktree);
     if !matches!(field(&agent, "role"), Some("worker" | "engineer"))
-        || !crate::project_main::managed_seat_path(seat, project, name)
+        || !crate::project_main::managed_seat_path(seat, project, name, agent_id)
     {
         return repair_tip.map_or(Ok(None), |_| Err(no_repair_seat()));
     }
@@ -2008,9 +2010,19 @@ fn stand_inner(
                 "--diff-filter=U",
                 "--",
             ])
-            .filter(|files| !files.is_empty())
             .ok_or_else(stop)?;
-            return hand_back("replay conflicts / 重播提交發生衝突", &files);
+            if !files.is_empty() {
+                return hand_back("replay conflicts / 重播提交發生衝突", &files);
+            }
+            // Cherry-pick cannot choose a mainline for a merge. Keep that
+            // choice with the writer, without guessing on other Git errors.
+            let merge = run(&["rev-list", "--merges", "-1", &format!("{main}..{head}")])
+                .filter(|oid| wefton_feature_ports::main_ref::is_commit_oid(oid))
+                .ok_or_else(stop)?;
+            return hand_back(
+                &format!("merge commit {merge} needs manual replay / 請手動重播合併提交 {merge}"),
+                "",
+            );
         }
     }
     let Some(missing) = returning.then_some(true).or_else(|| {

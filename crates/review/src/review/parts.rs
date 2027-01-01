@@ -203,6 +203,34 @@ pub(crate) fn has_verdict(fields: &BTreeMap<String, JsonValue>, part: &str) -> b
     matches!(fields.get(PART_VERDICTS_FIELD), Some(JsonValue::Object(done)) if done.contains_key(part))
 }
 
+/// The task-level request belongs to the most recent assignment. For
+/// split reviews only the reviewer's own unambiguous request can stand
+/// in for an omitted --request, including when replaying a verdict.
+pub(crate) fn part_request(
+    fields: &BTreeMap<String, JsonValue>,
+    reviewer: &str,
+    explicit: Option<&str>,
+) -> Result<Option<String>, WeftonError> {
+    if let Some(request) = explicit {
+        return Ok(Some(request.to_owned()));
+    }
+    let Some(state) = parts_state(fields) else {
+        return Ok(None);
+    };
+    let mut assigned = state
+        .parts
+        .into_iter()
+        .filter(|part| part.reviewer == reviewer);
+    let first = assigned.next();
+    if assigned.next().is_some() {
+        return Err(reason_error(
+            "review_request_mismatch",
+            "this reviewer has multiple parts, specify --request / 此審查者有多個分區，請指定 --request",
+        ));
+    }
+    Ok(first.map(|part| part.request))
+}
+
 pub fn match_part(state: &PartsState, reviewer: &str, request: &str) -> Option<PartEntry> {
     state
         .parts
@@ -444,6 +472,18 @@ pub fn reserve_part(
         fields.remove("reviewExhaustedSets");
         fields.remove("reviewPreviousPartVerdicts");
         fields.remove(PART_RELEASED_FIELD);
+    }
+    // Check before both a fresh reservation and a replacement. A replay
+    // of the same reservation must still be able to finish it.
+    if parts.iter().any(|(other, entry)| {
+        other != part
+            && !has_verdict(fields, other)
+            && object(entry).and_then(|row| string(row, "reviewer")) == Some(reviewer)
+    }) {
+        return Err(reason_error(
+            "reviewer_invalid",
+            "a reviewer may have only one open part / 每位審查者一次只能負責一個未完成的審查分區",
+        ));
     }
     let frozen = matches!(fields.get("reviewExhaustedSets"),Some(JsonValue::Array(sets)) if sets.contains(&JsonValue::String(format!("{revision}:{part}"))));
     // The same part and area may pass to another reviewer before a
@@ -709,6 +749,21 @@ mod scope_coverage_tests {
     use super::*;
 
     #[test]
+    fn reused_reviewer_needs_an_explicit_part_request() {
+        let mut fields = BTreeMap::new();
+        insert_part(&mut fields, 1, "p1", "docs", "r", "first", None).unwrap();
+        insert_verdict(&mut fields, "p1", "PASS", "ok", "r", "first");
+        insert_part(&mut fields, 1, "p2", "lib", "r", "second", None).unwrap();
+        assert!(part_request(&fields, "r", None).is_err());
+        assert_eq!(
+            part_request(&fields, "r", Some("first"))
+                .unwrap()
+                .as_deref(),
+            Some("first")
+        );
+    }
+
+    #[test]
     fn new_revision_discards_old_part_export_history() {
         let mut fields = BTreeMap::new();
         reserve_part(&mut fields, 1, "p1", "docs", "reviewer", "run", 0).unwrap();
@@ -723,6 +778,45 @@ mod scope_coverage_tests {
         reserve_part(&mut fields, 2, "p1", "docs", "reviewer", "run2", 0).unwrap();
         assert!(!fields.contains_key("reviewExhaustedSets"));
         assert!(!fields.contains_key("reviewPreviousPartVerdicts"));
+    }
+
+    #[test]
+    fn vacant_part_needs_complete_automatic_coverage() {
+        let mut fields = BTreeMap::new();
+        for (part, area, seat, request) in [("p1", "docs", "r", "req"), ("p2", "lib", "", "")] {
+            insert_part_scoped(
+                &mut fields,
+                1,
+                part,
+                area,
+                seat,
+                request,
+                None,
+                &[area.into()],
+                1,
+            )
+            .unwrap();
+        }
+        let Some(JsonValue::Object(parts)) = fields.get_mut(PARTS_FIELD) else {
+            panic!()
+        };
+        let Some(JsonValue::Object(first)) = parts.get_mut("p1") else {
+            panic!()
+        };
+        first.insert("overall".into(), JsonValue::Bool(true));
+        assert!(parts_state(&fields).is_none());
+        let files = ["docs", "lib"].map(|name| JsonValue::String(name.into()));
+        fields.insert("reviewPartsFiles".into(), JsonValue::Array(files.to_vec()));
+        let state = parts_state(&fields).expect("covered vacancy remains pending");
+        assert_eq!(pending_parts(&state), ["p1", "p2"]);
+        let Some(JsonValue::Object(parts)) = fields.get_mut(PARTS_FIELD) else {
+            panic!()
+        };
+        let Some(JsonValue::Object(second)) = parts.get_mut("p2") else {
+            panic!()
+        };
+        second.insert("request".into(), JsonValue::String("orphan".into()));
+        assert!(parts_state(&fields).is_none());
     }
 
     #[test]

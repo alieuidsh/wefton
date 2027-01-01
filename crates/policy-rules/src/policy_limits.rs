@@ -1040,6 +1040,7 @@ fn review(value: &JsonValue) -> Outcome {
             "consumption_reminder_minutes",
             "blocks_after_first",
             "rerun_failed_once",
+            "second_look_percent",
         ],
     )?;
     REVIEW.flag(map, "automatic")?;
@@ -1066,9 +1067,21 @@ fn review(value: &JsonValue) -> Outcome {
         )
     })?;
     REVIEW.int(map, "max_rework_rounds", 0, 20)?;
+    REVIEW.int(map, "second_look_percent", 0, 100)?;
     REVIEW.int(map, "unavailable_alert_threshold", 1, 20)?;
     REVIEW.int(map, "consumption_reminder_minutes", 1, 15)?;
     Ok(value.clone())
+}
+
+/// Percentage of passing reviews selected for an independent second review.
+/// A missing or invalid stored value is off.
+pub fn second_look_percent_of(limits: &JsonValue) -> u8 {
+    get(limits, "review")
+        .and_then(|review| get(review, "second_look_percent"))
+        .and_then(int)
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| *value <= 100)
+        .unwrap_or(0)
 }
 
 const LIBRARY: Sec = Sec("library", "library_limits_invalid");

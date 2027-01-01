@@ -471,12 +471,16 @@ pub(super) fn log_attempt(
     let owns_slot = store.slots.iter().any(|slot| {
         !slot.tombstone && slot_ident(slot).is_some_and(|ident| ident.1 == key.as_str())
     });
-    if entry.capacity.is_none() || owns_slot || authority.is_some() {
+    // A whole question already has a per-binding ticket. Keep its ordering
+    // even if the next rejected binding replaces the single overflow slot.
+    if ticket.is_some() || entry.capacity.is_none() || owns_slot || authority.is_some() {
         store.pending_authority = Some((key.clone(), status.clone(), authority.map(|(_, v)| *v)));
     }
     let backed = store.bindings.contains_key(&key);
     match (entry.capacity.is_some(), backed, owns_slot) {
-        (true, false, _) => store.overflow_status = Some((key, status)),
+        // A ticketed failure is already visible by binding. Leaving a
+        // second copy here would mask the next success for that binding.
+        (true, false, _) => store.overflow_status = ticket.is_none().then_some((key, status)),
         (true, true, _) | (false, _, true) => {
             store.bindings.insert(key, status);
         }

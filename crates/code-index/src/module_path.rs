@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::structure::{StoredSymbol, SymbolKind};
+use crate::structure::{ResolutionRung, StoredRef, StoredSymbol, SymbolKind};
 use crate::ts_imports::file_module_scope;
 use crate::ts_queries::LangId;
 
@@ -49,25 +49,40 @@ fn crate_folder<'a>(written: &str, folders: impl Iterator<Item = &'a str>) -> Op
     suffix
 }
 
-/// The one definition that `written`, used in the file `from`, means.
+/// The unique best candidate and the strength of the path evidence.
 pub(crate) fn target<'a>(
     written: &str,
-    from: &str,
+    from: &StoredRef,
     by_name: &BTreeMap<&'a str, Vec<&'a StoredSymbol>>,
     accepts: impl Fn(SymbolKind) -> bool,
-) -> Option<&'a StoredSymbol> {
+) -> Option<(&'a StoredSymbol, ResolutionRung)> {
     // A test or example file belongs to no `src/`: only a crate's name leads from it.
-    let own = place(from).map(|(folder, _)| folder);
-    let mut segments: Vec<&str> = written.split("::").collect();
+    let own = place(&from.path);
+    let segments: Vec<&str> = written.split("::").collect();
     if segments.len() < 2 || matches!(segments[0], "self" | "Self" | "std" | "core" | "alloc") {
         return None;
     }
     let name = *segments.last()?;
     let candidates = by_name.get(name)?;
+    let parents = segments.iter().take_while(|part| **part == "super").count();
     let local = matches!(segments[0], "crate" | "super");
-    while matches!(segments.first(), Some(&("crate" | "super"))) {
-        segments.remove(0);
+    let mut segments = &segments[parents + usize::from(segments[0] == "crate")..];
+    if matches!(segments.first(), None | Some(&("crate" | "super"))) {
+        return None;
     }
+    // Resolve every parent before comparing paths. A suffix match outside
+    // that parent may be useful, but cannot establish the target.
+    // Lexical scopes also include impls, so extra scope segments do not
+    // reliably tell us how many inline modules surround this reference.
+    let nested = parents > 0
+        && !from.scope.is_empty()
+        && from.scope != file_module_scope(LangId::Rust, &from.path);
+    let parent = if parents > 0 && !nested {
+        let (_, modules) = own.as_ref()?;
+        &modules[..modules.len().checked_sub(parents)?]
+    } else {
+        &[][..]
+    };
     let folders = || {
         candidates
             .iter()
@@ -78,9 +93,9 @@ pub(crate) fn target<'a>(
         .then(|| crate_folder(segments[0], folders()))
         .flatten();
     if folder.is_some() {
-        segments.remove(0);
+        segments = &segments[1..];
     }
-    let folder = folder.or(own)?;
+    let folder = folder.or_else(|| own.as_ref().map(|(folder, _)| *folder))?;
     // 0: the path as written. 1: its tail. 2: re-exported by a module above it.
     // 3: a member of a type that another module of the crate re-exports.
     let mut found: [Vec<&StoredSymbol>; 4] = Default::default();
@@ -101,9 +116,9 @@ pub(crate) fn target<'a>(
             .split("::")
             .collect();
         let full: Vec<&str> = modules.iter().chain(&inside).copied().collect();
-        if full == segments {
+        if full.strip_prefix(parent) == Some(segments) {
             found[0].push(symbol);
-        } else if full.ends_with(&segments) {
+        } else if full.ends_with(segments) {
             found[1].push(symbol);
         } else if segments.ends_with(&inside)
             && modules.starts_with(&segments[..segments.len() - inside.len()])
@@ -116,8 +131,16 @@ pub(crate) fn target<'a>(
             found[3].push(symbol);
         }
     }
-    let best = found.into_iter().find(|tier| !tier.is_empty())?;
-    (best.len() == 1).then(|| best[0])
+    let (tier, best) = found
+        .into_iter()
+        .enumerate()
+        .find(|(_, hits)| !hits.is_empty())?;
+    let rung = if tier == 3 || nested || (parents > 0 && tier != 0) {
+        ResolutionRung::Scoped
+    } else {
+        ResolutionRung::Exact
+    };
+    (best.len() == 1).then(|| (best[0], rung))
 }
 
 /// The full path and the name in use of one Rust `use` item (`a::b as c` or `a::b`).

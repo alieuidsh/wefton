@@ -141,6 +141,31 @@ fn held(store: &dyn StorePort, now: u64) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn removed_routes_release_only_their_own_day_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let ports = ports(dir.path());
+    let store = ports.store();
+    provider(store, "a", "m", Limit::Tokens(1000));
+    provider(store, "b", "m", Limit::Tokens(1000));
+    route(store, "mix", &[("a", "m"), ("b", "m")]);
+    use_up(store, "a", 1000);
+    use_up(store, "b", 1000);
+    let refresh = || api_route::refresh_all(store, NOW * 1000, &mut || Ok(())).unwrap();
+    refresh();
+    assert_eq!(held(store, NOW).len(), 4);
+    store.delete(api_route::LISTS, "mix", None).unwrap();
+    store.delete(api_route::PROVIDERS, "b", None).unwrap();
+    refresh();
+    let mut names = held(store, NOW);
+    names.sort();
+    assert_eq!(names, ["a", "all-keys"]);
+    store.delete(api_route::PROVIDERS, "a", None).unwrap();
+    refresh();
+    refresh();
+    assert!(held(store, NOW).is_empty());
+}
+
 /// The four answers in the order work meets them: go, go because an earlier
 /// entry is at its limit, wait for the day, and go again after a raise or when
 /// the day has turned.
@@ -408,6 +433,9 @@ fn the_notice_begins_at_80_percent_and_names_whose_limit_it_is() {
     let raised = at(1_700, Limit::Tokens(2_000)).unwrap();
     assert_ne!(first.key, raised.key);
     let (en, zh) = first.text();
+    let date =
+        wefton_foundation::local_time::day_text(wefton_foundation::local_time::local_day(NOW));
+    assert!(en.contains(&date) && zh.contains(&date), "{en} / {zh}");
     for part in [
         "80% of the limit set in wefton",
         "800 of 1000 tokens",
@@ -978,4 +1006,21 @@ fn setlive_bounded_route_inventory_keeps_the_same_route_names() {
         api_route::all_bounded(store, 1).unwrap_err().code,
         wefton_foundation::core_error::ErrorCode::LimitExceeded,
     );
+}
+
+#[test]
+fn deleted_route_loses_its_day_hold_without_waiting_for_midnight() {
+    let dir = tempfile::tempdir().unwrap();
+    let ports = ports(dir.path());
+    let store = ports.store();
+    provider(store, "a", "m", Limit::Tokens(1000));
+    route(store, "mix", &[("a", "m")]);
+    use_up(store, "a", 1000);
+    let refresh = || api_route::refresh_all(store, NOW * 1000, &mut || Ok(())).unwrap();
+    refresh();
+    assert!(held(store, NOW).iter().any(|name| name == "mix"));
+    store.delete(api_route::LISTS, "mix", None).unwrap();
+    refresh();
+    refresh();
+    assert_eq!(held(store, NOW), ["a"]);
 }

@@ -30,7 +30,7 @@ pub use wefton_task_rules::task_authority::{next_owner_epoch, owner_epoch, owner
 pub use worker_reply::{
     AdmittedDirective, ReplyQuestion, ReportScope, WorkerReply, bounded_worker_reply,
     claims_nothing_to_commit, classify_worker_reply, complete_report_tip, question_or_blocker_line,
-    reply_question_kind, with_read_tip,
+    reply_question_kind, report_field, with_read_tip,
 };
 
 pub use codec::state_text;
@@ -39,7 +39,9 @@ pub use flow::project_mod_snapshot;
 pub use flow::project_round_limit;
 use flow::*;
 pub(crate) use flow::{check_pass, check_required, finish_answer, project_check_policy};
-pub use flow::{create_brief_task, finish_resolution, set_due};
+pub use flow::{
+    create_brief_task, finish_resolution, fixed_review_tip, require_report_checks, set_due,
+};
 /// Check a stored or supplied ask brief with the same bounds as a task description.
 pub fn validate_ask_brief(text: &str) -> Result<(), WeftonError> {
     if text.len() > MAX_DESCRIPTION_CHARS * 4 || text.chars().count() > MAX_DESCRIPTION_CHARS {
@@ -248,6 +250,7 @@ fn dependency_tip(
     Ok(oid.to_owned())
 }
 
+// gitrepo-reviewed: dependency_main
 fn dependency_main(
     machine: &dyn StorePort,
     project: &str,
@@ -282,6 +285,7 @@ fn dependency_main(
 /// The gate is read from promotion receipts and the current main. A batch
 /// can land a rewritten commit, so its promoted tip is an ancestry witness
 /// for all its recorded members.
+// gitrepo-reviewed: dependency_decision
 pub fn dependency_decision(
     machine: &dyn StorePort,
     store: RecordReader<'_>,
@@ -512,12 +516,13 @@ pub fn queue_dependency_choices(
     Ok(())
 }
 
+/// True only when this call removed an edge. A retry may find no remaining edge.
 pub fn waive_dependency(
     tasks: &TaskLifecycle,
     task_id: &str,
     upstream: &str,
     actor: &str,
-) -> Result<(), WeftonError> {
+) -> Result<bool, WeftonError> {
     let project = get_task(tasks, task_id)?.project_id;
     let _lock = project_lock(tasks, &project)?;
     require_leader_or_human(tasks, &project, actor, "task.waive-dependency")?;
@@ -527,7 +532,23 @@ pub fn waive_dependency(
         task_dependency_decision(tasks.machine_store(), RecordReader::Store(store), &row)?;
     let mut deps = arr_strings(&row.fields, "dependencies");
     if !deps.iter().any(|dep| dep == upstream) {
-        return Ok(());
+        // A waiver writes a new version. A missing, open or unrelated
+        // project task cannot be a retry of a successful waiver.
+        if row.version > 1
+            && upstream != task_id
+            && store.get(TASKS, upstream)?.is_some_and(|other| {
+                field_is(&other, "projectId", &project)
+                    && matches!(
+                        record_text(&other, "state"),
+                        Some("DONE" | "FAILED" | "CANCELLED" | "CLOSED")
+                    )
+            })
+        {
+            return Ok(false);
+        }
+        return Err(invalid(
+            "The named task is not a predecessor. Check the task and --depends-on IDs. / 指定的任務並非前置任務，請確認任務與 --depends-on 編號。",
+        ));
     }
     if !decision.closed.iter().any(|dep| dep == upstream) {
         return Err(invalid(
@@ -544,7 +565,7 @@ pub fn waive_dependency(
             JsonValue::Array(deps.into_iter().map(JsonValue::String).collect()),
         )]),
     )?;
-    Ok(())
+    Ok(true)
 }
 
 /// Whether the seat stands on this task's carried commit: a hand-over
@@ -573,6 +594,7 @@ fn carried_tip_for(task: &StoredRecord, seat: &str, tip: &str) -> bool {
 
 /// Called under the worker's turn lock, before admission reads the worktree.
 /// If preparation stops before the CAS, a new turn repeats it against main.
+// gitrepo-reviewed: start_dependent
 pub fn start_dependent(
     state: &std::sync::Arc<dyn wefton_state_ports::store::StatePorts>,
     clock: &std::sync::Arc<dyn wefton_execution_ports::clock::ClockPort>,
@@ -1768,4 +1790,22 @@ pub fn report_line_task(reply: &str) -> Option<&str> {
         .split([':', ' '])
         .next()
         .filter(|task| !task.is_empty())
+}
+
+/// Researcher reports require the exact task and a final directive, with
+/// the same typography and example exclusions as worker reports.
+pub fn final_report_payload<'a>(reply: &'a str, task_id: &str) -> Option<&'a str> {
+    let last = reply.lines().rev().find(|line| !line.trim().is_empty())?;
+    let line = flow::report_line(reply)?;
+    if !std::ptr::eq(line, worker_reply::report_line_text(last)) {
+        return None;
+    }
+    // Keep the original punctuation of an unwrapped report.
+    last.trim()
+        .strip_prefix("TASK_REPORT ")
+        .or_else(|| line.strip_prefix("TASK_REPORT "))?
+        .trim_start()
+        .strip_prefix(task_id)?
+        .strip_prefix(':')
+        .map(str::trim)
 }

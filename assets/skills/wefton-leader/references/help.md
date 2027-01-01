@@ -8,6 +8,6 @@ Codex and ACP programs that advertise steering can receive a message mid-turn. O
 - `wefton task precheck task-7` — Worker checks the change before delivery. Skip for a question.
 - End the turn with `TASK_REPORT task-7: COMPLETE <one sentence>` — Worker reports completed work. Avoid claiming checks you did not run.
 
-If the task is too big, the worker stops and asks once, naming the parts in plain words. Answer “continue in one piece” or “do only part one” to resume the same worker. To give the parts to separate workers, create a task for each part and cancel the original.
+Ordered work is not too big: start with the first part, commit each finished step, and continue. A PARTIAL with finished commits and the remaining work named is a good turn; the next turn starts automatically. Ask for a split only when parts need different people, contradict each other, or the brief’s own limit cannot hold. Start with “Too big”, name the parts and wait; never ask the same question again after an answer. When asked, answer to continue the same worker, or create separate tasks and cancel the original.
 
 More topics for `wefton guide` — [A message went missing](messages.md), [Give one seat a task](assign.md), [A required check failed](checks.md).

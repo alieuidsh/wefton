@@ -40,6 +40,87 @@ fn rows(db: &Connection) -> Vec<(i64, String, i64, i64, String, String)> {
         .collect()
 }
 #[test]
+fn library_default_extensions_ignore_case_but_explicit_globs_keep_case() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let run = |args: &[&str]| {
+        let (ok, value) = command(&data, tmp.path(), args);
+        assert!(ok, "{value}");
+        value
+    };
+    for id in ["standard", "custom"] {
+        let root = tmp.path().join(id);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("臺灣.Md"), "# 行程\n家庭團聚").unwrap();
+        std::fs::write(root.join("kept.md"), "regular").unwrap();
+        std::fs::write(root.join("omit.Md"), "excluded").unwrap();
+        let mut add = vec![
+            "library",
+            "add",
+            "--root",
+            id,
+            "--id",
+            id,
+            "--exclude",
+            "omit.Md",
+        ];
+        if id == "custom" {
+            add.extend(["--include", "*.md"]);
+        }
+        run(&add);
+        let index = run(&["library", "index", id, "--no-embed"]);
+        assert_eq!(index["files_scanned"], if id == "standard" { 2 } else { 1 });
+        let answer = run(&["library", "find", "家庭團聚", "--library", id]);
+        if id == "standard" {
+            assert_eq!(answer["results"][0]["path"], "臺灣.Md", "{answer}");
+        } else {
+            assert_eq!(answer["results"], serde_json::json!([]), "{answer}");
+        }
+    }
+}
+
+#[test]
+fn library_keeps_prose_between_rules_and_limits_yaml_to_markdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let root = tmp.path().join("docs");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("notes.md"),
+        "---\r\n珊瑚保育計畫\r\n---\r\n# 活動\r\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("list.txt"), "---\nPrice: Blueberry\n---\nApples").unwrap();
+    std::fs::write(
+        root.join("guide.md"),
+        "---\ntitle: Example\n---\n# Travel\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let (ok, value) = command(&data, tmp.path(), args);
+        assert!(ok, "{value}");
+        value
+    };
+    run(&["library", "add", "--root", "docs", "--id", "docs"]);
+    run(&["library", "index", "docs", "--no-embed"]);
+    for (query, path, start) in [
+        ("珊瑚保育", "notes.md", 1),
+        ("Blueberry", "list.txt", 1),
+        ("Travel", "guide.md", 4),
+    ] {
+        let answer = run(&["library", "find", query]);
+        let hit = &answer["results"][0];
+        assert_eq!(hit["path"], path, "{answer}");
+        assert_eq!(hit["line_start"], start, "{answer}");
+        assert!(hit["snippet"].as_str().unwrap().contains(query), "{answer}");
+    }
+    assert_eq!(
+        run(&["library", "index", "docs", "--no-embed"])["files_changed"],
+        0
+    );
+}
+
+#[test]
 fn incremental_deletes_metadata_and_read_only_root() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("root");
@@ -403,6 +484,7 @@ fn library_index_reports_unreadable_files_and_keeps_readable_siblings() {
     }
     // A privileged test user can still read mode-zero files.
     if std::fs::File::open(root.join("page.txt")).is_ok() {
+        eprintln!("SKIP: privileged user bypasses file permissions");
         return;
     }
     for action in ["index", "status"] {

@@ -676,6 +676,11 @@ pub(super) fn stale_ref_lock(git: &Git<'_>, repo: &Repo) -> bool {
     main_ref_lock(git, repo).is_some_and(|lock| std::fs::symlink_metadata(lock).is_ok())
 }
 
+fn disabled_hooks_config(windows: bool) -> Result<String, WeftonError> {
+    let device = if windows { "NUL" } else { "/dev/null" };
+    hooks_config_value(Path::new(device)).ok_or_else(repo_unavailable)
+}
+
 pub(super) fn hooks_config_value(dir: &Path) -> Option<String> {
     let text = dir.to_str().filter(|text| safe_text(text))?;
     if cfg!(windows) {
@@ -918,7 +923,7 @@ pub(super) fn promote_checked_out(
 
     // No hook runs. Nothing is made on disk for that, so a promotion that
     // dies here leaves no folder behind.
-    let hooks_config = hooks_config_value(Path::new("/dev/null")).ok_or_else(repo_unavailable)?;
+    let hooks_config = disabled_hooks_config(cfg!(windows))?;
     match git.run(
         workdir,
         &["-c", hooks_config.as_str(), "checkout", "--detach"],
@@ -1114,7 +1119,7 @@ pub(super) fn promote_bare(
     record: &mut RecordTransaction<'_>,
 ) -> Result<Option<String>, WeftonError> {
     let _claimed = take_promote_lock(git, repo)?;
-    let hooks = hooks_config_value(Path::new("/dev/null")).ok_or_else(repo_unavailable)?;
+    let hooks = disabled_hooks_config(cfg!(windows))?;
     let txn = RefTransaction::start(git, repo, &hooks, reference, tip, expected, record).map_err(
         |error| match error {
             TxnError::PrepareFailed => transaction_lock_refusal(git, repo, reference, None)

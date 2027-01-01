@@ -20,8 +20,10 @@ fn lnx_d57_target_pruned_with_worktree() {
     large_limits(&h);
     let data = h.data_dir().canonicalize().unwrap();
     fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
-    let (worktree, target) = cache(&data, "orphan");
+    let worktree = data.join("d57-worktrees/orphan");
+    fs::create_dir_all(&worktree).unwrap();
     let held = cargo_targets::prepare(&data, PROJECT, &worktree).unwrap();
+    let target = held.path().to_path_buf();
     fs::remove_dir_all(worktree).unwrap();
     let (output, part) = maintenance(&data);
     assert!(output.status.success(), "{output:?}");

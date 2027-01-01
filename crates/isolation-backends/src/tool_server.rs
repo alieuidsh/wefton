@@ -264,6 +264,7 @@ mod tests {
             return;
         }
         if !crate::desktop_launch::landlock_scoping_available() {
+            eprintln!("SKIP: kernel lacks Landlock scoping");
             return;
         }
         // SAFETY: this test runs in a process of its own (see above).

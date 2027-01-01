@@ -272,10 +272,10 @@ fn has_unqueued_passed_task(
         let page = ro.list_page(project, "tasks", &cursor)?;
         let Some(last) = page.last() else { break };
         cursor.clone_from(&last.id);
-        for task in page
-            .iter()
-            .filter(|row| text_field(row, "projectId") == Some(project))
-        {
+        for task in page.iter().filter(|row| {
+            wefton_feature_ports::task_wait::delivery_task(row)
+                && text_field(row, "projectId") == Some(project)
+        }) {
             // Same eligibility as queue admission (including the reported
             // restack exclusion); freshness is additionally required here.
             let promoted = report_promoted(ro, project, repo, git, task, current_main)?;
@@ -308,10 +308,10 @@ pub(super) fn reconcile_queue(state: &dyn StatePorts, project: &str) -> Result<(
         let page = store.list_page("tasks", &cursor, 128)?;
         let Some(last) = page.last() else { break };
         cursor.clone_from(&last.id);
-        for task in page
-            .iter()
-            .filter(|row| text_field(row, "projectId") == Some(project))
-        {
+        for task in page.iter().filter(|row| {
+            wefton_feature_ports::task_wait::delivery_task(row)
+                && text_field(row, "projectId") == Some(project)
+        }) {
             // Same eligibility as queue admission (including the reported
             // restack exclusion); freshness is additionally required here.
             let promoted = if let Some((path, resolved, whose)) = &main {
@@ -832,10 +832,10 @@ fn scan_protected_large(
         let page = ro.list_page(project, "tasks", &cursor)?;
         let Some(last) = page.last() else { break };
         cursor.clone_from(&last.id);
-        for task in page
-            .iter()
-            .filter(|row| text_field(row, "projectId") == Some(project))
-        {
+        for task in page.iter().filter(|row| {
+            wefton_feature_ports::task_wait::delivery_task(row)
+                && text_field(row, "projectId") == Some(project)
+        }) {
             if report_promoted(ro, project, repo, git, task, current_main)?
                 || task.fields.contains_key("resolutionBatch")
             {

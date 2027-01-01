@@ -50,7 +50,7 @@ def core_and_tail(text):
     return '\n'.join(lines[first:check + 1]), '\n'.join(lines[check + 1:])
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'requires GNU sha256sum and curl')
+@unittest.skipUnless(sys.platform == 'linux', 'requires GNU sha256sum')
 class InstallGate(unittest.TestCase):
     def run_text(self, script, manifest=None, changed=None, empty_manifest=False):
         with tempfile.TemporaryDirectory(prefix='install-gate-') as temp:
@@ -73,9 +73,34 @@ class InstallGate(unittest.TestCase):
                 (release / 'SHA256SUMS').write_text(''.join(sums[file] for file in names))
             if changed:
                 (release / changed).write_bytes(b'changed bytes')
-            script = script.replace(ORIGIN, release.as_uri()).replace('<version>', VERSION)
-            return subprocess.run(['sh', '-c', script], cwd=release, text=True,
-                                  env={'HOME': str(home), 'PATH': f'{bin_dir}:/usr/bin:/bin',
+            # Keep the download destination separate from the deliberately
+            # damaged release. Never let a new URL fall through to real curl.
+            curl = bin_dir / 'curl'
+            curl.write_text("""#!/bin/sh
+for url do :; done
+case "$url" in
+    ORIGIN/*|PINNED/*) ;;
+    *) exit 2 ;;
+esac
+file=${url##*/}
+case "$file" in
+    SHA256SUMS|install.sh|runtime-list.json|ARCHIVE) ;;
+    *) exit 2 ;;
+esac
+case "$1" in
+    -fsSL) cat "$FIXTURE/$file" ;;
+    -fsSLO) cp "$FIXTURE/$file" "$file" ;;
+    -q) while [ "$#" -gt 2 ] && [ "$1" != -o ]; do shift; done
+        [ "$1" = -o ] && [ "$2" = "$file" ] && cp "$FIXTURE/$file" "$2" ;;
+    *) exit 2 ;;
+esac
+""".replace('ORIGIN', ORIGIN).replace('ARCHIVE', ARCHIVE).replace(
+                'PINNED', ORIGIN.replace('latest/download', 'download/v' + VERSION)))
+            curl.chmod(0o755)
+            script = script.replace('<version>', VERSION)
+            cwd = release if 'curl ' not in script else home
+            return subprocess.run(['sh', '-c', script], cwd=cwd, text=True,
+                                  env={'FIXTURE': str(release), 'HOME': str(home), 'PATH': f'{bin_dir}:/usr/bin:/bin',
                                        'LC_ALL': 'C'}, capture_output=True, timeout=30)
 
     def run_block(self, name, **options):
@@ -111,7 +136,8 @@ class InstallGate(unittest.TestCase):
         self.assertEqual(owner_tail, install_tail)
         owner_core, owner_tail = core_and_tail(owner_block(6))
         self.assertEqual(owner_core, verify_core)
-        self.assertEqual(owner_tail, verify_tail)
+        # The handover verifies only. The public guide then installs.
+        self.assertEqual(owner_tail + ' &&\n' + install_tail, verify_tail)
 
     def test_every_step_is_joined_so_a_failure_stops_everything(self):
         texts = [block(name) for name in INSTALL + VERIFY]
@@ -142,8 +168,7 @@ class InstallGate(unittest.TestCase):
                 if name in VERIFY:
                     self.assertEqual([line for line in done.stdout.splitlines() if line.startswith('ATTESTED')],
                                      [f'ATTESTED {file}' for file in ARTIFACTS])
-                else:
-                    self.assertIn('INSTALLER-RAN', done.stdout)
+                self.assertIn('INSTALLER-RAN', done.stdout)
         for step, files, marker in ((1, ARTIFACTS[:2], 'INSTALLER-RAN'),
                                     (6, ARTIFACTS, 'ATTESTED')):
             if not HAVE_OWNER:

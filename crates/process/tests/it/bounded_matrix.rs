@@ -21,11 +21,30 @@ fn read_pid(path: &std::path::Path) -> u32 {
         .unwrap()
 }
 
-fn fixture_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("wefton-bounded-{}-{}", std::process::id(), name));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fixture_dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("wefton-bounded-{name}-"))
+        .tempdir()
+        .unwrap()
+}
+
+#[test]
+fn bounded_fixture_is_removed_if_a_check_panics() {
+    let mut marker = PathBuf::new();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fixture = fixture_dir("failed-check");
+        let dir: &std::path::Path = fixture.as_ref();
+        marker = dir.join("root");
+        std::fs::write(&marker, b"fixture").unwrap();
+        panic!("injected failure after the child has finished");
+    }));
+    assert!(panic.is_err());
+    let path = marker.parent().unwrap();
+    let remained = path.try_exists().unwrap();
+    if remained {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    assert!(!remained, "fixture survived a failed check");
 }
 
 fn spec(dir: &std::path::Path, body: &str, timeout_ms: u64) -> BoundedSpec {
@@ -56,96 +75,97 @@ fn wait_started(dir: &std::path::Path) {
 
 #[test]
 fn success_with_lingering_descendant_kills_it() {
-    let dir = fixture_dir("lingering");
+    let fixture = fixture_dir("lingering");
+    let dir = fixture.path();
     let body = format!(
         "sleep 3600 </dev/null >/dev/null 2>&1 & echo $! > '{}'; echo $$ > '{}'; printf hello",
         dir.join("grandchild").display(),
         dir.join("root").display()
     );
-    let outcome = run_bounded(spec(&dir, &body, 5000));
+    let outcome = run_bounded(spec(dir, &body, 5000));
     assert_eq!(outcome.exit_code(), Some(0));
     assert_eq!(outcome.stdout, b"hello");
     assert!(!outcome.timed_out);
     assert_eq!(outcome.cleanup, BoundedCleanup::VerifiedDead);
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn timeout_kills_root_and_grandchild() {
-    let dir = fixture_dir("timeout");
+    let fixture = fixture_dir("timeout");
+    let dir = fixture.path();
     let body = format!(
         "sleep 3600 & echo $! > '{}'; echo $$ > '{}'; wait",
         dir.join("grandchild").display(),
         dir.join("root").display()
     );
-    let outcome = run_bounded(spec(&dir, &body, 200));
+    let outcome = run_bounded(spec(dir, &body, 200));
     assert!(outcome.timed_out);
     assert_eq!(outcome.cleanup, BoundedCleanup::VerifiedDead);
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn pipe_held_by_grandchild_after_root_exit() {
-    let dir = fixture_dir("pipeheld");
+    let fixture = fixture_dir("pipeheld");
+    let dir = fixture.path();
     let body = format!(
         "sleep 3600 & echo $! > '{}'; echo $$ > '{}'; printf partial; exit 0",
         dir.join("grandchild").display(),
         dir.join("root").display()
     );
-    let outcome = run_bounded(spec(&dir, &body, 300));
+    let outcome = run_bounded(spec(dir, &body, 300));
     assert!(outcome.timed_out);
     assert_eq!(outcome.cleanup, BoundedCleanup::VerifiedDead);
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn spawn_error_and_closed_stdout() {
-    let dir = fixture_dir("spawnerror");
-    let mut missing = spec(&dir, "exit 0", 1000);
+    let fixture = fixture_dir("spawnerror");
+    let dir = fixture.path();
+    let mut missing = spec(dir, "exit 0", 1000);
     missing.program = "/nonexistent-wefton-bounded".into();
     missing.args = Vec::new();
     let outcome = run_bounded(missing);
     assert_eq!(outcome.spawn_error.as_deref(), Some("ENOENT"));
     assert_eq!(outcome.cleanup, BoundedCleanup::VerifiedDead);
     assert_eq!(outcome.exit_code(), None);
-    let outcome = run_bounded(spec(&dir, "exec 1>&-; exit 0", 5000));
+    let outcome = run_bounded(spec(dir, "exec 1>&-; exit 0", 5000));
     assert_eq!(outcome.exit_code(), Some(0));
     assert!(outcome.stdout.is_empty());
     assert_eq!(outcome.cleanup, BoundedCleanup::VerifiedDead);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn drop_mid_run_kills_tree() {
-    let dir = fixture_dir("drop");
+    let fixture = fixture_dir("drop");
+    let dir = fixture.path();
     let body = format!(
         "sleep 3600 & echo $! > '{}'; echo $$ > '{}'; wait",
         dir.join("grandchild").display(),
         dir.join("root").display()
     );
-    let child = spawn_bounded(spec(&dir, &body, 60_000)).unwrap();
-    wait_started(&dir);
+    let child = spawn_bounded(spec(dir, &body, 60_000)).unwrap();
+    wait_started(dir);
     drop(child);
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn panic_mid_run_kills_tree() {
-    let dir = fixture_dir("panic");
+    let fixture = fixture_dir("panic");
+    let dir = fixture.path();
     let body = format!(
         "sleep 3600 & echo $! > '{}'; echo $$ > '{}'; wait",
         dir.join("grandchild").display(),
         dir.join("root").display()
     );
-    let thread_dir = dir.clone();
+    let thread_dir = dir.to_path_buf();
     let thread = std::thread::spawn(move || {
         let _child = spawn_bounded(spec(&thread_dir, &body, 60_000)).unwrap();
         wait_started(&thread_dir);
@@ -154,7 +174,6 @@ fn panic_mid_run_kills_tree() {
     assert!(thread.join().is_err());
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn alive(pid: u32) -> bool {
@@ -166,16 +185,17 @@ fn crprocess_05_late_drop() {
     // A waiting root with a sleeping grandchild in the original group. The
     // child is held past both deadlines, then dropped with zero cleanup
     // budget left: the group must still be cancelled and the root reaped.
-    let dir = fixture_dir("late-drop");
+    let fixture = fixture_dir("late-drop");
+    let dir = fixture.path();
     let body = format!(
         "echo $$ > '{}'; sleep 3600 & echo $! > '{}'; wait",
         dir.join("root").display(),
         dir.join("grandchild").display()
     );
-    let mut late = spec(&dir, &body, 300);
+    let mut late = spec(dir, &body, 300);
     late.cleanup = Duration::ZERO;
     let child = spawn_bounded(late).unwrap();
-    wait_started(&dir);
+    wait_started(dir);
     let root = read_pid(&dir.join("root"));
     let grandchild = read_pid(&dir.join("grandchild"));
     assert!(alive(root) && alive(grandchild), "fixture must be running");
@@ -183,7 +203,6 @@ fn crprocess_05_late_drop() {
     drop(child);
     assert_dead(root);
     assert_dead(grandchild);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -191,13 +210,14 @@ fn crprocess_05_late_drop_timeout_zero_cleanup() {
     // The wait budget is already exhausted when cleanup starts and no
     // cleanup time remains: the group must still be cancelled, not left
     // behind as unconfirmed.
-    let dir = fixture_dir("late-timeout");
+    let fixture = fixture_dir("late-timeout");
+    let dir = fixture.path();
     let body = format!(
         "echo $$ > '{}'; sleep 3600 & echo $! > '{}'; wait",
         dir.join("root").display(),
         dir.join("grandchild").display()
     );
-    let mut timed = spec(&dir, &body, 300);
+    let mut timed = spec(dir, &body, 300);
     timed.cleanup = Duration::ZERO;
     let outcome = run_bounded(timed);
     assert!(outcome.timed_out, "work must time out");
@@ -208,22 +228,22 @@ fn crprocess_05_late_drop_timeout_zero_cleanup() {
     );
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn crprocess_05_late_drop_unwind_zero_cleanup() {
     // Unwinding past both deadlines drops the child with nothing left: the
     // group must still be cancelled and the root reaped.
-    let dir = fixture_dir("late-unwind");
+    let fixture = fixture_dir("late-unwind");
+    let dir = fixture.path();
     let body = format!(
         "echo $$ > '{}'; sleep 3600 & echo $! > '{}'; wait",
         dir.join("root").display(),
         dir.join("grandchild").display()
     );
-    let mut unwound = spec(&dir, &body, 300);
+    let mut unwound = spec(dir, &body, 300);
     unwound.cleanup = Duration::ZERO;
-    let thread_dir = dir.clone();
+    let thread_dir = dir.to_path_buf();
     let thread = std::thread::spawn(move || {
         let _child = spawn_bounded(unwound).unwrap();
         wait_started(&thread_dir);
@@ -233,7 +253,6 @@ fn crprocess_05_late_drop_unwind_zero_cleanup() {
     assert!(thread.join().is_err());
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 struct EscapedHelper {
@@ -363,8 +382,9 @@ fn escaping_fixture(dir: &std::path::Path, mode: &str) -> BoundedSpec {
 #[test]
 fn crprocess_05_changed_pgid() {
     for mode in ["exit", "linger"] {
-        let dir = fixture_dir(&format!("changed-pgid-{mode}"));
-        let spec = escaping_fixture(&dir, mode);
+        let fixture = fixture_dir(&format!("changed-pgid-{mode}"));
+        let dir = fixture.path();
+        let spec = escaping_fixture(dir, mode);
         // Unrelated control process in the test's own group: never touched.
         let mut control = std::process::Command::new("/bin/sleep")
             .arg("60")
@@ -416,30 +436,29 @@ fn crprocess_05_changed_pgid() {
         guard.pids.retain(|_| false);
         let _ = control.kill();
         let _ = control.wait();
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
 #[test]
 fn expired_work_budget_does_not_start_a_child() {
-    let dir = fixture_dir("expired");
-    let outcome = run_bounded(spec(&dir, "touch started", 0));
+    let fixture = fixture_dir("expired");
+    let dir = fixture.path();
+    let outcome = run_bounded(spec(dir, "touch started", 0));
     assert!(outcome.timed_out);
     assert!(outcome.spawn_error.is_none());
     assert_eq!(outcome.cleanup, BoundedCleanup::VerifiedDead);
     assert!(!dir.join("started").exists());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn stdin_bytes_reach_child() {
-    let dir = fixture_dir("stdin");
-    let mut input = spec(&dir, "cat", 5000);
+    let fixture = fixture_dir("stdin");
+    let dir = fixture.path();
+    let mut input = spec(dir, "cat", 5000);
     input.stdin = BoundedStdin::Bytes(b"bounded-input".to_vec());
     let outcome = run_bounded(input);
     assert_eq!(outcome.exit_code(), Some(0));
     assert_eq!(outcome.stdout, b"bounded-input");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -624,10 +643,11 @@ fn port_panic_before_readers_closes_tree() {
 }
 
 fn assert_port_panic_closes_tree(port: DelegatePort, name: &str) {
-    let dir = fixture_dir(name);
+    let fixture = fixture_dir(name);
+    let dir = fixture.path();
     let body = "sleep 30 & echo $$ > root; echo $! > pending; mv pending grandchild; wait";
     let closed = port.closed.clone();
-    let request = port_request(&dir, body, 60_000);
+    let request = port_request(dir, body, 60_000);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_port_bounded(&port, &request)
     }));
@@ -646,14 +666,14 @@ fn assert_port_panic_closes_tree(port: DelegatePort, name: &str) {
     );
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn port_read_error_is_surfaced() {
-    let dir = fixture_dir("portreaderror");
+    let fixture = fixture_dir("portreaderror");
+    let dir = fixture.path();
     let port = delegate_port(false, true);
-    let request = port_request(&dir, "printf hello; exit 0", 5000);
+    let request = port_request(dir, "printf hello; exit 0", 5000);
     let outcome = match run_port_bounded(&port, &request) {
         PortResult::Completed(outcome) => outcome,
         _ => panic!("read error fixture must complete"),
@@ -663,14 +683,14 @@ fn port_read_error_is_surfaced() {
         outcome.cleanup,
         BoundedCleanup::Unconfirmed("output_unconfirmed".into())
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn port_success_collects_output() {
-    let dir = fixture_dir("portsuccess");
+    let fixture = fixture_dir("portsuccess");
+    let dir = fixture.path();
     let port = delegate_port(false, false);
-    let request = port_request(&dir, "printf hello; exit 0", 5000);
+    let request = port_request(dir, "printf hello; exit 0", 5000);
     let outcome = match run_port_bounded(&port, &request) {
         PortResult::Completed(outcome) => outcome,
         _ => panic!("success fixture must complete"),
@@ -686,18 +706,18 @@ fn port_success_collects_output() {
     );
     assert!(!outcome.output_error);
     assert_eq!(outcome.cleanup, BoundedCleanup::VerifiedDead);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn panic_before_wait_kills_tree() {
-    let dir = fixture_dir("panicbeforewait");
+    let fixture = fixture_dir("panicbeforewait");
+    let dir = fixture.path();
     let body = format!(
         "sleep 3600 & echo $! > '{}'; echo $$ > '{}'; wait",
         dir.join("grandchild").display(),
         dir.join("root").display()
     );
-    let thread_dir = dir.clone();
+    let thread_dir = dir.to_path_buf();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _child = spawn_bounded(spec(&thread_dir, &body, 60_000)).unwrap();
         wait_started(&thread_dir);
@@ -706,16 +726,16 @@ fn panic_before_wait_kills_tree() {
     assert!(result.is_err(), "injected panic must unwind");
     assert_dead(read_pid(&dir.join("root")));
     assert_dead(read_pid(&dir.join("grandchild")));
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn port_blocked_output_is_timed_out_not_success() {
-    let dir = fixture_dir("portblocked");
+    let fixture = fixture_dir("portblocked");
+    let dir = fixture.path();
     let mut port = delegate_port(false, false);
     port.block_stdout = true;
     port.unsupported_wait = true;
-    let request = port_request(&dir, "printf hello; exit 0", 1000);
+    let request = port_request(dir, "printf hello; exit 0", 1000);
     let outcome = match run_port_bounded(&port, &request) {
         PortResult::Completed(outcome) => outcome,
         _ => panic!("blocked fixture must complete"),
@@ -728,15 +748,15 @@ fn port_blocked_output_is_timed_out_not_success() {
     assert_eq!(calls[0].0, TreeCloseMode::Drain);
     assert!(calls[0].1 > 0, "Drain must run before waiting on the pipe");
     let _ = port.holds.lock().unwrap().take();
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn port_caps_both_streams_without_blocking_child() {
-    let dir = fixture_dir("portcaps");
+    let fixture = fixture_dir("portcaps");
+    let dir = fixture.path();
     let port = delegate_port(false, false);
     let request = port_request(
-        &dir,
+        dir,
         "head -c 16777217 /dev/zero && head -c 16777217 /dev/zero >&2",
         5000,
     );
@@ -749,15 +769,15 @@ fn port_caps_both_streams_without_blocking_child() {
     assert!(!outcome.output_error);
     assert_eq!(outcome.stdout.len(), 16 << 20);
     assert_eq!(outcome.stderr.len(), 16 << 20);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn port_wait_failure_is_not_success_from_close_exit_code() {
-    let dir = fixture_dir("portwaitfail");
+    let fixture = fixture_dir("portwaitfail");
+    let dir = fixture.path();
     let mut port = delegate_port(false, false);
     port.unsupported_wait = true;
-    let request = port_request(&dir, "printf hello; exit 0", 5000);
+    let request = port_request(dir, "printf hello; exit 0", 5000);
     let outcome = match run_port_bounded(&port, &request) {
         PortResult::Completed(outcome) => outcome,
         _ => panic!("wait-failure fixture must complete"),
@@ -767,14 +787,14 @@ fn port_wait_failure_is_not_success_from_close_exit_code() {
     assert_eq!(outcome.exit_code, None);
     assert_eq!(outcome.stdout, b"hello");
     assert_eq!(outcome.cleanup, BoundedCleanup::VerifiedDead);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn streamed_deadline_escalates_if_root_closes_pipes_but_stays_alive() {
-    let dir = fixture_dir("streamescalate");
+    let fixture = fixture_dir("streamescalate");
+    let dir = fixture.path();
     let request = port_request(
-        &dir,
+        dir,
         "echo $$ > root; exec 1>&- 2>&-; exec /bin/sleep 30",
         250,
     );
@@ -787,5 +807,4 @@ fn streamed_deadline_escalates_if_root_closes_pipes_but_stays_alive() {
     assert!(outcome.timed_out);
     assert_eq!(outcome.exit_code, None);
     assert_dead(read_pid(&dir.join("root")));
-    let _ = std::fs::remove_dir_all(dir);
 }

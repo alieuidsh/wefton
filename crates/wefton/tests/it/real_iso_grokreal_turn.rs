@@ -692,6 +692,15 @@ fn replies(data: &Path, project: &str) -> Vec<String> {
 }
 
 fn admit(runtime: &str, model: &str, effort: &str) -> (Rig, String, String) {
+    admit_in(runtime, model, effort, false)
+}
+
+fn admit_in(
+    runtime: &str,
+    model: &str,
+    effort: &str,
+    linked_project: bool,
+) -> (Rig, String, String) {
     // The runtime snapshots below it are read-only.
     let temp = wefton_testkit::ForceTempDir::new().expect("tempdir");
     let dir = temp.path().to_path_buf();
@@ -758,6 +767,35 @@ fn admit(runtime: &str, model: &str, effort: &str) -> (Rig, String, String) {
         binary.to_str().unwrap(),
     ]);
     rig.project = opened_project(&rig.data);
+    if linked_project {
+        // Setup first opens the primary checkout, so its common Git
+        // folder belongs to the approved roots of this installation.
+        let linked = rig.dir.join("linked project 專案");
+        wefton_testkit::git::run(
+            &rig.repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "linked",
+                "--",
+                linked.to_str().unwrap(),
+                "main",
+            ],
+        );
+        let opened = rig.run(&[
+            "project",
+            "open",
+            "--name",
+            "linked",
+            "--repo",
+            linked.to_str().unwrap(),
+        ]);
+        let id = opened["id"].as_str().unwrap();
+        assert_ne!(id, rig.project);
+        rig.project = id.to_owned();
+        rig.repo = linked;
+    }
     g15::seat_leader(&rig.data, &rig.project, runtime);
     let acquired = rig.run(&["leader", "acquire", "--project", &rig.project]);
     assert_eq!(acquired["leaderId"].as_str().unwrap(), g15::SEAT_LEADER);
@@ -783,6 +821,40 @@ fn admit(runtime: &str, model: &str, effort: &str) -> (Rig, String, String) {
         "--from",
         g15::SEAT_LEADER,
     ]);
+    if worker["status"] == "copying" {
+        // A linked project always copies its worker asynchronously.
+        // Wait for this request to release the copy lock before
+        // touching the seat, then read this fixture's one queued run.
+        let start = std::time::Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(30), "copy deadline");
+            std::thread::sleep(Duration::from_millis(100));
+            let status = rig.run(&["runner", "status", "--project", &rig.project]);
+            let Some(copy) = status["workerCopies"].as_array().and_then(|copies| {
+                copies
+                    .iter()
+                    .find(|row| row["requestId"] == worker["requestId"])
+            }) else {
+                break;
+            };
+            assert_eq!(copy["status"], "copying", "{copy}");
+        }
+        let mut services = g15::compose(&rig.data);
+        let store = services
+            .state_inputs()
+            .unwrap()
+            .state
+            .project_store(&rig.project)
+            .unwrap();
+        let wefton_state_ports::store::Bounded::Complete(runs)=store.list_bounded("runs",&|r|matches!(r.fields.get("status"),Some(JsonValue::String(status)) if status=="queued"),1,128).unwrap() else {panic!("expected a single queued run")};
+        assert_eq!(runs.len(), 1);
+        let get = |name: &str| match &runs[0].fields[name] {
+            JsonValue::String(s) => s.clone(),
+            _ => panic!("missing run field {name}"),
+        };
+        g15::close(&mut services);
+        return (rig, get("agentId"), get("runId"));
+    }
     (
         rig,
         worker["agentId"].as_str().unwrap().to_owned(),
@@ -1089,4 +1161,222 @@ fn copilot_standin_skips_permission_when_started_with_allow_all() {
         "stand-in should not ask with --allow-all: {stdout}"
     );
     assert!(stdout.contains(REPLY), "stdout: {stdout}");
+}
+
+/// The real worker's private repository and a registered seat from an earlier
+/// installation both keep their index and all working files at the old path.
+fn fresh_turn(linked: bool, interrupted: bool) {
+    use std::os::unix::fs::MetadataExt;
+    use wefton_testkit::git::run as git;
+    if !require_bwrap() {
+        return;
+    }
+    let (rig, agent, run) = admit_in("xai.grok", "grok-4.7", "medium", linked && !interrupted);
+    let mut old = agent_worktree(&rig.data, &rig.project, &agent);
+    if linked {
+        old = old.with_file_name("worker old 樹");
+        git(
+            &rig.repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "old-seat",
+                "--",
+                old.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let mut services = g15::compose(&rig.data);
+        services
+            .state_inputs()
+            .unwrap()
+            .state
+            .project_store(&rig.project)
+            .unwrap()
+            .update("agents", &agent, None, &mut |row| {
+                for field in ["worktree", "worktreePath"] {
+                    row.fields.insert(
+                        field.into(),
+                        JsonValue::String(old.to_str().unwrap().into()),
+                    );
+                }
+                row.fields
+                    .insert("branch".into(), JsonValue::String("old-seat".into()));
+                Ok(None)
+            })
+            .unwrap();
+        g15::close(&mut services);
+    }
+    let admin = PathBuf::from(git(&old, &["rev-parse", "--absolute-git-dir"]));
+    let inode = fs::metadata(&old).unwrap().ino();
+    fs::write(old.join("README"), b"only staged\x00").unwrap();
+    git(&old, &["add", "README"]);
+    fs::write(old.join("README"), b"dirty\x00version").unwrap();
+    fs::write(old.join(".gitignore"), b"cache\n").unwrap();
+    fs::write(old.join("cache"), b"ignored").unwrap();
+    fs::write(old.join("untracked"), b"untracked").unwrap();
+    let registered = old.clone();
+    if interrupted {
+        old = registered.with_file_name("worker old 樹.fresh-moved.20261230-071530.old-seat");
+        let mut services = g15::compose(&rig.data);
+        services
+            .state_inputs()
+            .unwrap()
+            .state
+            .project_store(&rig.project)
+            .unwrap()
+            .insert(
+                "fresh-moves",
+                &wefton_state_ports::store::InsertRecord {
+                    id: agent.clone(),
+                    fields: [
+                        ("oldPath", registered.to_str().unwrap()),
+                        ("newPath", old.to_str().unwrap()),
+                        ("task", "old-seat"),
+                        ("gitDir", admin.to_str().unwrap()),
+                    ]
+                    .into_iter()
+                    .map(|(k, v)| (k.into(), JsonValue::String(v.into())))
+                    .collect(),
+                },
+            )
+            .unwrap();
+        g15::close(&mut services);
+        // Simulate the folder as left by 0.1.0, with its old backlink.
+        fs::rename(&registered, &old).unwrap();
+    }
+    let snapshot = || {
+        let mut files = vec![
+            old.join("README"),
+            old.join(".gitignore"),
+            old.join("cache"),
+            old.join("untracked"),
+            admin.join("index"),
+            admin.join("HEAD"),
+        ];
+        if linked {
+            files.extend([old.join(".git"), admin.join("gitdir")]);
+        }
+        files
+            .into_iter()
+            .map(|p| fs::read(p).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    let args = [
+        "session",
+        "run",
+        "--once",
+        "--write",
+        "--fresh",
+        "--project",
+        &rig.project,
+        "--agent",
+        &agent,
+        "--run-id",
+        &run,
+    ];
+    println!("fresh CLI {}", rig.cli.display());
+    let output = if linked {
+        rig.call(&args)
+    } else {
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| rig.call(&args));
+            let second = rig.call(&args);
+            let first = first.join().unwrap();
+            assert_ne!(
+                first.status.success(),
+                second.status.success(),
+                "one fresh launch wins: {first:?} {second:?}"
+            );
+            if first.status.success() {
+                first
+            } else {
+                second
+            }
+        })
+    };
+    assert!(output.status.success(), "{output:?}");
+    let notice = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        notice.contains(old.to_str().unwrap())
+            && notice.contains("git -C")
+            && notice.contains("cd --"),
+        "{notice}"
+    );
+    let new = agent_worktree(&rig.data, &rig.project, &agent);
+    assert_ne!(old, new);
+    assert_eq!(new.parent(), old.parent());
+    assert_eq!(fs::metadata(&old).unwrap().ino(), inode);
+    assert_eq!(snapshot(), before);
+    assert_eq!(fs::read(new.join(WRITE_NAME)).unwrap(), b"wrote\n");
+    assert!(!old.join(WRITE_NAME).exists());
+    assert_eq!(fs::read(new.join("README")).unwrap(), b"project\n");
+    assert!(!new.join("cache").exists());
+    assert!(!new.join("untracked").exists());
+    assert_eq!(
+        git(&new, &["rev-parse", "HEAD"]),
+        git(&rig.repo, &["rev-parse", "HEAD"])
+    );
+    let mut services = g15::compose(&rig.data);
+    let row = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(&rig.project)
+        .unwrap()
+        .get("agents", &agent)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.fields["branch"],
+        JsonValue::String(git(&new, &["symbolic-ref", "--short", "HEAD"]))
+    );
+    assert!(!row.fields.contains_key("worktreePath"));
+    assert!(
+        services
+            .state_inputs()
+            .unwrap()
+            .state
+            .project_store(&rig.project)
+            .unwrap()
+            .get("fresh-moves", &agent)
+            .unwrap()
+            .is_none()
+    );
+    if interrupted {
+        assert!(!registered.exists());
+    }
+    g15::close(&mut services);
+    assert!(
+        replies(&rig.data, &rig.project)
+            .iter()
+            .any(|reply| reply.contains("write=ok"))
+    );
+    if linked {
+        let list = git(&rig.repo, &["worktree", "list", "--porcelain", "-z"]);
+        assert!(list.contains(registered.to_str().unwrap()));
+    }
+    assert!(new.join(".git").is_dir());
+    assert!(
+        replies(&rig.data, &rig.project)
+            .iter()
+            .any(|reply| reply.contains("git=ok"))
+    );
+}
+
+#[test]
+fn real_iso_freshnew_two_turns_one_worker_publish_once() {
+    fresh_turn(false, false);
+}
+
+#[test]
+fn real_iso_freshnew_linked_seat_keeps_every_byte() {
+    fresh_turn(true, false);
+}
+
+#[test]
+fn real_iso_freshnew_closes_legacy_move_with_missing_seat_path() {
+    fresh_turn(true, true);
 }

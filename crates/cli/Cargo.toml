@@ -20,6 +20,9 @@ serde_json.workspace = true
 rustix.workspace = true
 libc = "=0.2.191"
 
+[build-dependencies]
+serde_json.workspace = true
+
 [dev-dependencies]
 wefton-host-state = { path = "../host-state" }
 wefton-testkit = { path = "../testkit" }

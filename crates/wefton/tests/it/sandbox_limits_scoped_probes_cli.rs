@@ -145,6 +145,7 @@ fn comm_of(pid: u32) -> String {
 #[test]
 fn real_iso_sandbox_limits_runtime_probes_run_in_scoped_sandboxes() {
     if cg::skip_unmapped_root() || !cg::real_scoped_bwrap_or_skip("runtime probe") {
+        eprintln!("SKIP: requires a usable user scope and mapped root");
         return;
     }
     struct KillOnDrop(Option<Child>);

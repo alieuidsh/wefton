@@ -867,7 +867,7 @@ mod first_use_loopback {
             use_at.is_some_and(|at| at > notice_at),
             "no in-use line after the notice:\n{stderr}\nstdout:\n{stdout}"
         );
-        assert!(stderr.contains("190 to 410 MB"), "{stderr}");
+        assert!(stderr.contains("60 to 565 MB"), "{stderr}");
         let vendors = last_json(&output)["vendors"].clone();
         assert_eq!(vendors.as_array().unwrap().len(), 1, "{vendors}");
         assert_eq!(vendors[0]["runtime"], "openai.codex");

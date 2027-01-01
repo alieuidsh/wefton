@@ -136,6 +136,7 @@ pub(crate) struct Agents {
     bindings: Mutex<Vec<ucr::UsageBinding>>,
     leader: Mutex<Option<String>>,
     worktree: Mutex<Option<String>>,
+    stored_worktree: bool,
     retire_on_lock: AtomicBool,
 
     changed_after_lock: Mutex<Option<(String, Option<String>)>>,
@@ -203,7 +204,10 @@ impl AgentService for Agents {
         row.insert("status".into(), JsonValue::String(self.status.lock().unwrap().clone()));
         row.insert("role".into(), JsonValue::String(self.role.lock().unwrap().clone()));
         row.insert("name".into(), JsonValue::String("fixture-name".into()));
-        if let Some(worktree) = self.worktree.lock().unwrap().clone() {
+        if self.stored_worktree {
+            let seat = self.state.project.get("agents", id)?.expect("fresh seat");
+            row.insert("worktree".into(), seat.fields["worktree"].clone());
+        } else if let Some(worktree) = self.worktree.lock().unwrap().clone() {
             row.insert("worktree".into(), JsonValue::String(worktree));
         }
         if id == "engineer1" { row.insert("modelId".into(), JsonValue::String("model1".into())); }
@@ -969,12 +973,17 @@ fn build_rig_impl_with_l1(
     });
     let clock = Arc::new(FixedClock::default());
     let (mut state_inputs, mut execution, state, fs, fixture_cleanup) = match &fresh {
-        Some(_) => {
+        Some((_, tree)) => {
             let fs = Arc::new(adapters::InputFake::default());
             let (state_inputs, execution, state, fixture_cleanup) = adapters::inputs_with_ports(
                 clock.clone(),
                 transport.clone(),
-                Arc::new(adapters::RealFs),
+                Arc::new(
+                    wefton_host_state::fs_boundary::host_filesystem_adapter(
+                        std::path::Path::new(tree).parent().unwrap(),
+                    )
+                    .unwrap(),
+                ),
                 Arc::new(adapters::RealGitRun),
             );
             (state_inputs, execution, state, fs, fixture_cleanup)
@@ -1040,13 +1049,29 @@ fn build_rig_impl_with_l1(
         bindings: Mutex::new(vec![]),
         leader: Mutex::new(None),
         worktree: Mutex::new(None),
+        stored_worktree: fresh.is_some(),
         retire_on_lock: AtomicBool::new(false),
         changed_after_lock: Mutex::new(None),
         stored_model: Mutex::default(),
     });
     if let Some((repo, tree)) = fresh {
         *owner.repo.lock().unwrap() = Some(repo);
-        *agents.inner.worktree.lock().unwrap() = tree;
+        state
+            .project
+            .insert(
+                "agents",
+                &InsertRecord {
+                    id: "a1".into(),
+                    fields: [
+                        ("projectId".into(), JsonValue::String("p1".into())),
+                        ("role".into(), JsonValue::String("worker".into())),
+                        ("worktree".into(), JsonValue::String(tree)),
+                        ("branch".into(), JsonValue::String("agent-branch".into())),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
     }
     let recovery = Arc::new(Recovery::default());
     let (message_recovery, _production_recovery) = bound_message_recovery(

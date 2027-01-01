@@ -2041,12 +2041,7 @@ fn real_iso_leadflow_next_audience() {
 
 #[test]
 fn real_iso_daemon_status_line_distinguishes_round_intervals() {
-    // The 3s hold-absence windows in the rehearsal/review_waits tests are
-    // valid only if the daemon runs 0.5s rounds; their "same live daemon"
-    // bracket compares `runner status` Daemon lines. Those lines must
-    // distinguish a 10s daemon from a 0.5s one, or the bracket passes
-    // while a window covers no round at all. (No turns run here, so no
-    // sandbox is needed.)
+    // A different pid or round count alone cannot prove the interval was reported.
     if crate::harness::sandbox_skip::skip_unmapped_root() {
         return;
     }
@@ -2123,20 +2118,11 @@ fn real_iso_daemon_status_line_distinguishes_round_intervals() {
         "final stop: {}",
         stopped.stderr_str()
     );
-    let strip_pid = |line: &str| -> String {
-        let mut out = line.to_string();
-        if let Some(at) = out.find("\"pid\":") {
-            let rest = &out[at + 6..];
-            let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-            out.replace_range(at + 6..at + 6 + digits, "*");
-        }
-        out
-    };
-    assert_ne!(
-        strip_pid(&ten),
-        strip_pid(&half),
-        "Daemon line hides the round interval (10s vs 0.5s look the same): ten={ten:?} half={half:?}"
-    );
+    for (line, expected_ms) in [(ten, 10_000), (half, 500)] {
+        let (_, payload) = line.split_once(": ").expect("daemon label");
+        let daemon: Value = serde_json::from_str(payload).expect("daemon fields");
+        assert_eq!(daemon["interval_ms"], expected_ms, "{line}");
+    }
 }
 
 #[test]

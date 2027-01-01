@@ -307,6 +307,21 @@ replay_job!(
     "python3"
 );
 replay_job!(
+    real_iso_desktop_batch_missing_operands,
+    "Woperands",
+    "python3"
+);
+replay_job!(real_iso_desktop_choices_stay_in_scope, "Wscope", "python3");
+replay_job!(real_iso_desktop_menu_stays_in_scope, "Wmenu", "python3");
+replay_job!(real_iso_desktop_point_needs_window, "Wmiss", "python3");
+replay_job!(real_iso_desktop_point_after_tab, "Wpoint", "python3");
+replay_job!(real_iso_desktop_utf8_window_title, "Wtitle", "python3");
+replay_job!(
+    real_iso_desktop_insert_inside_same_text,
+    "Winsert",
+    "python3"
+);
+replay_job!(
     real_iso_desktop_plain_first_activates_with_no_command,
     "Wlazy",
     "python3"

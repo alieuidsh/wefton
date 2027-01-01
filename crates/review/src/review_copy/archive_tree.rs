@@ -43,13 +43,20 @@ pub(super) fn resolve_commit_link(
     target: &Path,
     src_root: &Path,
 ) -> Option<(String, bool)> {
-    let mut candidate = resolve_link_target(src_root, link_dir, target)?;
+    let resolve = |parent: &str, path: &Path| {
+        let (candidate, crossed) = resolve_link_target(src_root, parent, path)?;
+        crossed
+            .iter()
+            .all(|dir| dirs.contains(dir))
+            .then_some(candidate)
+    };
+    let mut candidate = resolve(link_dir, target)?;
     for _ in 0..MAX_SYMLINK_HOPS {
         if candidate.split('/').any(|part| part == ".git") {
             return None;
         }
         if let Some(next) = links.get(&candidate) {
-            candidate = resolve_link_target(src_root, &parent_of(&candidate), Path::new(next))?;
+            candidate = resolve(&parent_of(&candidate), Path::new(next))?;
             continue;
         }
         let parts: Vec<&str> = candidate.split('/').collect();
@@ -60,7 +67,7 @@ pub(super) fn resolve_commit_link(
                 continue;
             };
             let rest = parts[index + 1..].join("/");
-            let resolved = resolve_link_target(src_root, &parent_of(&prefix), Path::new(next))?;
+            let resolved = resolve(&parent_of(&prefix), Path::new(next))?;
             candidate = if rest.is_empty() {
                 resolved
             } else {
@@ -128,6 +135,7 @@ pub(crate) fn materialize(
     oid: Option<&str>,
     instructions: &BaseInstructions,
     trust: &crate::review_repo::ReviewRepo,
+    omitted: &std::cell::Cell<wefton_contracts::review_wait::HiddenFact>,
 ) -> Result<(u64, Vec<String>, Option<String>, from_git::Reservation), WeftonError> {
     let runner = copies._git.clone().ok_or_else(no_git_runner)?;
     if !has_git_dir(fs, &request.worktree) {
@@ -147,7 +155,7 @@ pub(crate) fn materialize(
                    read: &mut wefton_execution_ports::process::GitReader<'_>| {
         streamed(runner.as_ref(), trust, args, input, read, &whose)
     };
-    let (copied, skipped, reservation) = from_git::copy_commit(
+    let (copied, skipped, withheld, reservation) = from_git::copy_commit(
         fs,
         &mut git,
         &from_git::Commit {
@@ -158,7 +166,9 @@ pub(crate) fn materialize(
         destination,
         request.max_bytes,
         Some(instructions),
+        false,
     )?;
+    omitted.set(super::omit_sample(&withheld));
     Ok((copied, skipped, Some(commit), reservation))
 }
 
@@ -170,6 +180,7 @@ pub(crate) fn materialize_windows_candidate(
     destination: (&Path, &EntryIdentity),
     (data_dir, max_bytes): (&Path, u64),
     instructions: &BaseInstructions,
+    omitted: &std::cell::Cell<wefton_contracts::review_wait::HiddenFact>,
 ) -> Result<(u64, Vec<String>, Option<String>, from_git::Reservation), WeftonError> {
     candidate.require_tip(&repo.resolve_ref()?)?;
     let mut git = |args: &[&str],
@@ -185,7 +196,7 @@ pub(crate) fn materialize_windows_candidate(
         let out = repo.instruction_git(args, input.as_deref())?;
         read(&mut out.as_slice())
     };
-    let (copied, skipped, reservation) = from_git::copy_commit(
+    let (copied, skipped, withheld, reservation) = from_git::copy_commit(
         fs,
         &mut git,
         &from_git::Commit {
@@ -196,8 +207,10 @@ pub(crate) fn materialize_windows_candidate(
         destination,
         max_bytes,
         Some(instructions),
+        false,
     )?;
     candidate.require_tip(&repo.resolve_ref()?)?;
+    omitted.set(super::omit_sample(&withheld));
     Ok((copied, skipped, Some(candidate.tip.into()), reservation))
 }
 

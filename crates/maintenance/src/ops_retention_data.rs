@@ -75,7 +75,7 @@ pub struct DataRetentionRequest {
     pub now: std::time::SystemTime,
 }
 
-fn retention_busy(
+pub(crate) fn retention_busy(
     store: &dyn wefton_state_ports::store::StorePort,
     project: &str,
     agent: &str,

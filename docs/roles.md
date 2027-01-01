@@ -32,7 +32,7 @@ Finding the files and dependencies is the worker's job. The worker prompt requir
 
 Trust model of the actor: `--actor human:<name>` is the local user's own statement, not a verified identity. The data folder is owner-only, so whoever runs wefton against it is its owner and may act as any human name; the name is recorded for the audit trail, not checked. The runner acts as `human:runner` when no actor is given, on Linux and Windows alike. A leader agent asks, reads or stops the project's runner and retires seats only while it holds the project's live leader lease (`crates/agents/src/agent_registry.rs:live_lease_holder`); a leader without it is refused, never treated as a human.
 
-The leader agent is the project's top authority: wherever a person may act, the leader that holds the live lease may act too (`crates/policy-rules/src/lead.rs:may_lead`), except what only a person has — typing a password or second factor, pasting a secret, signing a release list. Irreversible acts (wiping data, uninstalling, handing the leadership to an agent for the first time) need an explicit confirmation argument naming the thing.
+The leader agent is the project's top authority: wherever a person may act, the leader that holds the live lease may act too (`crates/policy-rules/src/lead.rs:may_lead`), except what only a person has — typing a password or second factor, or pasting a secret. The [runtime list workflow](runtime-list-signing.md) signs the list on `main`. Irreversible acts (wiping data, uninstalling, handing the leadership to an agent for the first time) need an explicit confirmation argument naming the thing.
 
 ## Linux seat limits
 

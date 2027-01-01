@@ -1,5 +1,6 @@
 use super::{GroupEntry, WindowsState};
 
+#[cfg(any(target_os = "linux", windows))]
 #[path = "../message_command.rs"]
 pub mod message_command;
 #[cfg(any(target_os = "linux", windows))]
@@ -25,5 +26,25 @@ pub(super) fn entry() -> GroupEntry {
         linux,
         windows,
         windows_state: WindowsState::Native,
+    }
+}
+
+// Both normal test hosts enable every module. Check the declarations
+// too, since the dispatcher needs both siblings on every compilation
+// target where it is present.
+#[test]
+fn message_modules_share_the_same_targets() {
+    let declarations = include_str!("message.rs")
+        .split("pub(super) fn entry")
+        .next()
+        .unwrap();
+    for module in ["message_command", "message_resend", "message_send"] {
+        let name = format!("mod {module}");
+        let (before, _) = declarations.split_once(&name).unwrap();
+        let attributes = before.rsplit(';').next().unwrap();
+        assert!(
+            attributes.contains(r#"#[cfg(any(target_os = "linux", windows))]"#),
+            "{module}"
+        );
     }
 }

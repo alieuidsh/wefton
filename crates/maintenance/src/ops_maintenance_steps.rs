@@ -447,7 +447,9 @@ impl MaintenanceStep for CleanupRetryStep {
                 let kept: Vec<JsonValue> = result
                     .removed
                     .iter()
-                    .flat_map(|removed| removed.kept.iter().cloned())
+                    .flat_map(|removed| removed.kept.iter())
+                    .chain(&result.failed_kept)
+                    .cloned()
                     .map(JsonValue::String)
                     .collect();
                 if !kept.is_empty() {

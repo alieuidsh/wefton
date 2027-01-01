@@ -202,6 +202,7 @@ fn recorded_fail(fields: &std::collections::BTreeMap<String, JsonValue>) -> Opti
         .then(|| tip.to_ascii_lowercase())
 }
 
+// gitrepo-reviewed: seat_repo_for_verify
 fn seat_repo_for_verify(
     state: &dyn wefton_state_ports::store::StatePorts,
     project: &str,
@@ -263,13 +264,17 @@ pub(super) fn verify_exact_tip(
         .get("projects", &project)?
         .and_then(|mut row| row.fields.remove("policy"))
         .unwrap_or(JsonValue::Null);
-    required_checks::require(&policy, &current.fields, &project)?;
+    wefton_messages::task_lifecycle::require_report_checks(store, &policy, &current, &project)?;
     let promotion_hold = required_checks::not_run_here_promotion_hold(&policy, &current.fields);
     let failed_tip = recorded_fail(&current.fields);
     #[cfg(windows)]
     let freshness = verify_windows_candidate(state, store, &project, current, &request.actor)?;
     #[cfg(not(windows))]
-    let freshness = {
+    let freshness = if let Some(tip) =
+        wefton_messages::task_lifecycle::fixed_review_tip(store, &current)?
+    {
+        wefton_feature_ports::review_freshness::compare(&current.fields, Some(tip))
+    } else {
         use crate::review_assign::lifecycle::{string, worker_worktree};
         let mut current = current;
         let agent = match string(&current.fields, "assignee") {

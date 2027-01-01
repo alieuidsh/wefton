@@ -18,26 +18,46 @@ const GATED_TEST_VARS: &[&str] = &[
     "WEFTON_OPENVINO_LIB",
 ];
 
-fn binary_bytes() -> Vec<u8> {
-    std::fs::read(env!("CARGO_BIN_EXE_wefton")).expect("built wefton binary reads")
-}
+#[cfg(not(feature = "test-runtime"))]
+fn named_switches(bytes: &[u8]) -> Vec<&'static str> {
+    use std::io::BufRead as _;
 
-fn haystack_contains(haystack: &[u8], needle: &str) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle.as_bytes())
+    // Search raw bytes, including strings embedded in non-UTF-8 sections.
+    // skip_until uses the standard library's byte search even in debug builds.
+    let mut found = Vec::new();
+    for &var in GATED_TEST_VARS {
+        let (&first, rest) = var.as_bytes().split_first().unwrap();
+        let mut input = bytes;
+        while input.skip_until(first).unwrap() != 0 {
+            if input.starts_with(rest) {
+                found.push(var);
+                break;
+            }
+        }
+    }
+    found
 }
 
 #[cfg(not(feature = "test-runtime"))]
 #[test]
 fn plain_binary_names_no_test_switch() {
-    let bytes = binary_bytes();
-    let mut found = Vec::new();
-    for var in GATED_TEST_VARS {
-        if haystack_contains(&bytes, var) {
-            found.push(var.to_string());
-        }
+    use std::io::Read as _;
+
+    // Also exercise hits at the last possible offset, after a false prefix.
+    for &var in GATED_TEST_VARS {
+        let mut planted = b"\xffW".to_vec();
+        planted.extend_from_slice(var.as_bytes());
+        assert_eq!(named_switches(&planted), [var]);
     }
+    const MAX_BYTES: u64 = 512 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(env!("CARGO_BIN_EXE_wefton"))
+        .unwrap()
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .expect("built wefton binary reads");
+    assert!(bytes.len() as u64 <= MAX_BYTES && !bytes.is_empty());
+    let found = named_switches(&bytes);
     // NOTE: no generic `WEFTON_TEST_*` check here. Dozens of older test
     // seams in product code still read that prefix ungated (runner_unit,
     // check_launch_linux, ...); gating them all is a later goal, listed

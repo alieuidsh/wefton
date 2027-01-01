@@ -105,6 +105,9 @@ pub enum CopyRemovalReason {
     StaleSweep,
 }
 
+/// Paths a copy left out; a review copy also keeps each path's true kind.
+pub(crate) type WithheldPaths = Vec<(String, Option<wefton_contracts::review_wait::HiddenKind>)>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateCopyRequest {
     pub data_dir: std::path::PathBuf,
@@ -125,6 +128,8 @@ pub struct ReviewCopy {
     pub skipped_symlinks: Vec<String>,
     /// The same links with their targets (`name\0target`), for the review request.
     pub left_out: Vec<String>,
+    /// Tracked files the copy left out, with the true kind of each and the true counts. Unknown for a re-read copy.
+    pub omitted: Option<wefton_contracts::review_wait::HiddenFact>,
     pub copied_bytes: u64,
     pub reviewer_agent_id: String,
     pub report_revision: u64,
@@ -186,6 +191,7 @@ impl ReviewCopies {
     /// Whose repository a git call in `seat` runs for: the seat plus the
     /// project record it verifies against; a row that names no repository keeps
     /// the old no-record road, plain git in the seat's folder.
+    // gitrepo-reviewed: seat_repo
     pub(crate) fn seat_repo(&self, seat: &std::path::Path) -> wefton_foundation::git_repo::GitRepo {
         let row = self
             ._state
@@ -281,6 +287,49 @@ fn too_large(max_bytes: u64, need: u64) -> WeftonError {
 pub(crate) struct CopyDisk<'a> {
     pub(crate) fs: &'a dyn FilesystemPort,
     pub(crate) dir: &'a Path,
+}
+
+// Ports without disk accounting opt out explicitly. A failed measurement
+// on a supported disk must not grant the copy unlimited space.
+fn copy_free_space(fs: &dyn FilesystemPort, dir: &Path) -> Result<Option<u64>, WeftonError> {
+    match fs.disk_space(dir) {
+        Ok((_, free)) => Ok(Some(free)),
+        Err(error) if error.code == ErrorCode::Unsupported => Ok(None),
+        Err(mut error) => {
+            error.message = format!(
+                "Cannot check free space for the review copy / 無法檢查審查副本的可用空間: {}",
+                error.message
+            );
+            Err(error)
+        }
+    }
+}
+
+impl CopyDisk<'_> {
+    // Keep the original diagnostics for ordinary directory and link
+    // failures. A rejected name needs the context of the copy entry.
+    fn path_error(&self, relative: &Path, error: WeftonError) -> WeftonError {
+        if matches!(error.details.get("reason"), Some(JsonValue::String(reason)) if reason == "EUNSAFE")
+        {
+            self.write_error(relative, error)
+        } else {
+            full_disk_instead(self.fs, self.dir, error)
+        }
+    }
+
+    fn write_error(&self, relative: &Path, error: WeftonError) -> WeftonError {
+        let name = relative.to_string_lossy();
+        let named = fail(
+            error.code,
+            format!(
+                "Review copy entry \"{}\" cannot be written: {} / 無法寫入審查副本項目",
+                name.escape_debug(),
+                error.message
+            ),
+            error.details.into_iter().collect(),
+        );
+        full_disk_instead(self.fs, self.dir, named)
+    }
 }
 
 fn no_space() -> WeftonError {
@@ -1605,8 +1654,9 @@ pub fn assigned_windows_review_copy(
     use crate::review_assign::lifecycle::task as task_record;
     let store = state.project_store(project)?;
     let row = task_record(store, project, task)?;
-    let candidate = archive_copy::WindowsReviewCandidate::from_report(project, &row)?;
-    if candidate.revision != revision {
+    let source = archive_copy::candidate_report(&row, |id| task_record(store, project, id))?;
+    let candidate = archive_copy::WindowsReviewCandidate::from_report(project, &source)?;
+    if crate::review_assign::lifecycle::unsigned(&row.fields, "reportRevision") != Some(revision) {
         return Err(changed_source());
     }
     let (request, copy) = windows_review_binding(&row, reviewer, Some(request))?;
@@ -1626,7 +1676,7 @@ pub fn assigned_windows_review_copy(
 /// and stored review copy. A report reviewed in parts binds each reviewer to
 /// the part it was assigned, named by its request; any other review binds to
 /// the task's single assignment. A request must identify exactly one copy.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn windows_review_binding(
     row: &StoredRecord,
     reviewer: &str,
@@ -1640,14 +1690,25 @@ fn windows_review_binding(
         return Ok((request.to_owned(), copy.clone()));
     }
     if let Some(parts) = crate::review::parts::parts_state(&row.fields) {
-        let mut assigned = parts
-            .parts
-            .into_iter()
-            .filter(|part| part.reviewer == reviewer);
-        let (Some(part), None) = (assigned.next(), assigned.next()) else {
-            return Err(changed_source());
+        // A reviewer can take another part after finishing the first.
+        // Keep a sole settled request replayable, but never guess between
+        // two open requests or two completed ones.
+        let mut assigned = parts.parts.iter().filter(|part| part.reviewer == reviewer);
+        let mut open = assigned
+            .clone()
+            .filter(|part| !parts.verdicts.contains_key(&part.part));
+        let part = match (open.next(), open.next()) {
+            (Some(part), None) => part,
+            (None, None) => match (assigned.next(), assigned.next()) {
+                (Some(part), None) => part,
+                _ => return Err(changed_source()),
+            },
+            _ => return Err(changed_source()),
         };
-        return Ok((part.request, part.copy.ok_or_else(changed_source)?));
+        return Ok((
+            part.request.clone(),
+            part.copy.clone().ok_or_else(changed_source)?,
+        ));
     }
     let bound = string(&row.fields, "reviewRequestMessageId").ok_or_else(changed_source)?;
     if string(&row.fields, "reviewerAgentId") != Some(reviewer) {
@@ -1655,6 +1716,44 @@ fn windows_review_binding(
     }
     let copy = row.fields.get("reviewCopy").ok_or_else(changed_source)?;
     Ok((bound.to_owned(), copy.clone()))
+}
+
+#[test]
+fn windows_record_infers_only_one_open_part_and_preserves_replay() {
+    use crate::review::parts::{insert_part, insert_verdict};
+    let mut row = StoredRecord {
+        id: "task".into(),
+        version: 1,
+        fields: BTreeMap::from([(
+            "reportRevision".into(),
+            JsonValue::Number(JsonNumber::Unsigned(1)),
+        )]),
+    };
+    let copy = |part| JsonValue::Object(BTreeMap::from([("dir".into(), s(part))]));
+    for part in ["one", "two"] {
+        insert_part(
+            &mut row.fields,
+            1,
+            part,
+            "area",
+            "rev",
+            part,
+            Some(&copy(part)),
+        )
+        .unwrap();
+    }
+    assert!(windows_review_binding(&row, "rev", None).is_err());
+    insert_verdict(&mut row.fields, "one", "PASS", "ok", "rev", "one");
+    assert_eq!(
+        windows_review_binding(&row, "rev", None).unwrap(),
+        ("two".into(), copy("two"))
+    );
+    assert_eq!(
+        windows_review_binding(&row, "rev", Some("one")).unwrap(),
+        ("one".into(), copy("one"))
+    );
+    insert_verdict(&mut row.fields, "two", "PASS", "ok", "rev", "two");
+    assert!(windows_review_binding(&row, "rev", None).is_err());
 }
 
 /// True when this reviewer's part already settled into the published review
@@ -1698,20 +1797,16 @@ fn validate_windows_review_copy(
     candidate: &archive_copy::WindowsReviewCandidate<'_>,
     repo: &dyn archive_copy::WindowsCandidateRepo,
 ) -> Result<ReviewCopy, WeftonError> {
-    if binding::reviewed_oid_for_copy(store, row, copy, reviewer, candidate.revision, request)?
-        .as_deref()
+    let revision = crate::review_assign::lifecycle::unsigned(&row.fields, "reportRevision")
+        .ok_or_else(changed_source)?;
+    if binding::reviewed_oid_for_copy(store, row, copy, reviewer, revision, request)?.as_deref()
         != Some(candidate.tip)
     {
         return Err(changed_source());
     }
     let copy = parse_stored_copy(copy)?;
-    let source = binding::verify_launch_binding(
-        state,
-        candidate.project,
-        candidate.task,
-        &copy,
-        Some(request),
-    )?;
+    let source =
+        binding::verify_launch_binding(state, candidate.project, &row.id, &copy, Some(request))?;
     if copy.isolation.directories.len() != 4
         || copy.isolation.directories[2].path != copy.dir
         || copy.isolation.directories[3].path != copy.tmp_dir
@@ -1752,7 +1847,8 @@ pub fn windows_review_settlement(
     use crate::review_assign::lifecycle::{string, task as task_record};
     let store = state.project_store(project)?;
     let row = task_record(store, project, task)?;
-    let candidate = archive_copy::WindowsReviewCandidate::from_report(project, &row)?;
+    let source = archive_copy::candidate_report(&row, |id| task_record(store, project, id))?;
+    let candidate = archive_copy::WindowsReviewCandidate::from_report(project, &source)?;
     let (request, copy) = windows_review_binding(&row, reviewer, expected_request)?;
     let repo = archive_copy::open_windows_candidate_repo(state, &candidate)?;
     let recorded = store.get(
@@ -1763,7 +1859,7 @@ pub fn windows_review_settlement(
         if string(&recorded.fields, "reviewedOid") != Some(candidate.tip)
             || string(&recorded.fields, "reviewer_agent_id") != Some(reviewer)
             || crate::review_assign::lifecycle::unsigned(&recorded.fields, "report_revision")
-                != Some(candidate.revision)
+                != crate::review_assign::lifecycle::unsigned(&row.fields, "reportRevision")
         {
             return Err(changed_source());
         }
@@ -1805,6 +1901,9 @@ mod full_disk_tests {
 
     impl FilesystemPort for Space {
         fn disk_space(&self, _path: &std::path::Path) -> Result<(u64, u64), WeftonError> {
+            if self.0 == Some(u64::MAX) {
+                return Err(other());
+            }
             self.0
                 .map(|free| (u64::MAX / 2, free))
                 .ok_or_else(|| super::fail(ErrorCode::Unsupported, "no space".into(), Vec::new()))
@@ -1891,6 +1990,62 @@ mod full_disk_tests {
         match error.details.get("reason") {
             Some(JsonValue::String(reason)) => Some(reason),
             _ => None,
+        }
+    }
+
+    #[test]
+    fn a_failed_disk_measurement_does_not_grant_unlimited_room() {
+        let dir = std::path::Path::new(".");
+        let error = super::copy_free_space(&Space(Some(u64::MAX)), dir).unwrap_err();
+        assert_eq!(error.code, ErrorCode::IoError);
+        assert!(error.message.contains("denied"));
+        assert_eq!(super::copy_free_space(&Space(None), dir).unwrap(), None);
+        assert_eq!(
+            super::copy_free_space(&Space(Some(7)), dir).unwrap(),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn copy_write_failure_keeps_the_cause_and_disk_classification() {
+        let disk = super::CopyDisk {
+            fs: &Space(Some(1 << 30)),
+            dir: std::path::Path::new("."),
+        };
+        for what in [
+            super::DESCRIPTOR_NAME,
+            super::base_manifest::BASE_MANIFEST_NAME,
+        ] {
+            let map = |error| disk.write_error(std::path::Path::new(what), error);
+            let error = map(failed("source_changed"));
+            assert_eq!(reason_of(&error), Some("source_changed"));
+            assert!(error.message.contains(what) && error.message.contains("fill failed"));
+            assert_eq!(
+                reason_of(&map(failed("disk_full"))),
+                Some("review_copy_no_space")
+            );
+        }
+    }
+
+    #[test]
+    fn copy_write_errors_keep_the_name_and_original_reason_after_cleanup() {
+        let disk = super::CopyDisk {
+            fs: &Space(Some(1 << 30)),
+            dir: std::path::Path::new("."),
+        };
+        for name in [
+            super::DESCRIPTOR_NAME,
+            super::base_manifest::BASE_MANIFEST_NAME,
+            "dir",
+            "link",
+        ] {
+            let path = std::path::Path::new(name);
+            let full = disk.write_error(path, failed("disk_full"));
+            assert_eq!(reason_of(&full), Some("review_copy_no_space"));
+            let error = disk.write_error(path, failed("original_reason"));
+            assert_eq!(reason_of(&error), Some("original_reason"));
+            assert_eq!(error.code, ErrorCode::LimitExceeded);
+            assert!(error.message.contains(name) && error.message.contains("fill failed"));
         }
     }
 

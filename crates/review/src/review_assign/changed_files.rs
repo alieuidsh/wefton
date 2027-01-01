@@ -449,6 +449,10 @@ fn filtered_patch(
         let mut args = Vec::new();
         if extra.contains(&"-U0") || extra.contains(&"-U3") {
             args.extend(["-c", "core.quotepath=false"]);
+            // Like the worker patch, let Git recognize binaries from content
+            // without allowing repository attributes to suppress text.
+            #[cfg(not(windows))]
+            args.extend(["-c", crate::review_repo::ATTR_TREE_SETTING]);
         }
         args.extend(["diff", "--no-renames"]);
         args.extend_from_slice(extra);
@@ -715,6 +719,18 @@ impl PreparedChanges {
         row.fields.remove("diffText");
         if let Some(text) = self.render_packet(head, &list) {
             row.fields.insert("diffText".into(), text);
+        }
+        // The stored fact; each text makes its sentence from it when built.
+        // A re-read copy knows nothing, so it leaves the fact alone.
+        if let Some(fact) = &copy.omitted {
+            row.fields
+                .remove(wefton_contracts::review_wait::OMITTED_FILES_FIELD);
+            if fact.total > 0 {
+                row.fields.insert(
+                    wefton_contracts::review_wait::OMITTED_FILES_FIELD.into(),
+                    fact.to_json(),
+                );
+            }
         }
         let key = wefton_contracts::review_wait::UNREVIEWED_FILES_FIELD;
         row.fields.remove(key);

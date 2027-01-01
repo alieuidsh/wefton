@@ -108,6 +108,40 @@ fn usage_stderr(lang: Option<&str>, args: &[&str]) -> String {
 }
 
 #[test]
+fn leading_option_examples_run_and_keep_the_data_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let data = root.join("小明's data");
+    std::fs::create_dir(&data).unwrap();
+    for (lang, marker) in [("en", "for example: "), ("zh-TW", "例如：")] {
+        for args in [
+            &["--data-dir", data.to_str().unwrap(), "status"][..],
+            &["--project", "demo", "runner", "status"],
+            &["--actor", "human:op", "task", "list"],
+            &["--unknown", "version"],
+        ] {
+            let stderr = usage_stderr(Some(lang), args);
+            let example = stderr.lines().next().unwrap().split_once(marker).unwrap().1;
+            let words = shlex::split(example).unwrap();
+            assert_eq!(words[0], "wefton", "{stderr}");
+            if args[0] == "--data-dir" {
+                assert!(words.windows(2).any(|pair| pair == &args[..2]), "{stderr}");
+            }
+            let mut command = harness::ext::wefton_command();
+            command
+                .args(&words[1..])
+                .env("HOME", &root)
+                .env("WEFTON_DATA_DIR", &data)
+                .env("WEFTON_LANG", lang);
+            let output =
+                harness::ext::run_command_timeout(&mut command, std::time::Duration::from_secs(15))
+                    .unwrap();
+            assert!(output.status.success(), "{example}: {output:?}");
+        }
+    }
+}
+
+#[test]
 fn usage_refusal_is_chinese_under_zh_tw() {
     let stderr = usage_stderr(Some("zh-TW"), &["--bogusflag-zh"]);
     assert!(stderr.contains("必須放在指令詞之後"), "{stderr}");

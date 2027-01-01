@@ -30,6 +30,7 @@ min_wefton = "0.1.0"
 [review]
 mode = "standard"            # standard | t3-only | off
 max_rework_rounds = 3        # 0 to 20
+second_look_percent = 0      # 0 to 100, one extra review per sampled PASS
 confirm_repair = true        # ask the original worker to confirm a reviewer repair
 repair_files = 3             # 0 to 100 existing files
 repair_lines = 60            # 0 to 5000 added or deleted lines, excluding test files
@@ -55,6 +56,18 @@ per rule. Run `wefton mod check my-mod` to check the assembled roles.
 - Set the rework limit (`max_rework_rounds`, 0 to 20). Review stays
   `standard` unless setup or the project explicitly selects `t3-only`
   or `off`. A mod can declare a preferred mode but cannot reduce review.
+- Sample PASS verdicts with `second_look_percent`. The default is 0, including
+  projects saved without this field. The same task ID draws the same sample
+  after restart. The project setting `review.second_look_percent` overrides
+  the mod. Set it to 0 to stop. Review mode `off` also disables sampling.
+  Each sample costs one additional review. The runner uses a free independent
+  reviewer, preferring another vendor, then another model. It skips unavailable
+  seats and closes unfinished samples after 15 minutes. Delivery proceeds
+  while the reviewer checks the same commit in a fresh conversation.
+  `wefton optimize stats --project <id>` shows agreement, misses and extra
+  weighted tokens by original reviewer model. Missing usage is unknown.
+  A FAIL sends the leader the findings. Only the leader decides whether
+  to return the original task before promotion.
 - Set the reviewer repair file and line limits (`repair_files` and
   `repair_lines`) and whether the original worker confirms the repair
   (`confirm_repair`). The built-in defaults are 3 files, 60 lines and
@@ -97,7 +110,7 @@ limits and confirmation come from the task's recorded mod. `status` and
    Replace `<id>` with the project ID. A human or the project's current
    leader can choose the mod. Use your own actor ID.
 5. List what is installed: `wefton mod list --project <id>`.
-6. To return to the built-in mod, run `wefton mod use builtin --project <id>`.
+6. To return to the built-in mod, run `wefton mod use builtin --project <id> --actor human:you`.
    To select a local folder named `builtin`, use `./builtin` instead.
 
 A task keeps the mod it started with until it ends, even when you choose

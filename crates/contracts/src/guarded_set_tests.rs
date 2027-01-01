@@ -63,6 +63,51 @@ fn what_stands_behind_a_link_is_read_at_the_place() {
 }
 
 #[test]
+fn converging_folder_links_keep_both_names_of_a_nested_link() {
+    let set = found(&[
+        (".github", "->a"),
+        ("a/instructions", "->../b"),
+        ("a/other", "->../b"),
+        ("b/guide.md", "->../c/guide.md"),
+        ("c/guide.md", "base"),
+    ]);
+    let names = set.read_as("c/guide.md");
+    assert_eq!(
+        names,
+        [
+            ".github/instructions/guide.md".into(),
+            ".github/other/guide.md".into()
+        ]
+        .into()
+    );
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| crate::review_wait::is_instruction_path(name))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn nested_folder_aliases_stop_at_the_link_limit() {
+    let mut entries = Entries::from([(".github".into(), ("120000".into(), "d0".into()))]);
+    for index in 0..MAX_HOPS {
+        entries.insert(
+            format!("d{index}/next"),
+            ("120000".into(), format!("../d{}", index + 1)),
+        );
+    }
+    let mut commit = Commit {
+        entries,
+        blob: &|oid| Some(oid.as_bytes().to_vec()),
+    };
+    assert!(guarded_set(&mut commit, &counts).is_none());
+    commit.entries.remove(&format!("d{}/next", MAX_HOPS - 1));
+    assert!(guarded_set(&mut commit, &counts).is_some());
+}
+
+#[test]
 fn a_link_to_the_root_a_circle_and_a_way_out_have_an_end() {
     let set = found(&[(".husky", "->."), ("src/a.rs", "x")]);
     assert_eq!(

@@ -97,6 +97,9 @@ struct BranchOutcome {
     removed_refs: Vec<String>,
 }
 
+// gitrepo-reviewed: run_for_project
+// The path comes from the project's record, is absolute and pinned
+// by checked_path, not from the content of a worktree.
 fn run_for_project(ctx: &StepContext<'_>, project_id: &str) -> Result<StepOutcome, WeftonError> {
     let services = ctx.coordinator;
     let projects = services.projects().projects().map_err(|_| {

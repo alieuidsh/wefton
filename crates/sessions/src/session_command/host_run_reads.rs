@@ -159,7 +159,39 @@ pub(super) fn latest_current_attempt_row(rows: &[StoredRecord]) -> Option<&Store
         .max_by(|a, b| (row_time(a), a.id.as_str()).cmp(&(row_time(b), b.id.as_str())))
 }
 
-pub fn project_run(
+// The answer and the native result commit together. The sweep removes the
+// checkpoint only after settlement, and may keep it longer for report work.
+// Check the receipt for this very turn, never an older reply to its request.
+fn delivery_pending(
+    store: &dyn StorePort,
+    run: &str,
+    native: &StoredRecord,
+) -> Result<bool, WeftonError> {
+    let Some(turn) = field_string(native, "turnId") else {
+        return Ok(false);
+    };
+    let Some(kept) = store.get(super::research_report::intent::COLLECTION, turn)? else {
+        return Ok(false);
+    };
+    if field_string(&kept, "runId") != Some(run)
+        || field_string(&kept, "agentId") != field_string(native, "agentId")
+        || field_string(&kept, "projectId") != field_string(native, "projectId")
+    {
+        return Ok(false);
+    }
+    let (Some(session), Some(message)) = (
+        field_string(&kept, "sessionId"),
+        field_string(&kept, "messageId"),
+    ) else {
+        return Ok(true);
+    };
+    Ok(!super::terminal_notice::settled_for_ids(
+        store, session, turn, message,
+    )?)
+}
+
+fn project_run(
+    store: &dyn StorePort,
     run_id: &str,
     rows: &[StoredRecord],
 ) -> Result<wefton_feature_ports::sessions::RunRecord, WeftonError> {
@@ -211,20 +243,29 @@ pub fn project_run(
     // An end-of-run close that could not be confirmed fails the run but does not
     // hold the seat: every sandbox starts with --unshare-pid and
     // --die-with-parent, so nothing inside it outlives the process that ran it.
-    let status =
-        if cleanup.is_some_and(|r| field_string(r, "result") == Some("cleanup_unconfirmed")) {
-            RunStatus::Failed
-        } else if let Some(result) = event_result {
-            match result {
-                "completed" => RunStatus::Done,
-                _ => RunStatus::Failed,
-            }
-        } else if terminal || iso.is_some_and(|r| field_string(r, "result") == Some("refused")) {
-            RunStatus::Failed
-        } else {
-            RunStatus::Running
-        };
-    let ended_at = if terminal {
+    let unconfirmed =
+        cleanup.is_some_and(|r| field_string(r, "result") == Some("cleanup_unconfirmed"));
+    let pending = match (delivery, native, event_result) {
+        (None, Some(row), Some("completed")) if !unconfirmed => {
+            delivery_pending(store, run_id, row)?
+        }
+        _ => false,
+    };
+    let status = if unconfirmed {
+        RunStatus::Failed
+    } else if pending {
+        RunStatus::Running
+    } else if let Some(result) = event_result {
+        match result {
+            "completed" => RunStatus::Done,
+            _ => RunStatus::Failed,
+        }
+    } else if terminal || iso.is_some_and(|r| field_string(r, "result") == Some("refused")) {
+        RunStatus::Failed
+    } else {
+        RunStatus::Running
+    };
+    let ended_at = if terminal && !pending {
         delivery
             .and_then(row_time)
             .or_else(|| cleanup.and_then(row_time))
@@ -245,13 +286,19 @@ pub fn project_run(
         .iter()
         .filter_map(|r| field_string(r, "turnId").map(str::to_string))
         .collect();
-    let reason_code = [delivery, native, iso, cleanup]
-        .into_iter()
-        .flatten()
-        .find_map(|r| match field_string(r, "reason") {
-            Some(v) if v != "none" => Some(v.to_string()),
-            _ => None,
-        });
+    let pending_reason = pending.then_some("reply_delivery_pending");
+    let event_result = pending_reason.or(event_result);
+    let reason_code = if let Some(reason) = pending_reason {
+        Some(reason.to_owned())
+    } else {
+        [delivery, native, iso, cleanup]
+            .into_iter()
+            .flatten()
+            .find_map(|r| match field_string(r, "reason") {
+                Some(v) if v != "none" => Some(v.to_string()),
+                _ => None,
+            })
+    };
     let failure_summary = if status == RunStatus::Failed {
         Some(RunFailureSummary {
             phase: event_phase.unwrap_or("run").to_string(),
@@ -363,7 +410,7 @@ pub fn read_run(
 ) -> Result<Option<wefton_feature_ports::sessions::RunRecord>, WeftonError> {
     let grouped = collect(store, Some(run_id))?;
     match grouped.get(run_id) {
-        Some(rows) => Ok(Some(project_run(run_id, rows)?)),
+        Some(rows) => Ok(Some(project_run(store, run_id, rows)?)),
         None => Ok(None),
     }
 }
@@ -374,7 +421,7 @@ pub fn list_runs(
     let grouped = collect(store, None)?;
     let mut runs = Vec::new();
     for (run_id, rows) in &grouped {
-        runs.push(project_run(run_id, rows)?);
+        runs.push(project_run(store, run_id, rows)?);
     }
     runs.sort_by(|a, b| {
         (b.last_activity_at, b.run_id.clone()).cmp(&(a.last_activity_at, a.run_id.clone()))
@@ -400,7 +447,7 @@ pub fn run_durations_for(
             });
             continue;
         };
-        let record = project_run(run_id, rows)?;
+        let record = project_run(store, run_id, rows)?;
         let mut natives: Vec<&StoredRecord> = current_attempt_rows(rows)
             .into_iter()
             .filter(|r| field_string(r, "kind") == Some("native-rpc"))

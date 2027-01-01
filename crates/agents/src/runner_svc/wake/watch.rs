@@ -397,7 +397,7 @@ fn passes_by_itself(cause: &str) -> bool {
 
 /// One schedule for every retryable refusal, including an absent lease
 /// and an unreachable renewal service. Neither needs a configuration change.
-fn not_sent_pause_ms(cause: &str, tries: u64) -> u64 {
+pub(super) fn not_sent_pause_ms(cause: &str, tries: u64) -> u64 {
     if !passes_by_itself(cause) {
         return if tries >= NOT_SENT_SAME_LIMIT {
             NOT_SENT_CHANGE_MAX_MS
@@ -621,9 +621,10 @@ fn wake_event(
                 let fields = waiting_fields(
                     &watch.project_id,
                     &request.agent_id,
+                    &row,
                     WaitingReason::MessageFailed,
                     wefton_contracts::request::words(&request, None, None, None),
-                    now,
+                    None,
                 );
                 writes.push(match store.get(COLL_WAITING, &id)? {
                     Some(mut record) => {
@@ -658,7 +659,15 @@ fn mid_turn_disk_sentence(watch: &WatchRequest) -> Option<String> {
     if total == 0 || free > total {
         return None;
     }
-    let limits = super::project_retention_limits(watch.store.as_ref(), &watch.project_id);
+    // A turn already ran. Keep the default floor for classifying its exit
+    // if the project read fails, without silently trusting that fallback.
+    let limits = super::project_retention_limits(watch.store.as_ref(), &watch.project_id)
+        .unwrap_or_else(|| {
+            wefton_foundation::eprintln_clean!(
+                "Cannot read project disk limits. Checking the failed turn against defaults. / 無法讀取專案磁碟限制，使用預設值檢查失敗的回合。"
+            );
+            JsonValue::Object(BTreeMap::new())
+        });
     if !matches!(disk_level(total, free, &limits), DiskLevel::Floor) {
         return None;
     }
@@ -678,15 +687,17 @@ fn settle_child_result(
         return;
     }
     let store = watch.store.store();
-    let state = match store.get(COLL_MESSAGES, &done.message_id) {
-        Ok(Some(row)) => text_field(&row, "delivery_state"),
+    let message = match store.get(COLL_MESSAGES, &done.message_id) {
+        Ok(Some(row)) => row,
         Ok(None) => return,
         Err(error) => {
             wefton_foundation::eprintln_clean!("cannot read wake request: {:?}", error);
             return;
         }
     };
-    if done.end == TurnEnd::Completed || state.as_deref() != Some("QUEUED") {
+    if done.end == TurnEnd::Completed
+        || text_field(&message, "delivery_state").as_deref() != Some("QUEUED")
+    {
         return;
     }
     // Never release or count a wake failure for a request already `Held`
@@ -710,11 +721,12 @@ fn settle_child_result(
                 .unwrap_or("wefton login codex");
             let _ = record_waiting(
                 store,
-                watch.clock.as_ref(),
                 &watch.project_id,
                 &done.agent_id,
+                &message,
                 WaitingReason::SignInRequired,
                 format!("Sign in with: {cmd}"),
+                None,
             );
         }
         return;
@@ -727,11 +739,12 @@ fn settle_child_result(
     if let Some(sentence) = mid_turn_disk_sentence(watch) {
         let _ = record_waiting(
             store,
-            watch.clock.as_ref(),
             &watch.project_id,
             &done.agent_id,
+            &message,
             WaitingReason::LowDisk,
             sentence,
+            None,
         );
         return;
     }
@@ -754,7 +767,7 @@ fn settle_child_result(
         return;
     }
     if outcome == Some(InterruptedMessage::EarlyEnd) {
-        note_not_sent(watch, done, now);
+        note_not_sent(watch, done, &message, now);
         return;
     }
     let refused = done.end == TurnEnd::NotSent && done.refused_for_good;
@@ -778,7 +791,7 @@ fn settle_child_result(
             wefton_foundation::eprintln_clean!("wake release failed: {:?}", error);
             return;
         }
-        note_not_sent(watch, done, now);
+        note_not_sent(watch, done, &message, now);
         return;
     }
     if done.end == TurnEnd::NotSent {
@@ -897,7 +910,7 @@ pub(super) fn retry_words(cause: &str, until: u64) -> String {
 
 /// Nothing reached the model: the refusal is shown, nothing is counted, and a
 /// refusal that repeats waits longer each time.
-fn note_not_sent(watch: &WatchRequest, done: &ChildDone, now: u64) {
+fn note_not_sent(watch: &WatchRequest, done: &ChildDone, message: &StoredRecord, now: u64) {
     let store = watch.store.store();
     let record = store.get(COLL_WAKE_PAUSES, &done.message_id).ok().flatten();
     let cause = done
@@ -933,14 +946,6 @@ fn note_not_sent(watch: &WatchRequest, done: &ChildDone, now: u64) {
             done.message_id, done.message_id
         )
     };
-    let _ = record_waiting(
-        store,
-        watch.clock.as_ref(),
-        &watch.project_id,
-        &done.agent_id,
-        WaitingReason::SpawnFailed,
-        display,
-    );
     let mut fields = BTreeMap::from([
         (
             "project_id".to_string(),
@@ -973,7 +978,19 @@ fn note_not_sent(watch: &WatchRequest, done: &ChildDone, now: u64) {
     for (key, value) in [("tries", tries), ("retry_after_ms", until)] {
         fields.insert(key.into(), JsonValue::Number(JsonNumber::Unsigned(value)));
     }
-    let _ = put_record(store, COLL_WAKE_PAUSES, &done.message_id, record, fields);
+    // Publish the deadline only after the pause that controls the retry.
+    // If status writing fails, the next round rebuilds it from that pause.
+    if put_record(store, COLL_WAKE_PAUSES, &done.message_id, record, fields) {
+        let _ = record_waiting(
+            store,
+            &watch.project_id,
+            &done.agent_id,
+            message,
+            WaitingReason::SpawnFailed,
+            display,
+            Some((now, until)),
+        );
+    }
 }
 
 impl ChildDone {
@@ -1180,9 +1197,9 @@ pub(super) fn fail_message(
         .arg(&done.message_id);
     record_waiting(
         store,
-        clock,
         project_id,
         &done.agent_id,
+        &message,
         WaitingReason::MessageFailed,
         format!(
             "message {} {ended_en}; marked FAILED with one BLOCKER to {}{}; retry with: {retry} / 訊息{ended_zh}，已標記並通知發送者；可使用 {retry} 重試",
@@ -1193,6 +1210,7 @@ pub(super) fn fail_message(
                 .map(|reason| format!(" — last error / 最後錯誤: {reason}"))
                 .unwrap_or_default(),
         ),
+        None,
     )?;
     forget()
 }
@@ -1301,7 +1319,7 @@ pub(super) fn redrive_goeson(
                         .is_some_and(|h| h.cause == "sign_in_required");
                 let mut clear_sign_in = false;
                 let event = if let Some(held) =
-                    super::super::seat_hold(runner, project_id, seat, &holds)?
+                    super::super::seat_hold(runner, project_id, seat, &holds, &Default::default())?
                 {
                     Event::Held(Hold {
                         cause: format!("{} ({})", held.class, held.pool),
@@ -1391,19 +1409,14 @@ pub(super) fn redrive_goeson(
 /// The agent's waiting row: why its message is not moving, shown by status.
 fn record_waiting(
     store: &dyn wefton_state_ports::store::StorePort,
-    clock: &dyn wefton_execution_ports::clock::ClockPort,
     project_id: &str,
     agent_id: &str,
+    message: &StoredRecord,
     reason: WaitingReason,
     error: String,
+    retry: Option<(u64, u64)>,
 ) -> Result<(), WeftonError> {
-    let refused_ms = clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
-        .unwrap_or(0);
-    let fields = waiting_fields(project_id, agent_id, reason, error, refused_ms);
+    let fields = waiting_fields(project_id, agent_id, message, reason, error, retry);
     let id = format!("{project_id}:{agent_id}");
     match store.get(COLL_WAITING, &id)? {
         Some(record) => {
@@ -1425,9 +1438,10 @@ fn record_waiting(
 fn waiting_fields(
     project_id: &str,
     agent_id: &str,
+    message: &StoredRecord,
     reason: WaitingReason,
     error: String,
-    refused_ms: u64,
+    retry: Option<(u64, u64)>,
 ) -> BTreeMap<String, JsonValue> {
     let mut fields = BTreeMap::from([
         (
@@ -1440,7 +1454,7 @@ fn waiting_fields(
         ),
         (
             "oldest_seq".to_string(),
-            JsonValue::Number(JsonNumber::Unsigned(0)),
+            JsonValue::Number(JsonNumber::Unsigned(u64_field(message, "seq", u64::MAX))),
         ),
         (
             "reason".to_string(),
@@ -1448,7 +1462,13 @@ fn waiting_fields(
         ),
         ("error".to_string(), JsonValue::String(error)),
     ]);
-    if refused_ms > 0 && matches!(reason, WaitingReason::SpawnFailed) {
+    if let Some((refused_ms, until_ms)) = retry {
+        if until_ms > refused_ms {
+            fields.insert(
+                "until_ms".into(),
+                JsonValue::Number(JsonNumber::Unsigned(until_ms)),
+            );
+        }
         fields.insert(
             "refused_ms".into(),
             JsonValue::Number(JsonNumber::Unsigned(refused_ms)),

@@ -454,6 +454,16 @@ pub fn set_due(
             "task belongs to another project / 任務屬於其他專案",
         ));
     }
+    if !wefton_state_ports::reminders::task_open(&row.fields) {
+        return Err(refuse_detail(
+            ErrorCode::Conflict,
+            format!(
+                "Task {task_id} is closed and cannot receive deadline reminders. / 任務 {task_id} 已關閉，無法接收到期提醒。"
+            ),
+            "reason",
+            JsonValue::String("task_due_closed".into()),
+        ));
+    }
     let now = wefton_foundation::deadline::unix_ms(tasks._clock.now())
         .ok_or_else(|| invalid("clock time is out of range"))?;
     let due = wefton_foundation::deadline::parse(when, now)?;
@@ -519,9 +529,18 @@ pub fn create_brief_task(
     require_leader_or_human(tasks, project, actor, "task.create")?;
     let _lock = project_lock(tasks, project)?;
     if let Some(id) = request_id {
-        let rows = tasks._state.store().list(TASKS, &|row| {
-            field_is(row, "projectId", project) && field_is(row, "createRequestId", id)
-        })?;
+        let wefton_state_ports::store::Bounded::Complete(rows) =
+            tasks._state.store().list_bounded(
+                TASKS,
+                &|row| field_is(row, "projectId", project) && field_is(row, "createRequestId", id),
+                1,
+                100_000,
+            )?
+        else {
+            return Err(invalid(
+                "task request id lookup limit / 任務請求編號查詢超過上限",
+            ));
+        };
         if let Some(row) = rows.first() {
             let task = decode_record(row)?;
             if task.brief_sha256.as_ref() != Some(&brief.sha256)
@@ -534,6 +553,24 @@ pub fn create_brief_task(
                     ErrorCode::Conflict,
                     format!(
                         "request id {id} already created a task with a different brief, tier, or due flag / 請求編號 {id} 已用不同的簡報、等級或到期旗標建立過任務"
+                    ),
+                    "reason",
+                    JsonValue::String("task_request_id_reused".into()),
+                ));
+            }
+            // Order is immaterial. A waiver removes its edge, so never
+            // promise that a retry will wait on an absent predecessor.
+            if task.dependencies.len() != request.dependencies.len()
+                || request
+                    .dependencies
+                    .iter()
+                    .any(|dep| !task.dependencies.contains(dep))
+            {
+                return Err(refuse_detail(
+                    ErrorCode::Conflict,
+                    format!(
+                        "Request id {id} belongs to task {task_id}, whose current dependencies differ. Check that task before retrying, especially after a waiver. / 請求編號 {id} 屬於任務 {task_id}，目前相依任務不同。請先確認該任務，尤其是已豁免前置任務時。",
+                        task_id = task.id,
                     ),
                     "reason",
                     JsonValue::String("task_request_id_reused".into()),
@@ -666,8 +703,8 @@ pub(super) fn create_task_for_directive(
 }
 mod close;
 mod report;
-pub use close::finish_resolution;
 pub(crate) use close::{check_pass, finish_answer};
+pub use close::{finish_resolution, fixed_review_tip, require_report_checks};
 pub(crate) fn project_check_policy(
     tasks: &TaskLifecycle,
     project: &str,
@@ -684,7 +721,7 @@ pub(crate) fn check_required(
     project: &str,
 ) -> Result<(), WeftonError> {
     let policy = project_check_policy(tasks, project)?;
-    wefton_feature_ports::required_checks::require(&policy, &stored.fields, project)
+    require_report_checks(tasks._state.store(), &policy, stored, project)
 }
 pub(super) use close::close_task_extra;
 pub(super) use report::{

@@ -59,6 +59,16 @@ const ALTERNATES_MAX_BYTES: usize = 1024 * 1024;
 /// The most lines the worker's alternates list may hold.
 const ALTERNATES_MAX_LINES: usize = 1024;
 
+/// A batch header is at most a full object id, " blob ", a u64 and LF.
+/// Missing delimiters must not turn the next blob into header bytes.
+pub(crate) fn read_blob_header(
+    reader: &mut impl std::io::BufRead,
+    header: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    use std::io::{BufRead, Read};
+    reader.take(64 + 6 + 20 + 1).read_until(b'\n', header)
+}
+
 fn fail(code: ErrorCode, message: String, reason: &str) -> WeftonError {
     let mut details = BTreeMap::new();
     details.insert("reason".to_string(), JsonValue::String(reason.to_string()));
@@ -800,13 +810,11 @@ impl ReviewRepo {
                 &["cat-file", "--batch", "--buffer"],
                 Some(&mut input),
                 &mut |out| {
-                    use std::io::{BufRead, Read};
+                    use std::io::Read;
                     let mut blobs = std::io::BufReader::with_capacity(64 * 1024, out);
                     for id in group {
                         let mut header = Vec::new();
-                        blobs
-                            .read_until(b'\n', &mut header)
-                            .map_err(|_| corrupt())?;
+                        read_blob_header(&mut blobs, &mut header).map_err(|_| corrupt())?;
                         if header.pop() != Some(b'\n') {
                             return Err(corrupt());
                         }
@@ -1090,6 +1098,13 @@ impl ReviewRepo {
                 if rel == b".git" || rel.starts_with(b".git/") {
                     continue;
                 }
+                // A checked-out gitlink is a directory. Never descend into
+                // it or stage it as a deleted regular file.
+                if tracked.get(&rel).is_some_and(|want| want.mode == "160000") {
+                    seen.insert(rel.clone());
+                    submodules.push(rel);
+                    continue;
+                }
                 if entry.kind == ListedKind::Directory {
                     if tracked.contains_key(&rel) {
                         // A directory where the commit has a file: deleted.
@@ -1104,11 +1119,6 @@ impl ReviewRepo {
                 let Some(want) = tracked.get(&rel) else {
                     continue;
                 };
-                if want.mode == "160000" {
-                    seen.insert(rel.clone());
-                    submodules.push(rel);
-                    continue;
-                }
                 seen.insert(rel.clone());
                 if entry.kind == ListedKind::Symlink {
                     let target = work
@@ -1208,11 +1218,11 @@ impl ReviewRepo {
                     &["cat-file", "--batch", "--buffer"],
                     Some(&mut input),
                     &mut |out| {
-                        use std::io::{BufRead, Read};
+                        use std::io::Read;
                         let mut blobs_in = std::io::BufReader::with_capacity(64 * 1024, out);
                         for id in &oids {
                             let mut header = Vec::new();
-                            if blobs_in.read_until(b'\n', &mut header).is_err()
+                            if read_blob_header(&mut blobs_in, &mut header).is_err()
                                 || header.pop() != Some(b'\n')
                             {
                                 return Err(unavailable("blob"));
@@ -1455,6 +1465,16 @@ mod review_repo_tests {
 
     fn oid(byte: u8) -> String {
         std::iter::repeat_n(char::from_digit(u32::from(byte % 16), 16).unwrap(), 40).collect()
+    }
+
+    #[test]
+    fn a_missing_batch_delimiter_cannot_consume_the_blob() {
+        let mut header = Vec::new();
+        let bytes = [b'x'; 4096];
+        let mut input = bytes.as_slice();
+        read_blob_header(&mut input, &mut header).unwrap();
+        assert_eq!(header.len(), 91);
+        assert_eq!(input.len(), bytes.len() - 91);
     }
 
     #[test]

@@ -346,6 +346,21 @@ fn fsw_link_creation_other_error_propagates() {
             .next()
             .is_none()
     );
+    NEXT_LINK_ERROR
+        .with(|slot| *slot.borrow_mut() = Some((ErrorCode::InvalidInput, "EUNSAFE".into())));
+    let rejected = create_review_copy(
+        &copies_of(&state),
+        &mkreq_bare(&data, &work, "fsw_io", "agent_r", 1, 1024 * 1024),
+    )
+    .expect_err("invalid link name rejected");
+    assert!(
+        rejected.message.contains("alias")
+            && rejected.message.contains("fake link creation failed")
+    );
+    assert_eq!(
+        rejected.details.get("reason"),
+        Some(&JsonValue::String("EUNSAFE".into()))
+    );
     rm(&data);
     rm(&work);
 }

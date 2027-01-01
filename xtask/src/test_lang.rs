@@ -6,6 +6,9 @@
 //! language, locale, time zone, home, XDG folders, umask and `WEFTON_*`
 //! variables of every child. (The check keeps its first name from when
 //! it covered the language alone; the starter it enforces pins the rest.)
+//! The scan covers Rust files under tests/ and files ending in tests.rs
+//! or _test.rs. Inline #[test] functions in other source files are outside
+//! the scan because it cannot separate test starts from production starts.
 //! It also runs the rule on long fixed sleeps in tests (`test_sleep`).
 
 use std::{io::Write, path::Path};
@@ -162,7 +165,10 @@ pub fn run_with_scan(args: &[String], scan: &crate::scan::Scan, out: &mut dyn Wr
         let _ = writeln!(out, "FAIL check-test-lang {place}");
     }
     if found.is_empty() {
-        let _ = writeln!(out, "PASS check-test-lang {checked} test files");
+        let _ = writeln!(
+            out,
+            "PASS check-test-lang {checked} test files (tests/, *tests.rs, *_test.rs). Review inline tests in other files separately."
+        );
         0
     } else {
         1
@@ -187,6 +193,9 @@ mod tests {
 
     #[test]
     fn a_hand_made_start_beside_the_product_program_is_found() {
+        assert!(super::is_test_file("crates/wefton/tests/it/a.rs"));
+        assert!(super::is_test_file("crates/wefton/src/a_tests.rs"));
+        assert!(!super::is_test_file("crates/wefton/src/main.rs"));
         let product = "env!(\"CARGO_BIN_EXE_wefton\")";
         let by_hand = format!("let bin = {product};\nCommand::new(bin);\n");
         assert_eq!(violations("crates/cli/tests/it/a.rs", &by_hand), [2]);
@@ -273,7 +282,15 @@ mod tests {
         let mut out = Vec::new();
         let args = ["--root".into(), dir.to_string_lossy().into_owned()];
         let rc = super::run_with(&args, &mut out);
+        let mixed = dir.join("crates/wefton/src/mixed.rs");
+        std::fs::create_dir_all(mixed.parent().unwrap()).unwrap();
+        std::fs::rename(&file, &mixed).unwrap();
+        let mut pass = Vec::new();
+        let pass_rc = super::run_with(&args, &mut pass);
         let _ = std::fs::remove_dir_all(&dir);
+        let pass = String::from_utf8(pass).unwrap();
+        assert_eq!(pass_rc, 0, "{pass}");
+        assert!(pass.contains("Review inline tests"), "{pass}");
         let text = String::from_utf8(out).unwrap();
         assert_eq!(rc, 1, "{text}");
         assert!(text.contains("bad.rs:1: start it with"), "{text}");

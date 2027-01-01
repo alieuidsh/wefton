@@ -122,8 +122,8 @@ def worker(turn, task):
     report = "TASK_REPORT %s: COMPLETE done tip=%s" % (task, git("rev-parse", "HEAD"))
     if "REHEARSE-MISPLACED" in turn and not asked_again:
         # A real turn often takes longer than one heartbeat. The test sets
-        # heartbeat_s=2, so 3 seconds still spans more than one heartbeat.
-        time.sleep(3)
+        # heartbeat_s=1, so 1.5 seconds still spans more than one heartbeat.
+        time.sleep(1.5)
         # And may leave a program that goes on writing after the answer; the
         # test looks that it is gone when the run is over.
         common = git("rev-parse", "--absolute-git-dir")
@@ -285,9 +285,14 @@ def by_command_dispatcher(task, seat, reviewer):
 def by_command_reviewer():
     must(False, "`pass` or `fail`", "review", "verdict", "perhaps", "--reason", "x")
     must(False, "", "dispatch", "decide", "--return", "x")
+    must(True, "recorded no verdict", "review", "verdict", "--probe")
+    must(True, "recorded: VERDICT PASS: test", "review", "verdict", "pass", "--reason", "test")
     say = ["review", "verdict", "pass", "--reason", "said by command"]
     must(True, "recorded: VERDICT PASS: said by command", *say, "--findings", "-",
          input="Finding: a.py:1 | nice | a finding from stdin\n")
+    must(False, "already decided", "review", "verdict", "fail", "--reason", "flip",
+         "--findings", "-", input="Finding: a.py:1 | must | IMPACT: crash | REPRO: run test | RESULT: exits 1\n")
+    must(False, "is empty", "review", "verdict", "pass", "--reason", " ")
     must(False, "already decided", "task", "ask", "may I?")
     return "VERDICT FAIL: the text says otherwise\n  CHECK marker: exit 0"
 

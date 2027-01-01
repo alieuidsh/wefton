@@ -241,7 +241,12 @@ fn active_audit_hold_inner(
 ) -> Result<Option<QuotaHold>, WeftonError> {
     let runtime = pool.runtime();
     let model = pool.model();
-    if let Some(hold) = super::defaults::error_hold(owner, project, agent, pool, now)? {
+    if let Some(hold) = super::defaults::error_hold(owner, project, agent, pool, now)?
+        // Admission clears per-account daily markers before picking a pool.
+        // A preview leaves them alone and evaluates today's count below.
+        && !(record_actor.is_none() && pool.account().is_some()
+            && hold.source == wefton_feature_ports::usage::QuotaHoldSource::Counted)
+    {
         return Ok(Some(hold));
     }
     let mut limited: BTreeMap<QuotaGroup, (String, Option<SystemTime>, u64)> = BTreeMap::new();
@@ -342,7 +347,9 @@ pub(crate) fn extra_plan_allowed(
         &snapshot.binding,
         &snapshot.health.latest_attempt.attempt_id,
     )?
-    .is_some_and(|(mode, used)| paid_room(snapshot, settings, now, &mode, used)))
+    .is_some_and(|(mode, used, current)| {
+        current && paid_room(snapshot, settings, now, &mode, used)
+    }))
 }
 
 fn paid_room(
@@ -350,7 +357,7 @@ fn paid_room(
     settings: &UsageSettings,
     now: SystemTime,
     mode: &str,
-    used: Option<u64>,
+    cents: u64,
 ) -> bool {
     let attempt = &snapshot.health.latest_attempt;
     attempt.status == ReadAttemptStatus::Success
@@ -358,7 +365,7 @@ fn paid_room(
             .duration_since(attempt.observed_at_utc)
             .is_ok_and(|age| age <= Duration::from_secs(15))
         && matches!(mode, "on" | "capped" | "unlimited")
-        && used.is_some_and(|cents| cents < u64::from(settings.extra_spend_cents.unwrap_or(0)))
+        && cents < u64::from(settings.extra_spend_cents.unwrap_or(0))
 }
 
 /// Explicit pay-as-you-go spending can reach the project's ceiling
@@ -376,7 +383,7 @@ fn extra_spend_hold(
     if pool.runtime() != "xai.grok" || pool.account().is_some() {
         return Ok(None);
     }
-    let Some((mode, Some(cents))) = crate::read_state::pay_as_you_go_for_attempt(
+    let Some((mode, cents, current)) = crate::read_state::pay_as_you_go_for_attempt(
         &owner._state,
         &snapshot.binding,
         &snapshot.health.latest_attempt.attempt_id,
@@ -386,7 +393,7 @@ fn extra_spend_hold(
     };
     if cents == 0
         || !wefton_usage_rules::answers::pay_as_you_go_is_on(&mode)
-        || paid_room(snapshot, settings, now, &mode, Some(cents))
+        || (current && paid_room(snapshot, settings, now, &mode, cents))
     {
         return Ok(None);
     }
@@ -497,6 +504,18 @@ fn saved_window_valid(
         || row.observed_at_utc > now
     {
         return false;
+    }
+    // Exhaustion can outlive the sample only in a durable hold. Never
+    // recreate that hold from an old cache after a clear or failed read.
+    if row.used_percent.is_some_and(|v| v >= 100.0)
+        || row.remaining_percent.is_some_and(|v| v <= 0.0)
+    {
+        return crate::read_state::reading_validity(
+            row,
+            &snapshot.health,
+            snapshot.effective_check_minutes,
+            now,
+        ) == ReadingValidity::Valid;
     }
     // A measured default window remains binding through a failed or
     // partial refresh until its reset or a better sample for that window.
@@ -632,7 +651,7 @@ fn known_exhausted_hold(
             runtime,
             &group,
             &row.quota.window,
-            row.reset_at_utc,
+            verdict.until,
             agent.unwrap_or("unknown"),
             wefton_feature_ports::usage::QuotaHoldSource::Reading,
         );
@@ -648,6 +667,12 @@ fn known_exhausted_hold(
             "Pool {runtime}#{pool} held, {} used {used}: {reason}",
             result.window
         );
+        if result.exhausted {
+            result.hint.push_str(&format!(
+                " {}",
+                crate::quota_note::hint(project, runtime, Some(row), now)
+            ));
+        }
         if let HoldReason::Paced { line } = verdict.reason {
             let reset = row.reset_at_utc.map_or_else(
                 || "unknown / 未知".into(),
@@ -898,7 +923,7 @@ pub(super) fn evaluate_for_admission(
         // Work goes on. The vendor's own refusal still holds the pool, and a
         // count of turns applies only where a person set one. An unlimited
         // account is never counted: it holds nothing.
-        if !crate::read_state::unlimited_answer(&owner._state, &binding).unwrap_or(false) {
+        if !crate::read_state::unlimited_answer(&owner._state, &binding, now).unwrap_or(false) {
             if let Some(limit) = fallback_limit {
                 return fallback::admit_counted(
                     owner,
@@ -992,14 +1017,13 @@ pub(super) fn evaluate(
     now: SystemTime,
 ) -> Result<Option<QuotaHold>, WeftonError> {
     let runtime = pool.runtime();
-    let model = pool.model();
     let limits = owner._services.effective_project_limits(project)?;
     let quota_enabled = super::quota_from_limits(&limits, false)?;
     if !quota_enabled {
         if !wefton_usage_rules::read_parse::has_source_family(runtime) {
             return Ok(None);
         }
-        return peek(owner, project, agent, runtime, model, now);
+        return peek(owner, project, agent, pool, now);
     }
     if let Some(result) = active_audit_hold(owner, project, agent, pool, actor, now)? {
         return Ok(Some(result));
@@ -1107,7 +1131,8 @@ pub(super) fn evaluate(
         return Ok(Some(hold));
     }
     // An unlimited account is never counted: it holds nothing.
-    let unlimited = crate::read_state::unlimited_answer(&owner._state, &binding).unwrap_or(false);
+    let unlimited =
+        crate::read_state::unlimited_answer(&owner._state, &binding, now).unwrap_or(false);
     if result.is_none()
         && !unlimited
         && let Some(limit) = settings.fallback_turns_per_day
@@ -1178,6 +1203,14 @@ pub(super) fn fresh_exhausted(
         agent.unwrap_or("unknown"),
         wefton_feature_ports::usage::QuotaHoldSource::Reading,
     );
+    let row = snapshot
+        .readings
+        .iter()
+        .find(|r| r.quota.window == last.window && r.quota.pool == last.limit_id);
+    result.hint.push_str(&format!(
+        " {}",
+        crate::quota_note::hint(project, runtime, row, now)
+    ));
     result.limits = limits;
     Ok(Some(result))
 }
@@ -1215,15 +1248,14 @@ pub(super) fn peek(
     owner: &PacingCompose,
     project: &str,
     agent: Option<&str>,
-    runtime: &str,
-    model: Option<&str>,
+    seat: &SeatPool,
     now: SystemTime,
 ) -> Result<Option<QuotaHold>, WeftonError> {
+    let runtime = seat.runtime();
     let limits = owner._services.effective_project_limits(project)?;
     let quota_enabled = super::quota_from_limits(&limits, false)?;
-    let seat = SeatPool::new(runtime, None, model, None);
     if quota_enabled
-        && let Some(result) = active_audit_hold_inner(owner, project, agent, &seat, now, None)?
+        && let Some(result) = active_audit_hold_inner(owner, project, agent, seat, now, None)?
     {
         return Ok(Some(result));
     }
@@ -1236,14 +1268,31 @@ pub(super) fn peek(
     } else {
         0.0
     };
+    let counted = |key: String, limit| {
+        let (start, end) = fallback::day_bounds(owner, settings.display_zone.as_deref(), now);
+        let used = crate::budget::count_pool_turns_since(
+            owner._report.budget(),
+            project,
+            runtime,
+            &key,
+            start,
+        )?;
+        Ok((used >= limit).then(|| fallback::cap_hold(project, runtime, &key, used, limit, end)))
+    };
     let Some(binding) = resolve_single_binding(owner, project, agent, runtime)? else {
+        if quota_enabled
+            && let Some(limit) = settings.fallback_turns_per_day
+            && (super::lift::pacing_lifted(owner._state.as_ref(), project, runtime, now)?
+                || !crate::read_state::has_saved_runtime(owner._state.as_ref(), project, runtime)?)
+        {
+            return counted(authoritative_pool_key(None, None, seat), limit);
+        }
         return Ok(None);
     };
-    let has_defaults = !wefton_usage_rules::default_pools::windows(runtime).is_empty();
-    let default_pacing = quota_enabled && has_defaults && settings.pacing.enabled && reserve == 0.0;
+    let default_pacing = quota_enabled && default_pools::automatic_pacing(runtime, &settings);
     let lifted = super::lift::pacing_lifted(owner._state.as_ref(), project, runtime, now)?;
     let snapshot = owner._reads.snapshot(&binding)?;
-    let reading_seat = model_group::reading_seat(owner, &snapshot, &seat);
+    let reading_seat = model_group::reading_seat(owner, &snapshot, seat);
     if known_exhausted_hold(
         &snapshot,
         project,
@@ -1257,6 +1306,7 @@ pub(super) fn peek(
         now,
     )
     .is_some()
+        && seat.account().is_none()
         && extra_plan_allowed(&owner._state, &snapshot, &settings, now)?
     {
         return Ok(None);
@@ -1273,14 +1323,18 @@ pub(super) fn peek(
         agent,
         now,
     );
-    if !quota_enabled || result.is_some() {
+    if result.is_some() {
         return Ok(result);
     }
-    if let Some(hold) = extra_spend_hold(owner, &snapshot, &settings, &seat, agent, now)? {
+    if let Some(hold) = extra_spend_hold(owner, &snapshot, &settings, seat, agent, now)? {
         return Ok(Some(hold));
     }
+    if !quota_enabled {
+        return Ok(None);
+    }
     // An unlimited account is never counted: it holds nothing.
-    let unlimited = crate::read_state::unlimited_answer(&owner._state, &binding).unwrap_or(false);
+    let unlimited =
+        crate::read_state::unlimited_answer(&owner._state, &binding, now).unwrap_or(false);
     if !unlimited
         && let Some(limit) = settings.fallback_turns_per_day
         && !crate::read_state::good_readings(&snapshot, now)
@@ -1288,19 +1342,7 @@ pub(super) fn peek(
             .any(|row| reading_seat.matches_quota_scope(&[], row.quota.model_scope.as_deref()))
     {
         let pool_key = authoritative_pool_key(Some(&binding), Some(&snapshot), &reading_seat);
-        let (start, end) = fallback::day_bounds(owner, settings.display_zone.as_deref(), now);
-        let used = crate::budget::count_pool_turns_since(
-            owner._report.budget(),
-            project,
-            runtime,
-            &pool_key,
-            start,
-        )?;
-        if used >= limit {
-            return Ok(Some(fallback::cap_hold(
-                project, runtime, &pool_key, used, limit, end,
-            )));
-        }
+        return counted(pool_key, limit);
     }
     Ok(None)
 }

@@ -161,8 +161,9 @@ fn run_setup_real(
     repo: &Path,
     answers: &Path,
     data: &Path,
-    list: &Path,
+    source: (&Path, Option<u16>),
 ) -> Output {
+    let (list, list_server) = source;
     let host_path = std::env::var_os("PATH").unwrap_or_default();
     let has_bwrap = std::env::split_paths(&host_path).any(|dir| dir.join("bwrap").is_file());
     assert!(
@@ -184,6 +185,8 @@ fn run_setup_real(
         .env("WEFTON_LANG", "en")
         .env("WEFTON_CANARY_CONNECT", &connect)
         .env("WEFTON_TEST_RUNTIME_LIST", "lnx-d47-muse")
+        .env("WEFTON_TEST_FETCH_TABLE", "loopback-only")
+        .env("WEFTON_SETUP_TIMING", "1")
         .env(
             "WEFTON_RUNTIME_LIST_URL",
             format!("file://{}", list.display()),
@@ -204,9 +207,26 @@ fn run_setup_real(
             "--data-dir",
         ])
         .arg(data);
+    if let Some(port) = list_server {
+        command.env("WEFTON_TEST_SIGNED_FETCH_PORT", port.to_string());
+        command.env(
+            "WEFTON_RUNTIME_LIST_URL",
+            format!("http://127.0.0.1:{port}/list"),
+        );
+    }
     let output = crate::harness::ext::run_command_timeout(&mut command, Duration::from_secs(300))
         .expect("bounded installed setup command");
     drop(listener);
+    for line in String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.starts_with("setup-phase "))
+    {
+        eprintln!("{line}");
+    }
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("test-network-refused:"),
+        "setup attempted a non-loopback network connection"
+    );
     output
 }
 
@@ -248,7 +268,7 @@ fn real_iso_setup_first_project_acceptance_opens_project_in_fresh_data_dir() {
     );
     let list = root.join("muse-list.json");
     std::fs::write(&list, signed_muse_list()).unwrap();
-    let output = run_setup_real(&root, &bin, &home, &repo, &answers, &data, &list);
+    let output = run_setup_real(&root, &bin, &home, &repo, &answers, &data, (&list, None));
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -278,7 +298,7 @@ fn real_iso_setup_first_project_acceptance_opens_project_in_fresh_data_dir() {
     assert_eq!(
         report["steps"][5]["detail"],
         format!(
-            "opened repo. no tests found: only a reviewer looks at the work, unless a task says what to run. Looked for package.json, pnpm-lock.yaml, yarn.lock, bun.lock, test.sh, Cargo.toml, Cargo.lock, go.mod, mvnw, pom.xml, gradlew, build.gradle, Makefile, justfile, CTestTestfile.cmake, CMakeLists.txt, .NET, composer.json, Gemfile, RSpec, Deno, tox.ini, pytest, unittest, tests/. Describe your checks in checks.json (see docs/checks.md), then run wefton project checks set --project {} --file checks.json --actor human:test --data-dir {}",
+            "opened repo. no project checks configured: only a reviewer looks at the work, unless a task says what to run. Looked for package.json, pnpm-lock.yaml, yarn.lock, bun.lock, test.sh, Cargo.toml, Cargo.lock, go.mod, mvnw, pom.xml, gradlew, build.gradle, Makefile, justfile, CTestTestfile.cmake, CMakeLists.txt, .NET, composer.json, Gemfile, RSpec, Deno, tox.ini, pytest, unittest, tests/. Describe your checks in checks.json (see docs/checks.md), then run wefton project checks set --project {} --file checks.json --actor human:test --data-dir {}",
             ids[0],
             wefton_foundation::next_command::quote(&data.to_string_lossy())
         ),
@@ -288,4 +308,179 @@ fn real_iso_setup_first_project_acceptance_opens_project_in_fresh_data_dir() {
     assert!(worktree.is_dir(), "worker copy at {worktree:?}: {report}");
     let evidence = data.join("evidence").join(&ids[0]);
     assert!(evidence.is_dir(), "evidence dir at {evidence:?}: {report}");
+}
+
+#[cfg(all(debug_assertions, feature = "test-runtime"))]
+#[test]
+fn real_iso_setup_uses_cached_list_when_server_is_silent() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let root = wefton_testkit::ForceTempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let repo = fixture_repo(&root);
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    plant_muse_on_path(&bin);
+    let home = root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    plant_muse_login(&home);
+    let answers = write_answers(
+        &root,
+        "answers.json",
+        r#"{"useDefaults":true,"runtime":"meta.muse","environmentReady":true,"loginRuntimes":["meta.muse"]}"#,
+    );
+    let prepare = |name: &str| {
+        let data = root.join(name);
+        plant_fetched_muse(&data);
+        plant_muse_login_in_data(&data);
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(data.join("runtimes/runtime-list.json"), signed_muse_list()).unwrap();
+        std::fs::write(data.join("runtimes/runtime-list.seq"), "10").unwrap();
+        data
+    };
+    let baseline_data = prepare("baseline");
+    let silent_data = prepare("silent");
+    let absent = root.join("absent-list.json");
+    let start = Instant::now();
+    let baseline = run_setup_real(
+        &root,
+        &bin,
+        &home,
+        &repo,
+        &answers,
+        &baseline_data,
+        (&absent, None),
+    );
+    let baseline_time = start.elapsed();
+    assert!(
+        baseline.status.success(),
+        "{}",
+        String::from_utf8_lossy(&baseline.stderr)
+    );
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (server_stop, server_accepted) = (stop.clone(), accepted.clone());
+    let server = std::thread::spawn(move || {
+        let mut connections = Vec::new();
+        while !server_stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    server_accepted.fetch_add(1, Ordering::Relaxed);
+                    connections.push(stream);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) => panic!("silent server: {e}"),
+            }
+        }
+    });
+    let start = Instant::now();
+    let output = run_setup_real(
+        &root,
+        &bin,
+        &home,
+        &repo,
+        &answers,
+        &silent_data,
+        (&absent, Some(port)),
+    );
+    let elapsed = start.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        accepted.load(Ordering::Relaxed),
+        1,
+        "setup must request the list once"
+    );
+    assert!(output.status.success(), "{stdout} {stderr}");
+    assert!(
+        elapsed <= baseline_time + Duration::from_secs(5),
+        "silent={elapsed:?} baseline={baseline_time:?}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .chain(stderr.lines())
+            .any(|line| line.contains("runtime list cached")
+                && line.contains("sequence 10")
+                && line.contains("wefton setup")),
+        "{stdout} {stderr}"
+    );
+    assert!(
+        last_json(&output)["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|step| step["elapsed_ms"].as_u64().is_some())
+    );
+
+    // Exercise both a normal slow response and the command named by the
+    // preceding offline notice, using a fresh process for each setup.
+    let slow_data = prepare("slow");
+    for (data, delay) in [(&slow_data, 2500), (&silent_data, 4500)] {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "setup never contacted the list server"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("list server: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut request = [0; 4096];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            std::thread::sleep(Duration::from_millis(delay));
+            let body = signed_muse_list();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        let start = Instant::now();
+        let output = run_setup_real(
+            &root,
+            &bin,
+            &home,
+            &repo,
+            &answers,
+            data,
+            (&absent, Some(port)),
+        );
+        let elapsed = start.elapsed();
+        server.join().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout} {stderr}");
+        assert!(elapsed >= Duration::from_millis(delay), "{elapsed:?}");
+        assert!(
+            !stdout.contains("runtime list source is unavailable")
+                && !stderr.contains("runtime list source is unavailable"),
+            "{stdout} {stderr}"
+        );
+    }
 }

@@ -91,11 +91,11 @@ pub(crate) fn query_edges(
     hit_deadline: &mut bool,
 ) -> Result<Vec<(FindResultItem, SourceResumeKey)>, WeftonError> {
     let target = if query.contains("::") {
-        "(target.qualified_name=?1 OR target.qualified_name LIKE ?2)"
+        "(target.qualified_name=?1 OR substr(target.qualified_name,-length(?2))=?2)"
     } else {
         "target.name=?1"
     };
-    let suffix = format!("%::{query}");
+    let suffix = format!("::{query}");
     let frontier = if mode != FindSubcommand::Impact {
         Arc::from("")
     } else if let Some(key) = after {

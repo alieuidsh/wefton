@@ -396,7 +396,7 @@ fn host_keeps_index_guidance_after_a_failed_rebuild() {
 
 #[test]
 fn host_keeps_the_index_notice_on_the_first_page_of_a_full_pack() {
-    let rig = build_rig_with_resource_provider(false, false, Arc::new(|| "r".repeat(24_000)));
+    let rig = build_rig_with_resource_provider(false, false, Arc::new(|| "資".repeat(8_000)));
     rig.fs.real_prompt_dirs.store(true, Ordering::Relaxed);
     *rig.agents.role.lock().unwrap() = "dispatcher".into();
     *rig.limits.lock().unwrap() = JsonValue::Object(
@@ -447,6 +447,12 @@ fn host_keeps_the_index_notice_on_the_first_page_of_a_full_pack() {
         full.lines()
             .any(|line| line.starts_with("code_index:") && line.contains("parser_missing")),
         "the staged full pack lost the code index notice"
+    );
+    assert!(full.contains(&"資".repeat(8_000)));
+    assert!(
+        pack.len() <= 16_384,
+        "including the full-pack pointer, sent {} bytes",
+        pack.len()
     );
 }
 
@@ -558,4 +564,37 @@ fn dispatcher_pack_does_not_treat_documentation_and_unused_imports_as_security_c
             "{description}: {line}"
         );
     }
+}
+
+#[test]
+fn worker_turn_keeps_note_on_one_line_and_drops_it_after_removal() {
+    let rig = rig();
+    rig.state
+        .project
+        .insert(
+            "project-memory",
+            &InsertRecord {
+                id: "mem_one".into(),
+                fields: [
+                    ("author".into(), JsonValue::String("agent:other".into())),
+                    (
+                        "text".into(),
+                        JsonValue::String("packed-note\u{2028}next\u{0085}line\u{2029}last".into()),
+                    ),
+                ]
+                .into(),
+            },
+        )
+        .unwrap();
+    let first = run(&rig, "run1", true);
+    assert_eq!(first.matches("packed-note").count(), 1);
+    assert!(first.contains("[mem_one | agent:other] packed-note next line last"));
+    rig.state
+        .project
+        .delete("project-memory", "mem_one", None)
+        .unwrap();
+    rig.routed.store(false, Ordering::SeqCst);
+    let second = run(&rig, "run2", true);
+    assert!(second.contains("Context pack (role: worker)"));
+    assert!(!second.contains("packed-note") && !second.contains("project_memory:"));
 }

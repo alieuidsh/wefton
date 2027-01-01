@@ -142,6 +142,7 @@ fn a_build_without_the_signed_runtime_list_reports_the_version_floor() {
     let asset =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/runtime-list.envelope.json");
     if asset.exists() {
+        eprintln!("SKIP: checkout contains the signed runtime list");
         return;
     }
     let tmp = tempfile::tempdir().unwrap();

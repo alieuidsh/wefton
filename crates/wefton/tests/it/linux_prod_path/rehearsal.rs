@@ -89,6 +89,28 @@ impl Drop for Run {
     }
 }
 
+fn live_daemon_rounds(line: &str) -> Option<(u32, u64)> {
+    let (_, payload) = line.split_once(": ")?;
+    let daemon: serde_json::Value = serde_json::from_str(payload).ok()?;
+    if daemon["alive"] != true {
+        return None;
+    }
+    Some((
+        u32::try_from(daemon["pid"].as_u64()?).ok()?,
+        daemon["rounds_done"].as_u64()?,
+    ))
+}
+
+#[test]
+fn dead_daemon_cannot_satisfy_a_round_wait() {
+    let line = r#"Daemon / 常駐程序: {"pid":42,"rounds_done":6,"status":"died","alive":false}"#;
+    assert_eq!(live_daemon_rounds(line), None);
+    assert_eq!(
+        live_daemon_rounds(&line.replace("false", "true").replace("died", "running")),
+        Some((42, 6))
+    );
+}
+
 impl Run {
     /// The runner that holds this project now, if one does.
     fn runner_pid(&self) -> Option<u32> {
@@ -285,18 +307,12 @@ impl Run {
     /// The daemon's pid and finished-round count, from its status line.
     fn daemon_rounds(&self, actor: &str) -> (u32, u64) {
         let line = self.runner_daemon(actor);
-        let number = |key: &str| -> u64 {
-            let at = line
-                .find(key)
-                .unwrap_or_else(|| panic!("daemon line lost {key}: {line:?}{}", self.picture()));
-            line[at + key.len()..]
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect::<String>()
-                .parse()
-                .unwrap_or_else(|_| panic!("daemon line lost {key}: {line:?}{}", self.picture()))
-        };
-        (number("\"pid\":") as u32, number("\"rounds_done\":"))
+        live_daemon_rounds(&line).unwrap_or_else(|| {
+            panic!(
+                "expected a live daemon with a round count: {line:?}{}",
+                self.picture()
+            )
+        })
     }
 
     /// Waits until the same live daemon has finished `rounds` more rounds.
@@ -388,14 +404,21 @@ impl Run {
 
     /// Waits until the task's field is `value`.
     fn until(&self, task: &str, field: &str, value: &str) {
+        let store = project_reader(&self.root);
+        let _reader = store.hold_read_connection();
         let start = Instant::now();
-        while self.field("tasks", task, field).as_deref() != Some(value) {
+        let wanted = text(value);
+        while !store
+            .get("tasks", task)
+            .unwrap()
+            .is_some_and(|row| row.fields.get(field) == Some(&wanted))
+        {
             assert!(
                 start.elapsed() < Duration::from_secs(240),
                 "{task} never had {field} {value}{}",
                 self.picture()
             );
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -403,25 +426,37 @@ impl Run {
     /// under managed review for the current report to also reach the leader,
     /// as long as records move.
     fn passed(&self, task: &str) -> String {
+        let store = project_reader(&self.root);
+        let _reader = store.hold_read_connection();
+        let rows = |collection: &str| {
+            let wefton_state_ports::store::Bounded::Complete(rows) = store
+                .list_bounded(collection, &|_| true, 2048, 2048)
+                .unwrap()
+            else {
+                panic!("too many {collection} for a rehearsal");
+            };
+            rows
+        };
         let start = Instant::now();
         let mut still = Instant::now();
         let mut seen = 0;
         loop {
-            let row = self.task(task);
+            let row = store.get("tasks", task).unwrap();
             let tip = row.as_ref().and_then(|row| match row.fields.get("tip") {
                 Some(JsonValue::String(tip)) => Some(tip.as_str()),
                 _ => None,
             });
-            let reviews = self.rows("review-records");
+            let reviews = rows("review-records");
             // A hand-assigned review without instruction changes carries no
             // review plan, so no leader delivery ever comes for it; its PASS
             // on record is the whole completion. A managed review delivers
             // the verdict to the leader, and promote requires the task to
             // stay stable during the import.
             let pass_recorded = tip.is_some_and(|tip| {
-                reviews
-                    .iter()
-                    .any(|row| row.contains(tip) && row.contains("\"PASS\""))
+                reviews.iter().any(|row| {
+                    let row = format!("{} {:?}", row.id, row.fields);
+                    row.contains(tip) && row.contains("\"PASS\"")
+                })
             });
             let managed = row.as_ref().is_some_and(|row| {
                 !matches!(row.fields.get("reviewPlan"), None | Some(JsonValue::Null))
@@ -443,8 +478,7 @@ impl Run {
             if pass_recorded && (!managed || delivered) {
                 return tip.unwrap_or_default().to_owned();
             }
-            let moved =
-                self.rows("messages").len() + self.rows("host-run-records").len() + reviews.len();
+            let moved = rows("messages").len() + rows("host-run-records").len() + reviews.len();
             if moved != seen {
                 seen = moved;
                 still = Instant::now();
@@ -455,7 +489,7 @@ impl Run {
                 "no passed review of {task}, tip {tip:?}{}",
                 self.picture()
             );
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(150));
         }
     }
 }
@@ -922,14 +956,14 @@ fn rehearse(held: bool, plain: bool) -> Run {
         "Add one more file. REHEARSE-ASKS",
         "extra",
     );
-    // A 2s heartbeat: the misplaced turn (3s) still spans more than one.
+    // A 1s heartbeat: the misplaced turn (1.5s) still spans more than one.
     // A failed start retries after 1s instead of 60s: the run would
     // otherwise wait minutes for the runner's own retry.
     run.typed(&[
         "project",
         "limits",
         "set",
-        "heartbeat_s=2",
+        "heartbeat_s=1",
         "review.start_retry_s=1",
         "--project",
         PROJECT,

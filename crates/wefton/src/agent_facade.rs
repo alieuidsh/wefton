@@ -334,7 +334,7 @@ fn cwd_if_git_checkout() -> Option<PathBuf> {
     let mut cur: Option<&std::path::Path> = Some(cwd.as_path());
     while let Some(dir) = cur {
         if dir.join(".git").exists() {
-            return Some(cwd);
+            return Some(dir.to_path_buf());
         }
         cur = dir.parent();
     }
@@ -453,6 +453,7 @@ fn wants_json(argv: &[String], context: &GlobalContext) -> bool {
     has_flag(argv, "json") || context.json_output
 }
 
+// gitrepo-reviewed: run_find
 fn run_find(
     resolved: &Resolved,
     sub: FindSubcommand,
@@ -2766,6 +2767,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn outline_index_stops_after_one_extra_row_and_reports_an_unknown_total() {
+        use wefton_code_index::agent_query::{MAX_OUTLINE_ENTRIES, outline_entries};
+        assert_eq!(MAX_OUTLINE_ENTRIES, 4096);
+        let mut source = String::new();
+        for n in 1..=4098 {
+            source.push_str(&format!("pub fn f{n}() {{}}\n"));
+        }
+        let fx = indexed_fixture(&[("many.rs", &source)]);
+        let context = retrieval_context(&fx.data_dir);
+        let args = argv_of(&[
+            "outline",
+            "many.rs",
+            "--repo",
+            "facade-fixture",
+            "--worktree",
+            fx.repo.to_str().unwrap(),
+            "--json",
+        ]);
+        let index = resolve(&args, &context);
+        let rows = outline_entries(&index.index_dir, &index.repo_id, None, "many.rs", &[]).unwrap();
+        assert_eq!(rows.len(), 4097);
+        assert_eq!(rows[4096]["line"], 4097);
+        let mut output = Vec::new();
+        outline_run(&args, &context, &mut output).unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let file = &response["files"][0];
+        assert_eq!(file["truncated"], true);
+        assert_eq!(file.get("total_entries"), Some(&serde_json::Value::Null));
+        assert_eq!(response["truncated_files"], serde_json::json!(["many.rs"]));
+        assert!(file["entries"].as_array().unwrap().len() <= 4096);
+    }
+
     /// `--response-format detailed` reaches the outline rendering: the
     /// live fallback names its fields, the concise form drops them.
     #[test]
@@ -3166,6 +3200,47 @@ mod tests {
         assert!(
             detailed.contains("caller_one") && detailed.contains("caller_two"),
             "{detailed}"
+        );
+        let body = retrieval_request_body(
+            "relations",
+            &argv_of(&[
+                "relations",
+                "target",
+                "--kind",
+                "callers",
+                "--path",
+                "a.rs",
+                "--min-confidence",
+                "high",
+                "--response-format",
+                "detailed",
+            ]),
+        );
+        let request = parse_retrieval(&body).unwrap();
+        let permit = crate::channel_permission::permit(
+            "worker",
+            "relations",
+            "agent1",
+            &["retrieval".into(), body],
+        )
+        .unwrap();
+        let answer = host_retrieval_body(
+            &fx.data_dir,
+            "facade-fixture",
+            "agent1",
+            "worker",
+            "",
+            &request,
+            &permit,
+        );
+        let text = answer["structured"]["compact_text"]
+            .as_str()
+            .expect("host answer");
+        assert!(text.contains("rung="), "{answer}");
+        assert_ne!(
+            text.contains("caller_one"),
+            text.contains("caller_two"),
+            "{answer}"
         );
     }
 

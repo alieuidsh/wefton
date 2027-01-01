@@ -1,15 +1,10 @@
 use super::{Fixture, JsonValue, SCHEDULE_PROJECT, SystemTime, setup};
 use wefton_maintenance::ops_schedule::{LAST_PASS_SCAN_LIMIT, LastPass, last_completed_pass_at};
-use wefton_state_ports::audit::{AuditRecord, AuditVerifyOptions};
+use wefton_state_ports::audit::{AuditVerifyOptions, SanitizedAuditEvent};
 use wefton_state_ports::store::StatePorts;
 
-fn append_event(
-    fixture: &Fixture,
-    action: &str,
-    scope: &str,
-    on_read: &mut dyn FnMut(u64),
-) -> AuditRecord {
-    let event = wefton_state_ports::audit::sanitize_audit_event(
+fn event(action: &str, scope: &str) -> SanitizedAuditEvent {
+    wefton_state_ports::audit::sanitize_audit_event(
         "human:operator",
         action,
         &JsonValue::String(scope.to_string()),
@@ -17,12 +12,7 @@ fn append_event(
         &JsonValue::Object(Default::default()),
         &wefton_foundation::redact::held_value_registry(),
     )
-    .expect("F30: sanitize noise event");
-    fixture
-        .state
-        .audit()
-        .append(&event, on_read)
-        .expect("F30: append noise event")
+    .expect("F30: sanitize noise event")
 }
 
 /// Buries earlier audit records under `count` unrelated events for the same
@@ -37,8 +27,14 @@ pub fn bury_under_noise(fixture: &Fixture, project: &str, count: usize) {
         .map_or(0, |row| row.seq);
     let mut bytes = 0_u64;
     let mut last_seq = start;
+    let noise = event("f30.noise", project);
     for _ in 0..count {
-        last_seq = append_event(fixture, "f30.noise", project, &mut |n| bytes += n).seq;
+        last_seq = fixture
+            .state
+            .audit()
+            .append(&noise, &mut |n| bytes += n)
+            .expect("F30: append noise event")
+            .seq;
     }
     assert_eq!(last_seq, start + count as u64);
     let segments = verify_chain(fixture, last_seq);
@@ -57,7 +53,12 @@ pub fn bury_under_noise(fixture: &Fixture, project: &str, count: usize) {
 /// Records a pass straight into the audit without touching the store index,
 /// like a pass written before the index existed.
 pub fn append_audit_only_pass(fixture: &Fixture, project: &str) -> SystemTime {
-    append_event(fixture, "maintenance.pass", project, &mut |_| {}).ts
+    fixture
+        .state
+        .audit()
+        .append(&event("maintenance.pass", project), &mut |_| {})
+        .expect("F30: append audit pass")
+        .ts
 }
 
 fn verify_chain(fixture: &Fixture, expected: u64) -> usize {

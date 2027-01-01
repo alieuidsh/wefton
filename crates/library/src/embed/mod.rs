@@ -119,6 +119,17 @@ pub fn format_prompt(text: &str, kind: EmbedKind) -> String {
     }
 }
 
+/// Keep interpolated names distinct from the language separator used
+/// both here and by doctor. Escape the space before each ambiguous slash,
+/// including adjacent separators that share a space.
+pub(crate) fn integrity_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains(" / ") {
+        name.replace(" /", r"\x20/").into()
+    } else {
+        name.into()
+    }
+}
+
 pub fn model_integrity_error(detail: impl Into<String>) -> WeftonError {
     let detail = detail.into();
     let (en, zh) = detail.split_once(" / ").unwrap_or((&detail, &detail));

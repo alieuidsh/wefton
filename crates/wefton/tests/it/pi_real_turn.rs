@@ -665,6 +665,7 @@ mod pi_sandbox_init {
     fn run() {
         let Some(data) = std::env::var_os("WEFTON_TEST_SANDBOX_DATA") else {
             assert!(std::env::var_os("WEFTON_TEST_SANDBOX_DATA").is_none());
+            eprintln!("SKIP: only runs as a child of its parent test");
             return;
         };
         let actor = std::env::var("WEFTON_TEST_SANDBOX_ACTOR").ok();
@@ -892,24 +893,27 @@ fn spawn(rig: &Rig, name: &str, role: &str, extra: &[&str]) -> (String, String) 
     (spawned["agentId"].as_str().unwrap().to_owned(), follow_up)
 }
 
-fn dump_collection(data: &Path, project: &str, collection: &str) -> String {
-    let state: Arc<dyn wefton_state_ports::store::StatePorts> =
-        Arc::new(wefton_storage::st_store::storage_state_ports(
-            wefton_storage::st_store::open_file_store(wefton_storage::st_store::FileStoreOptions {
-                dir: data.to_path_buf(),
+fn collection_state(data: &Path) -> Arc<dyn StatePorts> {
+    Arc::new(wefton_storage::st_store::storage_state_ports(
+        wefton_storage::st_store::open_file_store(wefton_storage::st_store::FileStoreOptions {
+            dir: data.to_path_buf(),
+            lock_timeout: Duration::from_secs(10),
+            max_cache_bytes: 1024 * 1024,
+        }),
+        wefton_storage::st_audit_log::open_audit_log(
+            wefton_storage::st_audit_log::AuditLogOptions {
+                file: data.join("audit.log"),
                 lock_timeout: Duration::from_secs(10),
-                max_cache_bytes: 1024 * 1024,
-            }),
-            wefton_storage::st_audit_log::open_audit_log(
-                wefton_storage::st_audit_log::AuditLogOptions {
-                    file: data.join("audit.log"),
-                    lock_timeout: Duration::from_secs(10),
-                    max_segment_bytes: 1024 * 1024,
-                },
-            ),
-            Box::new(wefton_host_state::fs_boundary::host_filesystem_adapter(data).unwrap()),
-            Box::new(wefton_host_state::signin_store::host_credential_store(data, vec![]).unwrap()),
-        ));
+                max_segment_bytes: 1024 * 1024,
+            },
+        ),
+        Box::new(wefton_host_state::fs_boundary::host_filesystem_adapter(data).unwrap()),
+        Box::new(wefton_host_state::signin_store::host_credential_store(data, vec![]).unwrap()),
+    ))
+}
+
+fn dump_collection(data: &Path, project: &str, collection: &str) -> String {
+    let state = collection_state(data);
     let rows = state
         .project_store(project)
         .unwrap()
@@ -2045,7 +2049,48 @@ fn real_iso_pi_a_spent_route_moves_on_waits_and_goes_on_after_a_raise() {
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(models().len(), 2, "a waiting route asks nobody");
     assert_eq!(launches(), 2, "a waiting route starts no pi at all");
+    let state = collection_state(&rig.data);
+    let store = state.project_store(&rig.project).unwrap();
+    let waiting = store
+        .get("runner-waiting", &format!("{}:{worker}", rig.project))
+        .unwrap()
+        .expect("runner holds the queued worker");
+    assert_eq!(
+        waiting.fields["reason"],
+        JsonValue::String("quota_exhausted".into())
+    );
+    let displayed_reset = shown("mix")["waitsUntil"].as_str().unwrap().to_owned();
+    let notices = store
+        .list("messages", &|row| {
+            matches!(row.fields.get("body"), Some(JsonValue::Object(body))
+            if matches!(body.get("text"), Some(JsonValue::String(text))
+                if text.contains("route mix waits:") && text.contains(&displayed_reset))
+            && body.get("reset_at_ms") == Some(&waiting.fields["until_ms"]))
+        })
+        .unwrap();
+    assert!(
+        !notices.is_empty(),
+        "wait notice must name the runner's reset time"
+    );
     let told = messages();
+    let status = shown("mix");
+    let wait_time = status["waitsUntil"].as_str().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let reset_ms = wefton_foundation::local_time::next_local_day(now) * 1000;
+    assert!(
+        told.contains(wait_time)
+            && told.contains("reset_at_ms")
+            && told.contains(&reset_ms.to_string()),
+        "{told}"
+    );
+    let waiting = dump_collection(&rig.data, &rig.project, "runner-waiting");
+    assert!(
+        waiting.contains(&worker) && waiting.contains("quota_exhausted"),
+        "{waiting}"
+    );
     assert!(told.contains("route-limits --route"), "and the way out");
     assert!(told.contains("QUOTA_NEAR"), "80 percent was announced");
     assert_eq!(

@@ -120,12 +120,9 @@ impl BudgetGate for UsageBudgetGate<'_> {
             token,
             lock,
         )? {
-            wefton_feature_ports::usage::PreTurnAdmission::QuotaHeld(hold) => {
-                Err(super::host_runtime_holds::with_ledger_reset(
-                    refusal("turn_quota_held"),
-                    hold.resets_at,
-                ))
-            }
+            wefton_feature_ports::usage::PreTurnAdmission::QuotaHeld(hold) => Err(
+                super::host_runtime_holds::ledger_refusal(refusal("turn_quota_held"), &hold),
+            ),
             wefton_feature_ports::usage::PreTurnAdmission::Budget(value)
                 if value.ok
                     && value.scope.is_none()
@@ -315,33 +312,38 @@ pub(super) fn issue_host_turn(
     {
         return Err(refusal("turn_authorization_evidence_invalid"));
     }
-    let mut invocation = Some(invocation);
-    let mut issued = None;
+    // The authorization check runs under the effect lock; the project
+    // lock and the turn preparation run outside it. Preparing a turn
+    // (store reads plus usage admission writes) is slow next to the
+    // check, and holding the machine-wide effect lock across it
+    // serializes concurrent starts until waiters time out. The re-check
+    // refuses a turn whose authorization was suspended, revoked, or
+    // lease-moved while it prepared; the outer flow refunds the
+    // reservation like any other issuance failure.
     coordinator
         ._services
-        .with_effect(evidence, &key.actor, operation, &scope, &mut || {
-            let invocation = invocation
-                .take()
-                .ok_or_else(|| refusal("turn_authorization_evidence_invalid"))?;
-            let store = coordinator._store.project_store(&key.project_id)?;
-            let lock = ProjectLock::acquire(coordinator._store.store(), &key.project_id)?;
-            let result = verify_run_context(store, &invocation, key).and_then(|()| {
-                prepare_turn(
-                    store,
-                    invocation,
-                    &key.actor,
-                    key,
-                    admitted,
-                    budget,
-                    &lock,
-                    evidence.clone(),
-                )
-            });
-            let release = lock.release();
-            issued = Some(result?);
-            release
-        })?;
-    issued.ok_or_else(|| refusal("turn_authorization_evidence_invalid"))
+        .with_effect(evidence, &key.actor, operation, &scope, &mut || Ok(()))?;
+    let store = coordinator._store.project_store(&key.project_id)?;
+    let lock = ProjectLock::acquire(coordinator._store.store(), &key.project_id)?;
+    let result = verify_run_context(store, &invocation, key).and_then(|()| {
+        prepare_turn(
+            store,
+            invocation,
+            &key.actor,
+            key,
+            admitted,
+            budget,
+            &lock,
+            evidence.clone(),
+        )
+    });
+    let release = lock.release();
+    let issued = result?;
+    release?;
+    coordinator
+        ._services
+        .with_effect(evidence, &key.actor, operation, &scope, &mut || Ok(()))?;
+    Ok(issued)
 }
 
 /// Admission of a turn that has no session (see `outside_turn`): the same

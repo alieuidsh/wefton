@@ -523,3 +523,70 @@ fn optimizer_history_status_matches_synthetic_truth() {
     // ends a test that hangs.
     println!("OLDDATA took {:?}", start.elapsed());
 }
+
+#[test]
+fn second_look_stats_group_by_first_model_and_charge_only_linked_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project_dir(root.path());
+    std::fs::create_dir_all(dir.join("locks")).unwrap();
+    let db = store(dir);
+    let sample = |id: &str, first: &str, verdict: &str| {
+        record(
+            "tasks",
+            id,
+            json!({
+                "projectId":PROJECT, "state":"DONE", "second_look_of":"original",
+                "sampleReview":first, "reviews":[{"verdict":verdict}]
+            }),
+        )
+    };
+    let turn = |id: &str, tasks: Vec<&str>| {
+        record(
+            wefton_usage::scorecard::TURN_COLLECTION,
+            id,
+            json!({
+                "projectId":PROJECT, "turnId":id, "kind":"native-rpc","action":"send_turn",
+                "taskIds":tasks,"tokensModel":"other-model","runtimeId":"openai.codex",
+                "tokensIn":100,"tokensCacheRead":20,"tokensOut":4
+            }),
+        )
+    };
+    db.commit_batch(&[
+        record(
+            "review-records",
+            "first",
+            json!({"reviewerModel":MODELS[0],"verdict":"PASS"}),
+        ),
+        record(
+            "review-records",
+            "another",
+            json!({"reviewerModel":MODELS[1],"verdict":"PASS"}),
+        ),
+        sample("sample-a", "first", "PASS"),
+        sample("sample-b", "another", "FAIL"),
+        turn("original-turn", vec!["original"]),
+        turn("sample-turn", vec!["sample-a"]),
+        turn("shared-turn", vec!["sample-b", "original"]),
+    ])
+    .unwrap();
+    let (context, registry) = registered(root.path());
+    let args = ["optimize", "stats", "--project", PROJECT, "--json"].map(str::to_owned);
+    let read = || {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code =
+            wefton_cli::cli_dispatch::dispatch(&args, &registry, &context, &mut out, &mut err)
+                .unwrap();
+        assert_eq!(code, ExitCode::Success, "{}", String::from_utf8_lossy(&err));
+        serde_json::from_slice::<Value>(&out).unwrap()
+    };
+    let stats = read();
+    assert_eq!(stats, read());
+    let groups = &stats["reviewers"];
+    assert_eq!(groups.as_object().unwrap().len(), 2);
+    // 80 uncached input + 20 cached * .1 + 4 output * 5.
+    assert_eq!(groups[MODELS[0]]["weighted_tokens"], 102.0);
+    assert_eq!(groups[MODELS[0]]["agreed"], 1);
+    assert_eq!(groups[MODELS[1]]["missed"], 1);
+    assert_eq!(groups[MODELS[1]]["weighted_tokens"], Value::Null);
+}

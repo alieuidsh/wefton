@@ -342,7 +342,14 @@ fn adopt_open_request_verdict(
     if let Some((verdict, summary)) = valid_verdict(earlier, reply, &bound.0).0 {
         let mut adopted = turn.clone();
         adopted.message_id = request;
-        record_verdict(coordinator, store, &adopted, &bound.0, verdict, &summary)?;
+        record_verdict(
+            coordinator,
+            store,
+            &adopted,
+            (&bound.0, bound.1),
+            verdict,
+            &summary,
+        )?;
     }
     Ok(())
 }
@@ -352,7 +359,7 @@ fn already_joined(store: &dyn StorePort, request: &str) -> Result<bool, WeftonEr
     Ok(store.get("review-records", &id)?.is_some())
 }
 
-fn already_recorded(store: &dyn StorePort, request: &str) -> Result<bool, WeftonError> {
+pub(super) fn already_recorded(store: &dyn StorePort, request: &str) -> Result<bool, WeftonError> {
     if already_joined(store, request)? {
         return Ok(true);
     }
@@ -719,11 +726,24 @@ fn apply(
             && request.fields.get("body").is_some_and(|body| {
                 wefton_review_rules::converge::needs_finding_rows(body, &summary)
             })
-            && ask_for_rows(coordinator, store, turn, (&task_id, revision), &summary)?
+            && ask_for_correction(
+                coordinator,
+                store,
+                turn,
+                (&task_id, revision),
+                Correction::FindingRows(&summary),
+            )?
         {
             return Ok(());
         }
-        let recorded = record_verdict(coordinator, store, turn, &task_id, verdict, &summary)?;
+        let recorded = record_verdict(
+            coordinator,
+            store,
+            turn,
+            (&task_id, revision),
+            verdict,
+            &summary,
+        )?;
         if previous.is_some() && recorded {
             audit(
                 coordinator,
@@ -737,6 +757,14 @@ fn apply(
                 .into(),
             );
         }
+        return Ok(());
+    }
+    // No clarification, replacement reviewer or rework for measurements.
+    // The runner expires the reservation if this attempt gave no verdict.
+    if store
+        .get("tasks", &task_id)?
+        .is_some_and(|t| !wefton_feature_ports::task_wait::delivery_task(&t))
+    {
         return Ok(());
     }
     // A turn that stopped with nothing to say goes on in its conversation,
@@ -910,7 +938,7 @@ fn record_verdict(
     coordinator: &SessionCoordinator,
     store: &dyn StorePort,
     turn: &TurnRequest,
-    task_id: &str,
+    (task_id, revision): (&str, u64),
     verdict: Verdict,
     summary: &str,
 ) -> Result<bool, WeftonError> {
@@ -949,6 +977,27 @@ fn record_verdict(
         }
         _ => summary,
     };
+    let correct = |reason: &str| {
+        ask_for_correction(
+            coordinator,
+            store,
+            turn,
+            (task_id, revision),
+            Correction::InvalidData(reason),
+        )?;
+        Ok(false)
+    };
+    let observed = store.get("tasks", task_id)?;
+    let input = wefton_feature_ports::review_intake_failure::key(&format!(
+        "{}:{verdict_text}:{summary}",
+        turn.message_id
+    ));
+    if let Some(task) = &observed
+        && let Some(reason) =
+            wefton_feature_ports::review_intake_failure::blocked(&task.fields, &input)
+    {
+        return correct(reason);
+    }
     let result = coordinator._services.record_review_checked(
         task_id,
         &format!("agent:{}", turn.agent_id),
@@ -957,6 +1006,17 @@ fn record_verdict(
         Some(summary),
         Some(&turn.message_id),
     );
+    if let Err(error) = &result
+        && wefton_feature_ports::review_intake_failure::is_data_error(error)
+        && let Some(task) = &observed
+    {
+        wefton_feature_ports::review_intake_failure::remember(
+            store,
+            (&turn.project_id, task),
+            (&input, &turn.agent_id, &error.message),
+        )?;
+        return correct(&error.message);
+    }
     let (outcome, reason) = match &result {
         Ok(wefton_feature_ports::FilingOutcome::Filed(_)) => ("recorded", None),
         Ok(wefton_feature_ports::FilingOutcome::Refused { reason }) => {
@@ -982,7 +1042,23 @@ fn record_verdict(
         "review.verdict_intake",
         fields.into_iter().collect(),
     );
-    result.map(|o| matches!(o, wefton_feature_ports::FilingOutcome::Filed(_)))
+    let outcome = result?;
+    if verdict == Verdict::Pass
+        && matches!(&outcome, wefton_feature_ports::FilingOutcome::Refused { reason } if reason == "review_repair_scope")
+        && still_waits(store, turn, task_id, revision)?
+    {
+        ask_for_correction(
+            coordinator,
+            store,
+            turn,
+            (task_id, revision),
+            Correction::RepairScope,
+        )?;
+    }
+    Ok(matches!(
+        outcome,
+        wefton_feature_ports::FilingOutcome::Filed(_)
+    ))
 }
 
 fn agent_vendor(agent: &JsonValue) -> wefton_contracts::runtime_list::vendor::Vendor {
@@ -1090,17 +1166,46 @@ fn parts_reviewers(task: &wefton_state_ports::store::StoredRecord, revision: u64
 mod review_rotation;
 pub(super) use review_rotation::still_waits;
 use review_rotation::try_rotate_vendor;
-/// Asks once per request for findings the host can read; true when asked now.
-fn ask_for_rows(
+/// Each kind of correction can be requested once per review request.
+enum Correction<'a> {
+    FindingRows(&'a str),
+    InvalidData(&'a str),
+    RepairScope,
+}
+
+fn ask_for_correction(
     coordinator: &SessionCoordinator,
     store: &dyn StorePort,
     turn: &TurnRequest,
     (task_id, revision): (&str, u64),
-    summary: &str,
+    correction: Correction<'_>,
 ) -> Result<bool, WeftonError> {
-    let key = format!("finding-rows:{}", turn.message_id);
+    let (prefix, action, question) = match correction {
+        Correction::InvalidData(reason) => (
+            "invalid-data",
+            "review.verdict_correction",
+            format!(
+                "Your verdict for task {task_id} could not be recorded: {reason}. Correct the named field and submit the verdict again. / 任務 {task_id} 的判定無法記錄：{reason}。請修正指定欄位後重新提交判定。"
+            ),
+        ),
+        Correction::FindingRows(summary) => (
+            "finding-rows",
+            "review.finding_rows",
+            wefton_review_rules::converge::finding_rows_request(task_id, summary),
+        ),
+        Correction::RepairScope => (
+            "repair-scope",
+            "review.verdict_correction",
+            format!(
+                "Your PASS for task {task_id} was refused because the review copy contains changes. Restore the copy and review the exact assigned commit. If it needs your repair to pass, answer VERDICT FAIL with the findings. / 任務 {task_id} 的審查副本有變更，因此未接受 PASS。請還原副本並審查指定的提交，或回報 FAIL 並附上審查意見。"
+            ),
+        ),
+    };
+    let key = format!("{prefix}:{}", turn.message_id);
     let message_id = stable_message_id(&key);
-    if store.get("messages", &message_id)?.is_some() {
+    if store.get("messages", &message_id)?.is_some()
+        || store.get("messages-archive", &message_id)?.is_some()
+    {
         return Ok(false);
     }
     coordinator._services.send(&EnvelopeInput {
@@ -1109,10 +1214,7 @@ fn ask_for_rows(
         to: turn.agent_id.clone(),
         message_type: MessageType::Question,
         body: [
-            pair(
-                "text",
-                &wefton_review_rules::converge::finding_rows_request(task_id, summary),
-            ),
+            pair("text", &question),
             pair("kind", "verdict_correction"),
             pair("taskId", task_id),
             (
@@ -1139,7 +1241,7 @@ fn ask_for_rows(
     audit(
         coordinator,
         turn,
-        "review.finding_rows",
+        action,
         [pair("task", task_id), pair("request", &turn.message_id)].into(),
     );
     Ok(true)

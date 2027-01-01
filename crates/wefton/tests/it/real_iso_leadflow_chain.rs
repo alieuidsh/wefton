@@ -577,6 +577,19 @@ fn real_iso_leadflow_leader_chain() {
         "3600",
     ]);
 
+    // The second seat has already taken over once. All three re-report
+    // suggestions must carry its current assignment generation.
+    chain
+        .prod
+        .state_inputs()
+        .state
+        .project_store(PROJECT)
+        .unwrap()
+        .update("tasks", T2, None, &mut |row| {
+            row.fields.insert("ownerEpoch".into(), value_of(&json!(1)));
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
     // Both tasks run in parallel: each is reported before either is
     // reviewed, and each reaches main by its own promote.
     let (_, next, _) = chain.bootstrap(&["task", "show", T1, "--actor", "human:operator"]);
@@ -635,6 +648,28 @@ fn real_iso_leadflow_leader_chain() {
         .iter()
         .position(|line| line.contains("task report"))
         .unwrap();
+    assert!(next[rework].contains("--owner-epoch 1"), "{next:?}");
+    let verified = run_wefton(
+        chain.prod.data_dir(),
+        &[
+            "review",
+            "verify",
+            "--task",
+            T2,
+            "--project",
+            PROJECT,
+            "--actor",
+            "human:operator",
+        ],
+    );
+    let (failed, _) = Chain::lines(&verified);
+    assert_eq!(verified.status.code(), Some(1), "{}", show(&verified));
+    assert!(
+        failed
+            .iter()
+            .any(|line| line.contains("task report") && line.contains("--owner-epoch 1")),
+        "{failed:?}"
+    );
     fs::write(seat2.join("fix.txt"), "rework\n").unwrap();
     commit_all(&seat2, "w2 rework");
     let (_, next, _) = chain.report_printed(&next[rework], &seat2, "finished two again");
@@ -694,11 +729,10 @@ fn real_iso_leadflow_leader_chain() {
         show_report, report_line,
         "show and the stopped promote print the same re-report"
     );
-    // The worker joins the moved main and resolves the conflict: the
-    // fetch first so the seat sees main, the seat's own identity (any
-    // real seat has one; the merge may commit), then the printed merge
-    // unchanged, then the hand resolution committed as the join.
-    git(&seat2, &["fetch", "-q", "origin", "main"]);
+    assert!(report_line.contains("--owner-epoch 1"), "{report_line}");
+    // Promotion already sent the target. The worker runs the printed
+    // merge without first fetching main.
+    git(&seat2, &["cat-file", "-e", tip1.trim()]);
     git(&seat2, &["config", "user.email", "test@example.invalid"]);
     git(&seat2, &["config", "user.name", "test"]);
     let merged = chain.run_shell(&show_merge);

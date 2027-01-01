@@ -1,5 +1,6 @@
 //! On-demand comparison from task, verdict and turn evidence in the project store.
 mod evidence;
+pub(super) use evidence::second_looks;
 
 use super::{Flags, GlobalContext, Result, Write, unavailable};
 use evidence::{Sample, Seat, Tokens};
@@ -368,14 +369,22 @@ pub(super) fn command(
                 };
                 let total = groups.entry(group).or_default();
                 total.add(&sample);
-                if let Some(command) = command_for(by, &sample, &project, context) {
-                    let advice = Advice {
-                        project: project.clone(),
-                        command,
-                    };
-                    if total.advice.as_ref().is_none_or(|old| &advice < old) {
-                        total.advice = Some(advice);
+                let advice = command_for(by, &sample, &project, context).map(|command| Advice {
+                    project: project.clone(),
+                    command,
+                });
+                if matches!(by, By::Vendor | By::Role) {
+                    // Only print a concrete spawn if every sample supports it.
+                    // Missing or conflicting evidence rules it out permanently.
+                    if total.tasks == 1 {
+                        total.advice = advice;
+                    } else if total.advice != advice {
+                        total.advice = None;
                     }
+                } else if let Some(advice) = advice
+                    && total.advice.as_ref().is_none_or(|old| &advice < old)
+                {
+                    total.advice = Some(advice);
                 }
             },
         )?;

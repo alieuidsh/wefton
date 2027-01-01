@@ -2325,6 +2325,12 @@ fn every_bubblewrap_command_is_listed_with_its_filter() {
         "isolation-backends/src/worker_cli_mount.rs",
         "process/src/bounded/descendants.rs",
         "process/src/host_git.rs",
+        "process/src/host_git/arguments.rs",
+        "process/src/host_git/mounts.rs",
+        "process/src/host_git/program.rs",
+        "process/src/host_git/repository.rs",
+        "process/src/host_git/seat.rs",
+        "process/src/host_git/workspace.rs",
         // Validates inherited directory mounts against the launch arguments.
         "process/src/process_group/controls.rs",
         "wefton/src/app_entry/n01_login.rs",
@@ -2352,7 +2358,9 @@ fn every_bubblewrap_command_is_listed_with_its_filter() {
         "isolation-backends/src/tool_server.rs",
         "process/src/bounded/descendants.rs",
         // confined git keeps the host root with main's base
-        "process/src/host_git.rs",
+        "process/src/host_git/command.rs",
+        "process/src/host_git/program.rs",
+        "process/src/host_git/workspace.rs",
         // The Git ref writer replaces one inherited base argument to record
         // its confined PID namespace before the publisher sends input.
         "process/src/ref_transaction_process_linux.rs",

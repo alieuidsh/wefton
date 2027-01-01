@@ -158,6 +158,9 @@ fn acting_setting(context: &GlobalContext, project: &str, policy: &JsonValue, ke
             launch_budget(limits, key).entries.amount.to_string()
         }
         "review.mode" => wefton_mods::effective_review(policy).mode,
+        "review.second_look_percent" => wefton_mods::effective_review(policy)
+            .second_look_percent
+            .to_string(),
         "review.diversity" => debug(&wefton_feature_ports::launch_judge::diversity(Some(policy))),
         "review.max_rework_rounds" => wefton_mods::effective_review(policy)
             .max_rework_rounds
@@ -1069,4 +1072,66 @@ fn quotaread_settings_show_sign_in_caps() {
             .unwrap()
             .contains("perRuntime")
     );
+}
+
+#[test]
+fn husage_project_limits_refuses_bad_zones_without_changing_the_day() {
+    let (_temp, context, project) = setup_project();
+    let set = |value: &str| call_limits(&context, &["project", "limits", "set", value]).0;
+    set("usage.display_zone=+08:00").unwrap();
+    let before = read_stored_policy(&context, &project);
+    for bad in [
+        "usage.display_zone=Asia/Taipei",
+        r#"usage={"display_zone":"-01:60"}"#,
+    ] {
+        assert!(set(bad).is_err(), "{bad}");
+        assert_eq!(read_stored_policy(&context, &project), before);
+    }
+}
+
+#[test]
+fn husage_settings_restores_the_host_zone() {
+    let (_temp, context, project) = setup_project();
+    for value in ["-05:30", "default"] {
+        call_settings(&context, &["settings", "set", "usage.display_zone", value])
+            .0
+            .unwrap();
+    }
+    let (_, policy) = read_stored_policy(&context, &project);
+    assert!(stored(&display_policy(&policy).unwrap(), "usage.display_zone").is_none());
+}
+
+#[test]
+fn husage_settings_shows_changes_and_removes_the_active_daily_count() {
+    let (_temp, context, project) = setup_project();
+    let set = |value: &str| call_limits(&context, &["project", "limits", "set", value]).0;
+    set("usage.fallbackTurnsPerDay=6").unwrap();
+    let key = "usage.fallback_turns_per_day";
+    let row = show_setting_row(&context, &project, key);
+    assert_eq!(row["value"], "6");
+    assert_eq!(row["source"], "project");
+    set("usage.fallback_turns_per_day=12").unwrap();
+    set("usage.fallbackTurnsPerDay=7").unwrap();
+    call_settings(&context, &["settings", "set", key, "default"])
+        .0
+        .unwrap();
+    let (_, policy) = read_stored_policy(&context, &project);
+    assert_eq!(usage_action(&stored_limits(&policy), key), "None");
+    assert!(set(r#"usage={"fallbackTurnsPerDay":5,"fallback_turns_per_day":6}"#).is_err());
+}
+
+#[test]
+fn husage_limits_and_admission_agree_on_the_daily_count_range() {
+    let (_temp, context, project) = setup_project();
+    let key = "usage.fallback_turns_per_day";
+    let set = |value: &str| call_settings(&context, &["settings", "set", key, value]).0;
+    for value in ["1500000", "9007199254740991"] {
+        set(value).unwrap();
+        let (_, policy) = read_stored_policy(&context, &project);
+        assert_eq!(
+            usage_action(&stored_limits(&policy), key),
+            format!("Some({value})")
+        );
+    }
+    assert!(set("9007199254740992").is_err());
 }

@@ -123,6 +123,9 @@ fn counts(path: &str, link: bool) -> bool {
 pub(crate) struct Guarded {
     entries: Entries,
     set: GuardedSet<'static>,
+    // Additional names for review decisions only. Never install a blob
+    // from a differently spelled path in the reviewer's copy.
+    folded: Option<GuardedSet<'static>>,
 }
 
 impl Guarded {
@@ -149,14 +152,74 @@ impl Guarded {
             blob: &blob,
         };
         let set = guarded_set::guarded_set(&mut commit, &counts).ok_or(failed)?;
+        let folded = if set.has_missing_target() {
+            // Only links are needed: guarded_set indexes even dangling ends,
+            // and a folder with a further link is implicit in that link's path.
+            let mut entries = Entries::new();
+            for (name, entry) in &commit.entries {
+                if entry.0 == "120000" {
+                    // Identical blobs give the same target. Mark conflicting
+                    // targets so only a path reaching the link fails.
+                    entries
+                        .entry(name.to_lowercase())
+                        .and_modify(|(_, oid)| {
+                            if *oid != entry.1 {
+                                oid.clear();
+                            }
+                        })
+                        .or_insert_with(|| entry.clone());
+                }
+            }
+            let unreadable = std::cell::Cell::new(false);
+            let lower = |oid: &str| {
+                let Some(bytes) = blob(oid) else {
+                    unreadable.set(true);
+                    return None;
+                };
+                let mut target = Vec::new();
+                for chunk in bytes.utf8_chunks() {
+                    target.extend_from_slice(chunk.valid().to_lowercase().as_bytes());
+                    target.extend_from_slice(chunk.invalid());
+                }
+                Some(target)
+            };
+            let mut links = guarded_set::Commit {
+                entries,
+                blob: &lower,
+            };
+            let aliases = guarded_set::guarded_set(&mut links, &counts).ok_or(failed)?;
+            if unreadable.get() {
+                return Err(failed);
+            }
+            Some(aliases)
+        } else {
+            None
+        };
         Ok(Self {
             entries: commit.entries,
             set,
+            folded,
         })
     }
 
     pub(crate) fn contains(&self, path: &str) -> bool {
         self.set.contains(path, false)
+            || self
+                .folded
+                .as_ref()
+                .is_some_and(|set| set.contains(&path.to_lowercase(), false))
+    }
+
+    fn read_as(&self, path: &str) -> BTreeSet<String> {
+        let mut names = self.set.read_as(path);
+        if let Some(folded) = &self.folded {
+            for alias in folded.read_as(&path.to_lowercase()) {
+                if !names.iter().any(|name| name.to_lowercase() == alias) {
+                    names.insert(alias);
+                }
+            }
+        }
+        names
     }
 
     /// Every instruction file by each name under which a program reads it, with its object.
@@ -323,6 +386,14 @@ pub fn run(
         ["cat-file", "--batch"] => Some(MAX_INSTRUCTION_BYTES),
         ["diff", ..]
         | ["-c", "core.quotepath=false", "diff", ..]
+        | [
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            crate::review_repo::ATTR_TREE_SETTING,
+            "diff",
+            ..,
+        ]
         | ["--literal-pathspecs", "diff", ..] => Some(GIT_CAPTURE_BYTES),
         _ => None,
     };
@@ -447,7 +518,7 @@ const CUT_NAMES_BUDGET: usize = 1024 * 1024;
 const PATCH_CAPTURE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Room kept for the count line, written after the patch: the line stays
-/// below a hundred bytes for any changed list (at most 600,000 entries).
+/// within the reserve for any changed list (at most 600,000 entries).
 const COUNT_RESERVE: u64 = 256;
 
 /// Bytes past a spent budget read to tell a cut inside an entry from a cut
@@ -459,14 +530,14 @@ const PEEK_BYTES: u64 = 11;
 /// ever matches.
 const SECTION_HEADER: &[u8] = b"diff --git ";
 
-pub(crate) const CUT_NOTE: &str = "\n... the diff is cut here: there is no room on the data disk for the rest. Read the changed files in the review copy. / 差異在此截斷：資料磁碟沒有空間放其餘部分，請直接閱讀審查副本中的變更檔案。\n";
+pub(crate) const CUT_NOTE: &str = "\n... the diff is cut here because it reached the patch limit. Read the changed files in the review copy. / 已達差異檔上限，請直接閱讀審查副本中的變更檔案。\n";
 
 /// The note for one entry the patch leaves out: cut, with its name, its size
 /// and where to read it in the copy.
 fn cut_line(path: &[u8], size: u64, id: &str) -> Vec<u8> {
     let name = binary::escape_name(path);
     format!(
-        "\ncut, not shown here, {size} bytes, {id}: \"{name}\" (read it in the review copy at work/files/\"{name}\")\n"
+        "\ncut, not shown here, {size} bytes, {id}: \"{name}\" (read it in the review copy at work/files/\"{name}\") / 已截斷，此處未顯示，請閱讀審查副本中的檔案。\n"
     )
     .into_bytes()
 }
@@ -692,7 +763,7 @@ impl ReviewInstructions {
                     let (git, repo) = repository.ok_or_else(refused)?;
                     // Check the data disk after writing the attachments. Its free
                     // space caps the worker patch's budget past the reserve and manifest.
-                    let room = match fs.disk_space(scratch).ok().map(|(_, free)| free) {
+                    let room = match super::copy_free_space(fs, scratch)? {
                         Some(free) => room.min(
                             free.saturating_sub(super::archive_copy::from_git::FREE_RESERVE)
                                 .saturating_sub(super::base_manifest::MANIFEST_MAX_BYTES as u64),
@@ -987,15 +1058,14 @@ impl InstructionTrees {
         if raw.is_empty() {
             return Ok(changes);
         }
-        let sets: Vec<_> = self
-            .base
-            .iter()
-            .chain([&self.tip])
-            .map(|side| &side.set)
-            .collect();
+        let sets: Vec<_> = self.base.iter().chain([&self.tip]).collect();
         let mut instructions = BTreeSet::new();
         let mut host = BTreeMap::new();
-        for place in sets.iter().flat_map(|set| set.out()) {
+        for place in sets.iter().flat_map(|side| {
+            side.set
+                .out()
+                .chain(side.folded.iter().flat_map(GuardedSet::out))
+        }) {
             if protects_alias(place) {
                 instructions.insert(format!("{place} (link target could not be resolved)"));
             }
@@ -1107,6 +1177,14 @@ impl BaseInstructions {
         }
     }
 
+    pub(crate) fn omitted_instruction_links(&self) -> impl Iterator<Item = &String> {
+        self.links.iter().filter(|path| {
+            self.guard
+                .as_ref()
+                .is_some_and(|(engine, root)| is_protected(engine, root, path).is_none())
+        })
+    }
+
     pub(super) fn paths(&self) -> impl Iterator<Item = &String> {
         self.contents.keys()
     }
@@ -1161,12 +1239,12 @@ impl BaseInstructions {
                 .filter(|parent| !parent.as_os_str().is_empty())
             {
                 super::ensure_contained_directory(destination, parent)
-                    .map_err(|error| super::full_disk_instead(disk.fs, disk.dir, error))?;
+                    .map_err(|error| disk.path_error(parent, error))?;
             }
             destination
                 .create_file(path, bytes, 0o400)
                 .map(drop)
-                .map_err(|error| super::full_disk_instead(disk.fs, disk.dir, error))?;
+                .map_err(|error| disk.write_error(path, error))?;
         }
         Ok(copied)
     }
@@ -1662,6 +1740,8 @@ mod packet_pair_tests {
     fn a_cut_note_names_the_size_and_the_copy_location() {
         let line = String::from_utf8(cut_line(b"sp ace.txt", 10, &"a".repeat(40))).expect("text");
         assert!(line.contains("cut, not shown here"), "{line}");
+        assert!(line.contains("此處未顯示"));
+        assert!(line.contains("已截斷"), "{line}");
         assert!(line.contains("10 bytes"), "{line}");
         assert!(line.contains(&"a".repeat(40)), "{line}");
         assert!(line.contains("\"sp ace.txt\""), "{line}");

@@ -719,6 +719,21 @@ fn wake_retries_its_missing_run_lease_within_seconds() {
     for elapsed in [0, 10_000, 40_000, 41_000] {
         rig.clock.state.lock().unwrap().0 = 200_000 + elapsed;
         rig.round();
+        let waiting = rig
+            .state
+            .store
+            .get_rec("runner-waiting", "p:agent_a")
+            .unwrap();
+        let pause = rig
+            .state
+            .store
+            .get_rec("runner-wake-pauses", MESSAGE)
+            .unwrap();
+        assert_eq!(
+            waiting.fields["oldest_seq"],
+            JsonValue::Number(JsonNumber::Unsigned(1))
+        );
+        assert_eq!(waiting.fields["until_ms"], pause.fields["retry_after_ms"]);
     }
     let store = &rig.state.store;
     assert_eq!(rig.message_state(), Some(text("QUEUED")));
@@ -1641,4 +1656,74 @@ fn competing_reply_does_not_leave_message_routed() {
         let _ = run_runner_once(&rig.service, &rig.request);
     }
     assert_ne!(rig.message_state(), Some(text("ROUTED")));
+}
+
+#[test]
+fn wake_explains_the_per_agent_queue_limit() {
+    let rig = Rig::new(
+        "QUEUED",
+        Child {
+            routes: false,
+            exit_code: 1,
+        },
+    );
+    for index in 0..2000 {
+        seed(
+            &rig.state.store,
+            "messages",
+            &format!("extra-{index}"),
+            vec![
+                ("project_id", text("p")),
+                ("to", text(AGENT)),
+                ("delivery_state", text("QUEUED")),
+            ],
+        );
+    }
+    // A seat can drain more than one page. Only the full scan limit
+    // stops it, even if the last page might contain an earlier request.
+    for index in 2000..100_000 {
+        seed(
+            &rig.state.store,
+            "messages",
+            &format!("extra-{index}"),
+            vec![],
+        );
+    }
+    let error = run_runner_once(&rig.service, &rig.request).unwrap_err();
+    assert_eq!(error.code, ErrorCode::LimitExceeded);
+    assert!(
+        error.message.contains("100000") && error.message.contains("wefton maintenance"),
+        "{error:?}"
+    );
+    assert_eq!(rig.spawns.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn refused_wake_shows_sequence_and_current_retry_before_next_round() {
+    let rig = Rig::with_output(
+        "QUEUED",
+        Child {
+            routes: false,
+            exit_code: i32::from(wefton_feature_ports::turn_end::NOT_SENT_EXIT),
+        },
+        None,
+        None,
+        b"error: refused (reason=retained_spawn_refused)\n",
+    );
+    for (elapsed, deadline) in [(0, 210_000), (10_000, 240_000)] {
+        rig.clock.state.lock().unwrap().0 = 200_000 + elapsed;
+        rig.round();
+        let store = &rig.state.store;
+        let wait = store.get_rec("runner-waiting", "p:agent_a").unwrap();
+        let pause = store.get_rec("runner-wake-pauses", MESSAGE).unwrap();
+        assert_eq!(
+            wait.fields["oldest_seq"],
+            JsonValue::Number(JsonNumber::Unsigned(1))
+        );
+        assert_eq!(
+            pause.fields["retry_after_ms"],
+            JsonValue::Number(JsonNumber::Unsigned(deadline))
+        );
+        assert_eq!(wait.fields["until_ms"], pause.fields["retry_after_ms"]);
+    }
 }

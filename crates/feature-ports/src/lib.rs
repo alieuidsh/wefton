@@ -24,6 +24,7 @@ pub mod request;
 pub mod required_checks;
 pub mod review;
 pub mod review_freshness;
+pub mod review_intake_failure;
 pub mod sessions;
 pub mod setup;
 pub mod signin;
@@ -35,6 +36,7 @@ pub mod updates;
 pub mod usage;
 pub mod usage_notice;
 pub mod usage_reading;
+pub mod worktree_recovery;
 
 use wefton_foundation::core_error::{JsonValue, WeftonError};
 

@@ -36,6 +36,37 @@ pub(in super::super) fn ref_component(value: &str) -> bool {
         })
 }
 
+/// The native candidate is sealed to the worker's report. A blind review
+/// binds its own request, revision and copy, but never retags that seal.
+#[cfg(any(windows, test))]
+pub(crate) fn candidate_report<'a>(
+    row: &'a wefton_state_ports::store::StoredRecord,
+    load: impl FnOnce(&str) -> Result<wefton_state_ports::store::StoredRecord, WeftonError>,
+) -> Result<std::borrow::Cow<'a, wefton_state_ports::store::StoredRecord>, WeftonError> {
+    use crate::review_assign::lifecycle::string;
+    let Some(original) = string(&row.fields, "second_look_of") else {
+        return Ok(std::borrow::Cow::Borrowed(row));
+    };
+    let report = load(original)?;
+    if original == row.id
+        || report.id != original
+        || !report.fields.contains_key("winCandidate")
+        || ["projectId", "assignee", "base", "tip"]
+            .iter()
+            .any(|key| row.fields.get(*key) != report.fields.get(*key))
+        || !wefton_feature_ports::review_freshness::selected_pass(&report.fields).is_some_and(
+            |pass| {
+                string(pass, "id").is_some()
+                    && string(pass, "id") == string(&row.fields, "sampleReview")
+                    && string(pass, "reviewedOid") == string(&row.fields, "tip")
+            },
+        )
+    {
+        return Err(candidate_refused("windows_review_candidate_mismatch"));
+    }
+    Ok(std::borrow::Cow::Owned(report))
+}
+
 #[cfg(any(windows, test))]
 impl<'a> WindowsReviewCandidate<'a> {
     pub fn from_report(
@@ -184,7 +215,10 @@ impl WindowsReviewGit {
     ) -> Result<T, WeftonError> {
         let store = self.state.project_store(&self.project)?;
         let report = crate::review_assign::lifecycle::task(store, &self.project, &self.task)?;
-        let candidate = WindowsReviewCandidate::from_report(&self.project, &report)?;
+        let source = candidate_report(&report, |id| {
+            crate::review_assign::lifecycle::task(store, &self.project, id)
+        })?;
+        let candidate = WindowsReviewCandidate::from_report(&self.project, &source)?;
         let repo = open_windows_candidate_repo(self.state.as_ref(), &candidate)?;
         candidate.require_tip(&repo.resolve_ref()?)?;
         use_candidate(&candidate, repo.as_ref())

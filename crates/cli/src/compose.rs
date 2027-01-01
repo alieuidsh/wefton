@@ -150,22 +150,23 @@ pub fn compose_with_deadline(
     let result = (|| {
         let (state, _receipts) = (factories._state)(context, &set._services)?;
         set._state = Some(state);
-        let (execution, _receipts) = (factories._execution)(
-            &set._services,
-            context,
-            set._state.as_ref().expect("state factory succeeded"),
-            runner_launch,
-        )?;
+        let state = set._state.as_ref().expect("state factory succeeded");
+        let (execution, _receipts) =
+            (factories._execution)(&set._services, context, state, runner_launch)?;
         set._execution = Some(execution);
+        // Constructors consult the global runtime list repeatedly. Share the
+        // connection while building services, leaving each lookup live.
+        let reads = state.state.store().hold_read_connection();
         for constructor in &factories._constructors {
             constructor(
-                set._state.as_ref().expect("state factory succeeded"),
+                state,
                 set._execution
                     .as_ref()
                     .expect("execution factory succeeded"),
                 &set._services,
             )?;
         }
+        drop(reads);
         open_service_graph(&mut set._graph, deadline)
     })();
     match result {
@@ -360,39 +361,28 @@ fn command_spec(group: &str, routes: &[(&str, &str)], windows: bool) -> CommandS
         .filter(|word| !word.is_empty() && (windows || !windows_only_word(group, word)))
         .map(str::to_owned)
         .collect();
-    use wefton_feature_ports::commands::flags::INSTALLED_ROUTES;
+    let spec = wefton_feature_ports::commands::catalog::group(group)
+        .expect("registered command has a catalog group");
+    // Keep the declared word order, then lexical route order within a word.
+    let mut sorted: Vec<_> = spec
+        .routes
+        .iter()
+        .filter(|route| windows || !route.windows_only)
+        .collect();
+    sorted.sort_unstable_by_key(|route| route.route);
     let mut usage = Vec::new();
     for (word, _) in routes {
-        let prefix = if word.is_empty() {
-            group.to_owned()
-        } else {
-            format!("{group} {word}")
-        };
-        usage.extend(
-            INSTALLED_ROUTES
-                .iter()
-                .filter(|(route, _)| {
-                    *route == prefix
-                        || (!word.is_empty()
-                            && route
-                                .strip_prefix(&prefix)
-                                .is_some_and(|rest| rest.starts_with(' ')))
-                })
-                .filter(|(route, _)| {
-                    windows
-                        || !wefton_feature_ports::commands::catalog::route(route)
-                            .is_some_and(|spec| spec.windows_only)
-                })
-                .map(|(route, _)| command_usage(route, windows)),
-        );
+        for route in &sorted {
+            if matches_word(route.route, group, word) {
+                usage.push(route_usage(route, windows));
+            }
+        }
     }
-    if let Some(spec) = wefton_feature_ports::commands::catalog::group(group) {
-        usage.extend(
-            spec.extra_usage
-                .iter()
-                .map(|route| command_usage(route, windows)),
-        );
-    }
+    usage.extend(
+        spec.extra_usage
+            .iter()
+            .map(|route| command_usage(route, windows)),
+    );
     CommandSpec {
         group: group.to_owned(),
         subcommands,
@@ -410,7 +400,7 @@ pub(crate) fn off_platform_group_usage(group: &str, windows: bool) -> Option<Vec
     let mut usage: Vec<String> = spec
         .routes
         .iter()
-        .map(|route| command_usage(route.route, windows))
+        .map(|route| route_usage(route, windows))
         .collect();
     usage.extend(
         spec.extra_usage
@@ -442,27 +432,38 @@ pub fn group_subcommands_for(group: &str, windows: bool) -> Vec<&'static str> {
         .unwrap_or_default()
 }
 
+fn matches_word(route: &str, group: &str, word: &str) -> bool {
+    if word.is_empty() {
+        return route == group;
+    }
+    route
+        .strip_prefix(group)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .and_then(|rest| rest.strip_prefix(word))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
 /// Whether every route of this word exists on Windows only: elsewhere it is no word.
 fn windows_only_word(group: &str, word: &str) -> bool {
-    let prefix = format!("{group} {word}");
     let mut routes = wefton_feature_ports::commands::catalog::group(group)
         .into_iter()
         .flat_map(|spec| spec.routes)
-        .filter(|spec| {
-            spec.route
-                .strip_prefix(&prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-        })
+        .filter(|spec| matches_word(spec.route, group, word))
         .peekable();
     routes.peek().is_some() && routes.all(|spec| spec.windows_only)
 }
 
 fn command_usage(route: &str, windows: bool) -> String {
-    use std::fmt::Write as _;
-
-    let mut usage = route.to_owned();
     let spec = wefton_feature_ports::commands::catalog::route(route)
         .expect("registered command has a flag declaration");
+    route_usage(spec, windows)
+}
+
+fn route_usage(spec: &wefton_feature_ports::commands::catalog::RouteSpec, windows: bool) -> String {
+    use std::fmt::Write as _;
+
+    let route = spec.route;
+    let mut usage = route.to_owned();
     if let Some(positional) = spec.positional {
         let _ = write!(usage, " {positional}");
     }

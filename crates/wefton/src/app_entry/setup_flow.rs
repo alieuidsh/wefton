@@ -129,6 +129,7 @@ pub(crate) fn split_flow_flags(args: &[String]) -> (FlowOptions, Vec<String>) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FlowReport {
     pub(crate) steps: Vec<(&'static str, StepState)>,
+    pub(crate) elapsed_ms: Vec<u64>,
 }
 
 impl FlowReport {
@@ -140,7 +141,8 @@ impl FlowReport {
         let steps: Vec<Value> = self
             .steps
             .iter()
-            .map(|(step, state)| json!({"step": step, "ok": state.ok(), "detail": state.detail()}))
+            .enumerate()
+            .map(|(i, (step, state))| json!({"step": step, "ok": state.ok(), "detail": state.detail(), "elapsed_ms": self.elapsed_ms.get(i).copied().unwrap_or(0)}))
             .collect();
         json!({"ok": self.ok(), "steps": steps})
     }
@@ -250,6 +252,15 @@ impl VendorStatus {
             ""
         };
         match self.command.as_deref() {
+            Some(super::paid_models::RENAME_DATA_DIR) => format!(
+                "{tag} {message}{}{}",
+                t(lang, ". Next: ", "。下一步："),
+                t(
+                    lang,
+                    super::paid_models::RENAME_DATA_DIR,
+                    super::paid_models::RENAME_DATA_DIR_ZH
+                )
+            ),
             Some(cmd) => format!(
                 "{tag} {message}{}{}{own}",
                 t(lang, ". Next: ", "。下一步："),
@@ -511,9 +522,13 @@ pub(crate) fn run_flow(
     // The flow walks the shown plan: every executed step was shown, in
     // this order, and the report names the same ids. `_person` is the
     // proof the person gate ran: the flow cannot start without it.
-    let mut report = FlowReport { steps: Vec::new() };
+    let mut report = FlowReport {
+        steps: Vec::new(),
+        elapsed_ms: Vec::new(),
+    };
     let mut outcomes: std::collections::BTreeMap<&str, bool> = Default::default();
     for step in plan {
+        let started = std::time::Instant::now();
         let state = match step.id {
             "data_dir" => steps.data_dir(),
             "sandbox" => {
@@ -559,6 +574,14 @@ pub(crate) fn run_flow(
             }
             unknown => StepState::failed(format!("unknown setup step: {unknown}")),
         };
+        let elapsed = if matches!(&state, StepState::NotRun)
+            || matches!(&state, StepState::Skipped(reason) if reason == "no_project")
+        {
+            0
+        } else {
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        };
+        report.elapsed_ms.push(elapsed);
         outcomes.insert(step.id, state.ok());
         record(&mut report, &lang, progress, step.id, state);
         if step.id == "models" {

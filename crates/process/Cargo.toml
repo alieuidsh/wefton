@@ -19,6 +19,8 @@ test-runtime = []
 test-door = []
 
 [dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json.workspace = true
 wefton-foundation = { path = "../foundation" }
 wefton-contracts = { path = "../contracts" }
 wefton-state-ports = { path = "../state-ports" }

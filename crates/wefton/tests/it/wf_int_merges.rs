@@ -588,7 +588,51 @@ fn real_iso_reset_main_batch_promotes_the_other_members() {
             .any(|entry| entry["task"] == TASK_CLEAN && entry["reason"] == "merge_base_unclear"),
         "{p}"
     );
-    land(&f, &[TASK_CONFLICT, TASK_LARGE]);
+    for language in ["en", "zh"] {
+        let hint = p[language].as_str().unwrap();
+        // op_plan names a different next step per platform: replan against
+        // the new main on Linux, cancel and reopen on Windows.
+        let words: &[&str] = if cfg!(windows) {
+            if language == "zh" {
+                &[TASK_CLEAN, "merge_base_unclear", "取消"]
+            } else {
+                &[TASK_CLEAN, "merge_base_unclear", "Cancel"]
+            }
+        } else {
+            &[
+                TASK_CLEAN,
+                "merge_base_unclear",
+                "plan",
+                "task",
+                "expectMain",
+                "restack",
+            ]
+        };
+        for word in words {
+            assert!(hint.contains(word), "{p}");
+        }
+    }
+    assert_eq!(p["next"], "run");
+    let replan = |key: &str, main: &str| {
+        let held = f.op(&json!({"v":1,"op":"plan","key":key,"expectMain":main,"task":TASK_CLEAN}));
+        assert!(!held.status.success(), "{}", transcript(&held));
+        parse_json(&held)
+    };
+    let active = replan("during", &f.base);
+    assert_eq!(active["reason"], "batch_active", "{active}");
+    let main = land(&f, &[TASK_CONFLICT, TASK_LARGE]);
+    if !cfg!(windows) {
+        let held = replan("after", &main);
+        assert_eq!(held["reason"], "merge_base_unclear", "{held}");
+        assert_eq!(held["next"], "restack", "{held}");
+        let command = held["command"].as_str().unwrap();
+        assert!(
+            command.contains(r#""op":"restack""#)
+                && command.contains(TASK_CLEAN)
+                && command.contains(&main),
+            "{command}"
+        );
+    }
     shows(&f, "one", "by one");
     shows(&f, "three", "by three");
     shows(&f, "new-main", "main");
@@ -596,4 +640,348 @@ fn real_iso_reset_main_batch_promotes_the_other_members() {
         !f.git_repo(&["ls-tree", "-r", "--name-only", "main"])
             .contains("discarded")
     );
+}
+
+fn promote_one(f: &Fixture, task: &str, base: &str) -> Output {
+    command(
+        f,
+        &[
+            "promote",
+            "--task",
+            task,
+            "--expect-main",
+            base,
+            "--actor",
+            HUMAN,
+        ],
+    )
+}
+
+#[test]
+fn real_iso_four_promoted_reports_close_after_two_seats_move() {
+    let f = Fixture::new(json!({}));
+    let members = [
+        (TASK_CONFLICT, A, "one"),
+        (TASK_CLEAN, B, "two"),
+        (TASK_LARGE, C, "three"),
+        (
+            TASK_LARGE_NO_TIP,
+            "agent_00000000000000000000000000000006",
+            "four",
+        ),
+    ];
+    let reports = members.map(|(task, agent, name)| {
+        let tip = f.make_passed_task(task, agent, name, &[(name, name.into())]);
+        (task, name, tip)
+    });
+    for (task, _, _) in &reports {
+        let promoted = promote_one(&f, task, &f.git_repo(&["rev-parse", "main"]));
+        assert!(promoted.status.success(), "{}", transcript(&promoted));
+    }
+    for (_, name, _) in &reports {
+        shows(&f, name, name);
+    }
+    // The first seat refreshes to current main. The third starts other work.
+    worker_sync_to(&f, "one", &f.git_repo(&["rev-parse", "main"]));
+    seat_commit(&f, "three", "later", "not yet reviewed");
+    let mut refused = Vec::new();
+    for (task, name, tip) in reports {
+        let out = target_workflow_cli(&f, &["task", "close", task, "--actor", HUMAN]);
+        if !out.status.success() {
+            refused.push(format!("{name}: {}", transcript(&out)));
+            continue;
+        }
+        let row = f.project.get("tasks", task).unwrap().unwrap();
+        assert_eq!(row.fields["state"], JsonValue::String("DONE".into()));
+        assert_eq!(row.fields["tip"], JsonValue::String(tip));
+        assert!(
+            transcript(&out).contains("merged=true"),
+            "{}",
+            transcript(&out)
+        );
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+#[test]
+fn real_iso_verify_after_promotion_does_not_adopt_the_next_job() {
+    let f = reviewed();
+    seed_lease(&f);
+    waive(&f);
+    let tip = worker(&f, &["rev-parse", "HEAD"]);
+    let promoted = promote_one(&f, TASK_CLEAN, &f.base);
+    assert!(promoted.status.success(), "{}", transcript(&promoted));
+    seat_commit(&f, "worker", "other", "new work");
+    let verify = command(&f, &["verify", "--task", TASK_CLEAN, "--actor", HUMAN]);
+    let row = f.project.get("tasks", TASK_CLEAN).unwrap().unwrap();
+    assert_eq!(
+        row.fields["tip"],
+        JsonValue::String(tip),
+        "{}",
+        transcript(&verify)
+    );
+    assert!(!row.fields.contains_key("reviewInvalidations"));
+    assert!(verify.status.success(), "{}", transcript(&verify));
+    assert!(
+        transcript(&verify).contains(&format!("next: wefton task close {TASK_CLEAN}")),
+        "{}",
+        transcript(&verify)
+    );
+    // The reviewer recorded PASS before there was a leader to receive it.
+    let renewed = target_workflow_cli(
+        &f,
+        &[
+            "leader",
+            "renew",
+            "--agent",
+            WAIVE_LEAD,
+            "--actor",
+            &format!("agent:{WAIVE_LEAD}"),
+        ],
+    );
+    assert!(renewed.status.success(), "{}", transcript(&renewed));
+    let delivered = f.project.get("tasks", TASK_CLEAN).unwrap().unwrap();
+    assert_eq!(delivered.fields["tip"], row.fields["tip"]);
+    assert!(
+        wefton_feature_ports::messages::report_delivery(&delivered.fields, 1).is_some(),
+        "{}",
+        transcript(&renewed)
+    );
+    let closed = close(&f);
+    assert!(closed.status.success(), "{}", transcript(&closed));
+    let done = command(&f, &["verify", "--task", TASK_CLEAN, "--actor", HUMAN]);
+    assert!(
+        done.status.success() && transcript(&done).contains("task is done"),
+        "{}",
+        transcript(&done)
+    );
+}
+
+#[test]
+fn real_iso_promote_retry_of_skipped_report_points_to_close() {
+    let f = Fixture::new(json!({}));
+    seed_skipped_report(&f, "T1", "not in the T1 sample");
+    let first = promote_one(&f, TASK_CLEAN, &f.base);
+    assert!(first.status.success(), "{}", transcript(&first));
+    let retry = promote_one(&f, TASK_CLEAN, &f.base);
+    let shown = transcript(&retry);
+    assert!(
+        retry.status.success() && shown.contains("already_promoted"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!("next: wefton task close {TASK_CLEAN}"))
+            && !shown.contains("review assign"),
+        "{shown}"
+    );
+    seat_commit(&f, "worker", "other", "new work");
+    let closed = close(&f);
+    assert!(closed.status.success(), "{}", transcript(&closed));
+}
+
+#[test]
+fn real_iso_close_keeps_a_promoted_nonblocking_platform_check_owed() {
+    let f = Fixture::new(json!({
+        "required_checks":["win"],
+        "sandbox_checks":{"win":{"argv":["sh","./win.sh"],"wall_s":30}},
+        "integration":{"owedChecks":[{"id":"win","platform":"windows"}]}
+    }));
+    f.init_sandbox();
+    f.make_passed_task(TASK_CLEAN, A, "worker", &[("ok", "work".into())]);
+    let promoted = promote_one(&f, TASK_CLEAN, &f.base);
+    assert!(promoted.status.success(), "{}", transcript(&promoted));
+    let task = f.project.get("tasks", TASK_CLEAN).unwrap().unwrap();
+    let JsonValue::String(batch) = &task.fields["integratedBatch"] else {
+        panic!()
+    };
+    let receipt = f
+        .project
+        .get("integration-batches", batch)
+        .unwrap()
+        .unwrap();
+    let JsonValue::Array(rows) = &receipt.fields["owedChecks"] else {
+        panic!()
+    };
+    let [JsonValue::Object(row)] = rows.as_slice() else {
+        panic!()
+    };
+    let JsonValue::String(id) = &row["id"] else {
+        panic!()
+    };
+    let owed = f.project.get("integration-owed", id).unwrap().unwrap();
+    assert_eq!(owed.fields["checkId"], JsonValue::String("win".into()));
+    f.project
+        .update("tasks", TASK_CLEAN, None, &mut |row| {
+            row.fields
+                .extend(fields(json!({"requiredCheckNames":["win","local"]})));
+            Ok(None)
+        })
+        .unwrap();
+    let held = close(&f);
+    assert!(
+        !held.status.success() && transcript(&held).contains("local"),
+        "{}",
+        transcript(&held)
+    );
+    f.project
+        .update("tasks", TASK_CLEAN, None, &mut |row| {
+            row.fields.remove("requiredCheckNames");
+            Ok(None)
+        })
+        .unwrap();
+    let verify = command(&f, &["verify", "--task", TASK_CLEAN, "--actor", HUMAN]);
+    assert!(verify.status.success(), "{}", transcript(&verify));
+    let closed = close(&f);
+    assert!(closed.status.success(), "{}", transcript(&closed));
+    assert_eq!(
+        f.project
+            .get("integration-owed", id)
+            .unwrap()
+            .unwrap()
+            .fields,
+        owed.fields
+    );
+}
+
+#[test]
+fn real_iso_promoted_waiver_closes_after_seat_reuse() {
+    let f = Fixture::new(json!({}));
+    let tip = f.make_passed_task(TASK_CLEAN, A, "worker", &[("ok", "work".into())]);
+    f.project
+        .update("tasks", TASK_CLEAN, None, &mut |row| {
+            row.fields.remove("reviews");
+            Ok(None)
+        })
+        .unwrap();
+    let waived = target_workflow_cli(
+        &f,
+        &[
+            "task",
+            "close",
+            TASK_CLEAN,
+            "--actor",
+            HUMAN,
+            "--force",
+            "--waive-review",
+            "ship this report",
+        ],
+    );
+    assert!(waived.status.success(), "{}", transcript(&waived));
+    let promoted = promote_one(&f, TASK_CLEAN, &f.base);
+    assert!(promoted.status.success(), "{}", transcript(&promoted));
+    seat_commit(&f, "worker", "unrelated", "next task");
+    let closed = close(&f);
+    assert!(closed.status.success(), "{}", transcript(&closed));
+    let row = f.project.get("tasks", TASK_CLEAN).unwrap().unwrap();
+    assert_eq!(row.fields["tip"], JsonValue::String(tip));
+    assert_eq!(
+        wefton_feature_ports::messages::review_waiver_for_current(&row.fields),
+        Some((HUMAN, "ship this report"))
+    );
+}
+
+#[test]
+fn real_iso_promoted_report_still_needs_its_receipt_and_current_main() {
+    let f = Fixture::new(json!({}));
+    f.make_passed_task(TASK_CLEAN, A, "worker", &[("ok", "work".into())]);
+    let promoted = promote_one(&f, TASK_CLEAN, &f.base);
+    assert!(promoted.status.success(), "{}", transcript(&promoted));
+    let main = f.git_repo(&["rev-parse", "main"]);
+    seat_commit(&f, "worker", "other", "new work");
+    f.git_repo(&["checkout", "--detach", "HEAD"]);
+    f.git_repo(&["branch", "-f", "main", &f.base]);
+    let lost = close(&f);
+    assert!(
+        !lost.status.success() && transcript(&lost).contains("task_close_unmerged"),
+        "{}",
+        transcript(&lost)
+    );
+    f.git_repo(&["branch", "-f", "main", &main]);
+    // An unrelated receipt must not exempt a new revision from the live check.
+    f.project
+        .update("tasks", TASK_CLEAN, None, &mut |row| {
+            let revision =
+                JsonValue::Number(wefton_foundation::core_error::JsonNumber::Unsigned(2));
+            row.fields.insert("reportRevision".into(), revision.clone());
+            let Some(JsonValue::Array(rows)) = row.fields.get_mut("reviews") else {
+                panic!()
+            };
+            let JsonValue::Object(pass) = &mut rows[0] else {
+                panic!()
+            };
+            pass.insert("reportRevision".into(), revision);
+            Ok(None)
+        })
+        .unwrap();
+    let stale = close(&f);
+    assert!(
+        !stale.status.success() && transcript(&stale).contains("review state: stale"),
+        "{}",
+        transcript(&stale)
+    );
+}
+
+#[test]
+fn refused_restack_does_not_install_main_in_worker() {
+    let f = advance(Fixture::new(json!({})), "discarded", "discarded");
+    let tip = f.make_passed_task(TASK_CLEAN, A, "worker", &[("mine", "work".into())]);
+    let base = f.base.clone();
+    f.git_repo(&["reset", "--hard", "main~1"]);
+    let f = advance(f, "replacement", "replacement");
+    let has_target = || {
+        seat_try(&f, "worker", &["cat-file", "-e", &f.base])
+            .status
+            .success()
+    };
+    let request = |key: &str| {
+        f.op(&json!({
+            "v":1, "op":"restack", "key":key, "task":TASK_CLEAN,
+            "expectBase":base, "expectTip":tip, "expectMain":f.base
+        }))
+    };
+    let set_state = |state: &str| {
+        f.project
+            .update("tasks", TASK_CLEAN, None, &mut |row| {
+                row.fields
+                    .insert("state".into(), JsonValue::String(state.into()));
+                Ok(Some(row.clone()))
+            })
+            .unwrap();
+    };
+    assert!(!has_target());
+    set_state("VERIFIED");
+    let out = request("refused");
+    assert!(!out.status.success(), "{}", transcript(&out));
+    assert!(!has_target(), "refused request installed a pack");
+    set_state("REPORTED");
+    let out = request("accepted");
+    assert!(out.status.success(), "{}", transcript(&out));
+    assert!(has_target(), "approved request must install the target");
+}
+
+/// Both histories changed a declared list to the very same contents.
+/// Neither a union review nor a leader's no-check exception is needed.
+#[test]
+fn identical_declared_list_on_crossed_tips_lands_without_an_exception() {
+    let (f, tip) = crossed(
+        Fixture::new(json!({"integration":{"listFiles":["base.txt"]}})),
+        Crossed::Same,
+    );
+    let out = command(
+        &f,
+        &[
+            "promote",
+            "--task",
+            TASK_CLEAN,
+            "--expect-main",
+            &f.base,
+            "--actor",
+            HUMAN,
+        ],
+    );
+    assert!(out.status.success(), "{}", transcript(&out));
+    let landed = f.git_repo(&["rev-parse", "main"]);
+    assert_ne!(landed, f.base);
+    assert_ne!(landed, tip);
+    shows(&f, "base.txt", "same");
 }

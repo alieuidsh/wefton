@@ -62,7 +62,8 @@ pub(crate) fn init_installed_runtime(data_dir: &Path) -> Result<&'static Environ
                 .as_deref()
                 .is_some_and(|seen| crate::parts::still_same(&path, seen))
         }) {
-            let p = path.display();
+            let p = path.to_string_lossy();
+            let p = super::integrity_name(&p);
             return Err(model_integrity_error(format!(
                 "{p} changed while it was loaded; run the command again / {p} 在載入時被改動；請再執行一次指令"
             )));

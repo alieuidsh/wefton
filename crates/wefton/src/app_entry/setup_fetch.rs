@@ -375,13 +375,13 @@ const LOOPBACK_ONLY: &str = "loopback-only";
 /// Dead loopback prefix every test download address uses under the
 /// guard: this machine, a port where nothing listens.
 #[cfg(debug_assertions)]
-const LOOPBACK_DEAD: &str = "https://127.0.0.1:9/";
+const LOOPBACK_DEAD: &str = "http://127.0.0.1:9/";
 
 /// The loopback-only test guard: no test reaches a real download
 /// address; one that downloads names its own table (and, for signed
 /// rows, its own fetch server).
 #[cfg(debug_assertions)]
-fn loopback_only() -> bool {
+pub(super) fn loopback_only() -> bool {
     std::env::var_os("WEFTON_TEST_FETCH_TABLE").is_some_and(|value| value == LOOPBACK_ONLY)
 }
 
@@ -390,7 +390,7 @@ fn loopback_only() -> bool {
 /// one place gives the addresses to the download, so a test that
 /// forgets its own table or list fails instead of reaching a real
 /// address.
-fn download_address(url: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn download_address(url: &str) -> std::borrow::Cow<'_, str> {
     #[cfg(debug_assertions)]
     if loopback_only()
         && let Some(rest) = url.strip_prefix("https://")
@@ -409,11 +409,12 @@ pub(crate) fn download_spec(mut spec: PlannedFetch) -> PlannedFetch {
     let url = download_address(&spec.url).into_owned();
     if url != spec.url {
         spec.host = url
-            .strip_prefix("https://")
+            .strip_prefix("http://")
             .and_then(|rest| rest.split('/').next())
             .unwrap_or("127.0.0.1")
             .to_owned();
         spec.url = url;
+        spec.redirect_host = None;
     }
     spec
 }
@@ -421,10 +422,30 @@ pub(crate) fn download_spec(mut spec: PlannedFetch) -> PlannedFetch {
 /// The table a download reads. Under [`LOOPBACK_ONLY`] (debug builds) every address is on this
 /// machine, on a port where nothing listens, so a test that forgets its own table fails instead
 /// of reaching a real address. Reports keep reading the reviewed table as it is.
-fn download_table(text: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn download_table(text: &str) -> std::borrow::Cow<'_, str> {
     #[cfg(debug_assertions)]
     if loopback_only() {
-        return std::borrow::Cow::Owned(text.replace("https://", LOOPBACK_DEAD));
+        // Rewrite decoded URLs (including escaped slashes) and remove
+        // the second destination a redirect could otherwise reach.
+        let Ok(mut rows) = serde_json::from_str::<Vec<serde_json::Value>>(text) else {
+            return std::borrow::Cow::Borrowed("[]");
+        };
+        for row in &mut rows {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("redirect_host");
+            }
+            if let Some(artifacts) = row
+                .get_mut("artifacts")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for artifact in artifacts {
+                    if let Some(url) = artifact["url"].as_str() {
+                        artifact["url"] = download_address(url).as_ref().into();
+                    }
+                }
+            }
+        }
+        return std::borrow::Cow::Owned(serde_json::Value::Array(rows).to_string());
     }
     std::borrow::Cow::Borrowed(text)
 }
@@ -810,7 +831,11 @@ pub(crate) fn run_setup_fetch_in(
                 row["next"] = answer.command.clone().into();
                 if row["ok"] == false {
                     row["manual_step"] = answer.command.clone().into();
-                    row["manual_step_zh_tw"] = answer.command.into();
+                    row["manual_step_zh_tw"] = if super::paid_models::untypeable(data_dir) {
+                        super::paid_models::RENAME_DATA_DIR_ZH.into()
+                    } else {
+                        answer.command.into()
+                    };
                 }
                 emit_row(out, &row)
             } else {
@@ -864,6 +889,7 @@ pub(crate) fn run_setup_fetch_in(
                 reason
             };
             let (en, zh) = super::setup_attempts::with_path_hint(
+                data_dir,
                 id,
                 &format!("{name} {en}. Nothing was downloaded."),
                 &format!("{name} {zh}，沒有下載任何檔案。"),
@@ -1047,7 +1073,7 @@ pub(crate) fn run_setup_fetch_in(
                 Some("reviewed_download_unavailable"),
                 None,
             ));
-            let (en, zh) = super::setup_attempts::with_path_hint(id, &en, &zh);
+            let (en, zh) = super::setup_attempts::with_path_hint(data_dir, id, &en, &zh);
             finish(
                 out,
                 serde_json::json!({
@@ -1136,7 +1162,7 @@ pub(crate) fn run_setup_fetch_in(
                         }
                         let fetch = fetched.command;
                         let (en, zh) = super::setup_attempts::setup_failure_sentence(
-                            id, &version, &url, &fetch,
+                            data_dir, id, &version, &url, &fetch,
                         );
                         emit_line(out, en, zh)?;
                         continue;
@@ -1150,6 +1176,7 @@ pub(crate) fn run_setup_fetch_in(
                         format!("{id} {version}：{}", error.reason.message_zh_tw()).into();
                 }
                 let (en, zh) = super::setup_attempts::with_path_hint(
+                    data_dir,
                     id,
                     row["message"].as_str().unwrap_or_default(),
                     row["message_zh_tw"].as_str().unwrap_or_default(),

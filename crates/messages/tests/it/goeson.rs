@@ -201,6 +201,7 @@ fn setup(db: &FileStore, kind: Kind, part: bool) -> &'static str {
 #[test]
 fn goeson_crash_child() {
     let Some(path) = std::env::var_os("GOESON_CUT_DIR") else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let dir = Path::new(&path);

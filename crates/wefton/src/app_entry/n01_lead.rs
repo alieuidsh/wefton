@@ -305,19 +305,13 @@ pub fn keep_acting_leader(argv: &[String], context: &GlobalContext) {
                 .map(String::as_str)
         })
     });
-    // The dispatch gate refuses a bound process that names anyone else,
-    // but this runs first: renew for nobody it could not name there.
-    match wefton_cli::caller::binding() {
-        wefton_cli::caller::Binding::Broken(_) => return,
-        wefton_cli::caller::Binding::Agent(id)
-            if named.is_some_and(|name| name != format!("agent:{id}")) =>
-        {
-            return;
-        }
-        _ => {}
-    }
+    // Dispatch supplies the bound actor even without --actor. Terminal
+    // defaults deliberately omit it, so use the same decision here.
+    let Ok(bound) = wefton_cli::caller::admit(argv, &wefton_cli::caller::binding()) else {
+        return;
+    };
     let data_dir = context.data_dir.as_path();
-    let actor = named.or(context.actor.as_deref());
+    let actor = bound.as_deref().or(named).or(context.actor.as_deref());
     let Some(actor) = actor else {
         return;
     };

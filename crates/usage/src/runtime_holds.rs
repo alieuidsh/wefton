@@ -634,6 +634,18 @@ pub fn load(
     now: u64,
     relay: &mut dyn FnMut() -> Result<(), WeftonError>,
 ) -> Result<Option<RuntimeHold>, WeftonError> {
+    load_or_clear_day(store, key, now, relay, false)
+}
+
+/// A day limit owns only this exact hold, never other groups covered
+/// by the seat or a different reason installed since the inventory.
+pub(crate) fn load_or_clear_day(
+    store: &dyn StorePort,
+    key: &HoldKey,
+    now: u64,
+    relay: &mut dyn FnMut() -> Result<(), WeftonError>,
+    clear_day: bool,
+) -> Result<Option<RuntimeHold>, WeftonError> {
     relay()?;
     let Some(row) = store.get(COLLECTION, &identity(key)?)? else {
         return Ok(None);
@@ -642,18 +654,22 @@ pub fn load(
     if !active {
         return Ok(None);
     }
-    if deadline(&hold).is_some_and(|d| d <= now) {
-        write_hold(
-            store,
-            Some(&row),
-            &hold,
-            false,
-            Some(("system", "runtime_hold.expire", now)),
-        )?;
-        relay()?;
-        return Ok(None);
-    }
-    Ok(Some(hold))
+    let action = if deadline(&hold).is_some_and(|d| d <= now) {
+        "runtime_hold.expire"
+    } else if clear_day && &hold.key == key && crate::api_route::is_day_hold(&hold) {
+        "runtime_hold.clear"
+    } else {
+        return Ok(Some(hold));
+    };
+    write_hold(
+        store,
+        Some(&row),
+        &hold,
+        false,
+        Some(("system", action, now)),
+    )?;
+    relay()?;
+    Ok(None)
 }
 
 pub fn claim_notice(
@@ -769,6 +785,92 @@ fn lift(
         relay()?;
     }
     Ok(cleared)
+}
+
+/// A measured limit belongs to the plan that reported it. A complete
+/// answer replaces even groups that disappeared. Refusals still require
+/// the separate release margin, and named accounts have their own keys.
+pub(crate) fn reconcile_measured(
+    store: &dyn StorePort,
+    snapshot: &wefton_contracts::usage_records::UsageReadSnapshot,
+    now: std::time::SystemTime,
+    complete_query: bool,
+) -> Result<(), WeftonError> {
+    use wefton_contracts::usage_records::{ReadAttemptStatus, ReadingValidity};
+    let attempt = &snapshot.health.latest_attempt;
+    let runtime = &snapshot.binding.runtime_or_route_id;
+    if attempt.status != ReadAttemptStatus::Success
+        || !snapshot.applicability_known
+        || snapshot.readings.is_empty()
+        || snapshot.readings.iter().any(|r| {
+            r.observed_at_utc != attempt.observed_at_utc
+                || r.quota.runtime_or_route_id != *runtime
+                || r.quota.opaque_source_id != snapshot.binding.opaque_source_binding
+                || r.remaining_percent
+                    .is_none_or(|n| !(0.0..=100.0).contains(&n))
+                || r.used_percent.is_none_or(|n| !(0.0..=100.0).contains(&n))
+                || crate::read_state::reading_validity(
+                    r,
+                    &snapshot.health,
+                    snapshot.effective_check_minutes,
+                    now,
+                ) != ReadingValidity::Valid
+        })
+    {
+        return Ok(());
+    }
+    let observed = attempt
+        .observed_at_utc
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64;
+    let catalog = wefton_feature_ports::launch_judge::pool_catalog(
+        wefton_state_ports::store::RecordReader::Store(store),
+    );
+    let mut batch = HoldBatch::default();
+    for hold in peek_all(store, observed)? {
+        if hold.reason != MEASURED_PLAN_LIMIT
+            || hold.pool() != runtime
+            || hold.set_at >= observed
+            || !matches!(hold.kind, HoldKind::Quota { .. })
+        {
+            continue;
+        }
+        let covers = |r: &wefton_contracts::usage_records::QuotaReading| {
+            SeatPool::reading_covers_hold(
+                runtime,
+                r.quota.model_scope.as_deref(),
+                &catalog,
+                hold.pool(),
+                hold.quota_group(),
+            )
+        };
+        if (!complete_query && !snapshot.readings.iter().any(covers))
+            || snapshot.last_good_readings.iter().any(|r| {
+                covers(r)
+                    && (r.remaining_percent.is_none_or(|v| v <= 0.0)
+                        || r.used_percent.is_none_or(|v| v >= 100.0))
+            })
+        {
+            continue;
+        }
+        if let Some(row) = store.get(COLLECTION, &identity(&hold.key)?)?
+            && parse(&row)? == (hold.clone(), true)
+        {
+            batch.stage(
+                Some(&row),
+                &hold,
+                false,
+                Some(("system:usage", "runtime_hold.clear", observed)),
+                None,
+            )?;
+        }
+    }
+    if !batch.changes.is_empty() {
+        batch.commit(store)?;
+    }
+    Ok(())
 }
 
 pub fn clear_after_reading(

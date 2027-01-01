@@ -29,8 +29,10 @@ without shell expansion or pipelines. Use project check tools or
 `grep`, `test`, `true`, `false`, `cmp` or `diff`. For more complex
 checks use a repository script such as `run: sh check.sh`.
 
-Creation tries the commands on the project's main commit. A failure
-there is fine. A pass is marked “was green before”. On each report the
+On Linux, `task create` tries the commands on the project's main commit.
+A failure on main is fine. A pass is marked “was green before”.
+Tasks created by dispatch or `agent ask` first run the commands at report time.
+A report for a task with commands needs a commit. On each report the
 host runs the commands on a private copy of the reported commit with
 the project check sandbox, network restrictions and default time and
 memory limits. No model quota is used. The worker cannot change these
@@ -53,7 +55,14 @@ for these files and tools. Each project folder gets its own checks. For
 example, `page/test.sh` and `server/Makefile` can both run, each in its
 own folder. The scan visits up to 256 folders, four levels deep, and
 keeps up to 20 checks. It skips hidden folders, dependencies and build
-output. The opening answer names missing tools when nothing can run.
+output. The opening answer names missing tools even when other checks can run.
+
+A package with its own lock file uses that file. Otherwise a workspace
+member shares the nearest parent lock. Wefton matches member folders
+against `packages` in `pnpm-workspace.yaml` for pnpm or `workspaces` in
+`package.json` for Yarn and Bun. The scan accepts up to 128 glob patterns
+of 256 bytes each, including exclusions starting with `!`.
+Without a `packages` key, pnpm includes all scanned descendants.
 
 | What wefton finds | What it tries |
 |---|---|
@@ -139,9 +148,13 @@ checks; a name matches `^[a-z0-9-]{1,40}$`.
 
 - `argv` (required): the command. The first word must be an executable the
   sandbox provides: `sh` everywhere; on Linux x86_64 also the installed test tools above, including `python3`. Paths, flags that execute code (`-c` and
-  friends) are refused. On Linux x86_64, a file can use
-  `["cargo", "fmt", "--all", "--check"]` with the installed Rust toolchain.
-  `cargo test` comes from detection.
+  friends) are refused. On Linux x86_64, a file can also use the installed Rust toolchain: `cargo test`, `cargo clippy`, `cargo fmt`, `cargo check` or
+  `cargo xtask` (and `cargo nextest` when `cargo-nextest` stands in `/usr/bin` or `/bin`); `cargo clippy` and `cargo fmt` need their toolchain components
+  too. Detection proposes under the same rule. The component binaries run only through their `cargo` subcommand, never as the first word. A refusal names
+  the missing executable, where the sandbox looked, and the remedy; an unsupported executable names the supported set instead. A check of the project runs the
+  project's own code in any case (`sh` scripts, `make`, `npm`, and the tests and build scripts of `cargo test` may start whatever they like), so the
+  boundary is the sandbox (folders, network, environment), which is the same for all of them and is not touched here; the look at cargo's arguments is
+  there to catch mistakes, not attacks.
 - `cwd` selects a project subfolder for the check. The default is the root.
 - `wall_s`: wall-clock seconds (default 1800).
 - `cpu_s`: processor seconds (default 1800, following the wall clock).

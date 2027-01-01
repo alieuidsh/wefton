@@ -807,3 +807,11 @@ fn a_known_code_decides_before_the_words() {
         ProviderFault::ModelUnknown { status: 400 }
     );
 }
+
+#[test]
+fn busy_sentence_uses_the_router_backoff_limit() {
+    let fault = ProviderFault::of(429, "", "m", ErrorEnd::Whole, Some(99_999_999));
+    assert!(fault
+        .sentence_en()
+        .contains(&format!("{} seconds", crate::router::MAX_BACKOFF_SECS)));
+}

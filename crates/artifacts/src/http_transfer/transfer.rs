@@ -120,6 +120,11 @@ fn redirect_client(
     if target.scheme() != "https" {
         return Ok(None);
     }
+    #[cfg(debug_assertions)]
+    if std::env::var_os("WEFTON_TEST_FETCH_TABLE").is_some_and(|value| value == "loopback-only") {
+        wefton_foundation::eprintln_clean!("test-network-refused: non-loopback HTTP redirect");
+        return Err(redirect_refused());
+    }
     let host = target.host_str().ok_or_else(redirect_refused)?;
     let addresses = resolve_redirect_host(host, end, cancellation, lookup)?;
     client_builder()

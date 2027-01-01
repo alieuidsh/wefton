@@ -9,7 +9,7 @@ resolver = "3"
 [package]
 name = "wefton-full"
 description = "The published wefton program, browser engine included."
-version = "0.1.0"
+version = "0.1.1"
 license = "Apache-2.0"
 edition = "2024"
 rust-version = "1.99.1"
@@ -119,7 +119,7 @@ getrandom = { version = "=0.4.3", default-features = false, features = ["std"] }
 # Base64 encode/decode (host-state records); no SIMD feature.
 base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
 # JSON parser (foundation's JsonValue has no parser).
-serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
 # Float printer with ECMAScript JSON.stringify output (canonical JSON numbers match reference hashes).
 ryu-js = { version = "=1.0.3", default-features = false }
 # YAML 1.2 core-schema parser (plugin manifests; `off` stays a string); no encoding_rs.

@@ -1039,6 +1039,7 @@ fn race_child_sends() {
         std::env::var("WEFTON_ROOTSTORE_RACE_DIR").ok(),
         std::env::var("WEFTON_ROOTSTORE_RACE_TAG").ok(),
     ) else {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     };
     let fx = fixtures::fx_at(std::path::Path::new(&dir));
@@ -1168,4 +1169,92 @@ fn move_after_a_staged_write_returns_the_version_the_store_writes() {
     let final_row = store.get("tasks", &task.id).unwrap().unwrap();
     assert_eq!(final_row.version, 2);
     assert_eq!(returned.get(), 2, "one too high without the fix");
+}
+
+#[test]
+fn late_word_respects_publication_and_reopens_atomically() {
+    use fixtures::{LEAD, LEAD_ID, PROJECT, WORKER_ID};
+    use wefton_foundation::core_error::JsonValue;
+    use wefton_state_ports::store::InsertRecord;
+    let text = |s: &str| JsonValue::String(s.into());
+    for publishing in [true, false] {
+        let (fx, mem) = fixtures::fx_mem(false);
+        let store = fx.state.store();
+        let insert = |collection, id: &str, fields| {
+            store
+                .insert(
+                    collection,
+                    &InsertRecord {
+                        id: id.into(),
+                        fields,
+                    },
+                )
+                .unwrap();
+        };
+        let id = "task-1";
+        insert(
+            "tasks",
+            id,
+            [
+                ("projectId".into(), text(PROJECT)),
+                ("state".into(), text("REPORTED")),
+                ("assignee".into(), text(WORKER_ID)),
+            ]
+            .into(),
+        );
+        insert(
+            "leases",
+            PROJECT,
+            [("holderId".into(), text(LEAD_ID))].into(),
+        );
+        if publishing {
+            insert(
+                "integration-batches",
+                "batch-1",
+                [
+                    ("projectId".into(), text(PROJECT)),
+                    ("state".into(), text("publishing")),
+                    (
+                        "publishingMembers".into(),
+                        JsonValue::Object([(id.into(), JsonValue::Null)].into()),
+                    ),
+                ]
+                .into(),
+            );
+        } else {
+            mem.reset_writes(Some(1));
+        }
+        let mut request = request_with_key("late-word");
+        request.from = LEAD_ID.into();
+        request.actor = LEAD.into();
+        request.to = WORKER_ID.into();
+        request.task_id = Some(id.into());
+        request.body = [
+            ("kind".into(), text("steer")),
+            ("text".into(), text("Check the second file too")),
+        ]
+        .into();
+        let send = || wefton_messages::msg_send::send_message(&fixtures::sender(&fx), &request);
+        let before = mem.snapshot();
+        let error = send().unwrap_err();
+        assert_eq!(mem.snapshot(), before);
+        if publishing {
+            assert_eq!(
+                error.details.get("reason"),
+                Some(&text("task_send_refused_publishing"))
+            );
+            assert_eq!(error.details.get("batch"), Some(&text("batch-1")));
+        } else {
+            assert_eq!(mem.writes(), 1);
+            mem.reset_writes(None);
+            let sent = send().unwrap();
+            assert_eq!(send().unwrap().record.id, sent.record.id);
+            assert_eq!(message_seqs(&fx), [1]);
+            let message = store.get("messages", &sent.record.id).unwrap().unwrap();
+            assert_eq!(message.fields.get("reopenedTask"), Some(&text(id)));
+            assert_eq!(message.fields.get("forWorkOf"), Some(&text(id)));
+            let task = store.get("tasks", id).unwrap().unwrap();
+            assert_eq!(task.fields.get("state"), Some(&text("ASSIGNED")));
+        }
+    }
 }

@@ -45,7 +45,8 @@ fn real_iso_turn_after_an_upgrade_asks_for_a_restart() {
     let program = install.path().join("wefton");
     fs::hard_link(env!("CARGO_BIN_EXE_wefton"), &program).unwrap();
 
-    let child = wefton_testkit::command_from(&program)
+    let mut command = wefton_testkit::command_from(&program);
+    command
         .args(["session", "run", "--write", "--project", PROJECT])
         .args(["--agent", AGENT, "--actor", "human:test"])
         .args(["--poll-ms", "5000", "--max-hops", "2", "--data-dir"])
@@ -56,9 +57,13 @@ fn real_iso_turn_after_an_upgrade_asks_for_a_restart() {
         .current_dir(&root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    wefton_testkit::test_lang::pin_child_lang_after_clear(&mut command);
+    assert!(command.get_envs().any(
+        |(name, value)| name == wefton_testkit::RUNNER_AUTO_START_ENV
+            && value == Some(std::ffi::OsStr::new("0"))
+    ));
+    let child = command.spawn().unwrap();
     let mut running = Running(Some(child));
 
     let mut services = compose(&root);

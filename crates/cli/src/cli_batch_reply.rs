@@ -65,7 +65,10 @@ pub(super) fn check_references(
             source.cmd[0].as_str(),
             source.cmd.get(1).map(String::as_str),
         ) {
-            ("task", Some("create")) => matches!(field, "taskId" | "created" | "briefSha256"),
+            ("task", Some("create")) => matches!(
+                field,
+                "taskId" | "created" | "briefSha256" | "tier" | "review"
+            ),
             ("version" | "-v" | "--version", _) => {
                 matches!(field, "version" | "note" | "listSequence")
             }

@@ -29,7 +29,6 @@ pub fn classify_prerequisite(row: &mut CheckRunEvidence, project: &str) {
                 "could not resolve host",
                 "temporary failure in name resolution",
                 "name or service not known",
-                "enotfound",
                 "eai_again",
                 "enetunreach",
                 "connection refused",
@@ -51,6 +50,13 @@ pub fn classify_prerequisite(row: &mut CheckRunEvidence, project: &str) {
             ]
             .into_iter()
             .find(|pattern| lower.contains(pattern))
+            // Python's FileNotFoundError contains "enotfound" mid-word.
+            .or_else(|| {
+                lower
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|word| word == "enotfound")
+                    .then_some("enotfound")
+            })
         });
     if matches!(code, 77 | 126 | 127) || diagnostic.is_some() {
         let reason = diagnostic.unwrap_or("missing tool or prerequisite");
@@ -111,7 +117,8 @@ pub fn run(
     let data = fs.bound_data_root()?;
     let oid =
         crate::review_repo::full_oid(commit).ok_or_else(|| invalid_command("missing commit"))?;
-    let snapshot = crate::review_copy::archive_copy::check_snapshot(fs, git, &data, repo, &oid)?;
+    let (snapshot, withheld) =
+        crate::review_copy::archive_copy::check_snapshot(fs, git, &data, repo, &oid)?;
     let root = snapshot.repo().dir().join("wt");
     let mut request = RunChecksRequest {
         cwd: root.to_string_lossy().into_owned(),
@@ -128,11 +135,19 @@ pub fn run(
         refs: Vec::new(),
         cancel_ref: (!trial).then(|| task.id.clone()),
         cancel_phase: crate::verify_copy_holds::CheckTaskPhase::Reported,
+        hidden: (!withheld.is_empty())
+            .then(|| wefton_contracts::review_wait::HiddenFact::from_withheld(&withheld)),
     };
     Ok(brief::commands(&task.fields)
         .map(|(name, argv)| {
-            run_one(verifier._executor.as_ref(), &mut request, name, argv)
-                .unwrap_or_else(|err| unavailable_row(name.into(), string_list(argv), err.message))
+            run_one(verifier._executor.as_ref(), &mut request, name, argv).unwrap_or_else(|err| {
+                unavailable_row(
+                    name.into(),
+                    string_list(argv),
+                    err.message,
+                    request.hidden.clone(),
+                )
+            })
         })
         .collect())
 }

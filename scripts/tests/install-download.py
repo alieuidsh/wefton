@@ -150,10 +150,13 @@ os.execv('/usr/bin/curl', ['curl', *args, 'http://127.0.0.1:'+os.environ['TEST_P
             second = self.release(b"# second\nexit 0", PIN)
             result = self.pipe("--version", "v0.1.0", PATH=f"{self.bin.parent}:"+self.env["PATH"])
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, b"wefton setup\n")
+            self.assertIn(b"Updated wefton", result.stdout)
+            self.assertIn(b"No further setup is needed", result.stdout)
+            self.assertNotIn(b"wefton setup", result.stdout)
             self.assertEqual(self.bin.read_bytes(), second)
             self.assertEqual(self.record.read_text(), f"{hashlib.sha256(second).hexdigest()}  {self.bin}\n")
             self.assertEqual(self.server.requests, [PIN+"SHA256SUMS", PIN+NAME])
+            self.bin.unlink()
             self.server.requests.clear()
 
 

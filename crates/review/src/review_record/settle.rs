@@ -108,6 +108,7 @@ pub(crate) fn record_under_review_lock(
     let store = recorder._state.project_store(project)?;
     let project_guard = project_lock(store, project)?;
     let mut current = task(store, project, &request.task_id)?;
+    let advisory = current.fields.contains_key("second_look_of");
     if string(&current.fields, "assignee") == Some(request.reviewer_agent_id.as_str()) {
         return Err(CheckError::refused(
             &current,
@@ -155,6 +156,9 @@ pub(crate) fn record_under_review_lock(
             )
         })?;
         evidence::check_part(&current, &message, &matched.part)?;
+        // Validate before acknowledging the part so its reviewer can correct named fields.
+        use crate::review::feedback::finding_rule_changes;
+        finding_rule_changes(&mut request.findings.clone(), project, &[], None, store)?;
         let oid = string(&current.fields, "reviewPartsOid")
             .or_else(|| string(&current.fields, "tip"))
             .ok_or_else(|| {
@@ -170,6 +174,7 @@ pub(crate) fn record_under_review_lock(
         };
         let part_summary = request.summary.clone().unwrap_or_default();
         let mut part_fields = current.fields.clone();
+        part_fields.remove(wefton_feature_ports::review_intake_failure::FIELD);
         crate::review::parts::insert_verdict(
             &mut part_fields,
             &matched.part,
@@ -531,11 +536,11 @@ pub(crate) fn record_under_review_lock(
                 Ok(export) => aggregated_export = Some(export),
                 Err(reason)
                     if reason.contains(" conflicts with ")
-                        || reason.contains("have repairs that do not apply")
-                        || reason.contains(" repair refused:") =>
+                        || reason.contains("have repairs that do not apply") =>
                 {
+                    // Taken repairs changed the trees; their failed join has no approval.
                     aggregated_request.verdict = Verdict::Fail;
-                    consolidated.push_str(&format!("\nRepair conflict: {reason}"));
+                    consolidated.push_str(&format!("\nRepair conflict / 修補衝突: {reason}. Resolve the repairs, report the joined commit, then have one reviewer review that exact tip. / 請整合修補並回報合併提交，再由一位審查者審查該提交。"));
                     aggregated_export = Some(super::super::repair::Export::NoCopy);
                 }
                 Err(reason) => {
@@ -574,9 +579,10 @@ pub(crate) fn record_under_review_lock(
     )?;
     let checks = request.checks.clone().unwrap_or_default();
     let verdict = request.verdict.clone();
-    let read_only = request
-        .read_only_review
-        .unwrap_or(verdict == Verdict::Pass && checks.is_empty());
+    let read_only = advisory
+        || request
+            .read_only_review
+            .unwrap_or(verdict == Verdict::Pass && checks.is_empty());
     let artifact = body
         .get("artifact")
         .cloned()
@@ -734,7 +740,9 @@ pub(crate) fn record_under_review_lock(
             }
         }
     }
-    let live_tip = if set_oid.is_some() {
+    let live_tip = if advisory {
+        reviewed_oid.clone()
+    } else if set_oid.is_some() {
         set_oid
     } else {
         live_worker_tip(recorder, &author, &current).unwrap_or_default()
@@ -785,7 +793,7 @@ pub(crate) fn record_under_review_lock(
         })?;
         let next_round = decision.global();
         let limited = decision.is_limited();
-        if resolution.is_none() && !scoped && verdict == Verdict::Fail {
+        if !advisory && resolution.is_none() && !scoped && verdict == Verdict::Fail {
             current
                 .fields
                 .insert("lastReworkReviewId".into(), text(&review_id));
@@ -949,7 +957,11 @@ pub(crate) fn record_under_review_lock(
             loop_id: None,
             loop_kind: None,
             round,
-            purpose: ReviewPurpose::Production,
+            purpose: if advisory {
+                ReviewPurpose::Evaluation
+            } else {
+                ReviewPurpose::Production
+            },
             author: snapshot(&policy, &author),
             reviewer: snapshot(&policy, &reviewer),
             findings: request.findings.clone(),
@@ -961,17 +973,29 @@ pub(crate) fn record_under_review_lock(
             grader: Grader::Model,
             transcript_refs: Vec::new(),
             evidence_refs: vec![request_id.into()],
-            audit_of: string(&current.fields, "reviewAuditOf").map(str::to_owned),
+            audit_of: string(
+                &current.fields,
+                if advisory {
+                    "sampleReview"
+                } else {
+                    "reviewAuditOf"
+                },
+            )
+            .map(str::to_owned),
             author_alias: crate::review::run_ledger::sealed_alias(store, request_id)?,
         };
         let event_id = crate::review::ledger::verdict_event_id(&signed);
-        let feedback_changes = crate::review::feedback::finding_rule_changes(
-            &mut signed.findings,
-            project,
-            &[],
-            Some(&event_id),
-            store,
-        )?;
+        let feedback_changes = if advisory {
+            Vec::new()
+        } else {
+            crate::review::feedback::finding_rule_changes(
+                &mut signed.findings,
+                project,
+                &[],
+                Some(&event_id),
+                store,
+            )?
+        };
         let [mut review_change, mut quality_change] = verdict_changes(
             &signed,
             independence,
@@ -1123,7 +1147,43 @@ pub(crate) fn record_under_review_lock(
                 }
             }
         }
+        if advisory {
+            current.fields.insert("state".into(), text("DONE"));
+            wefton_contracts::review_wait::end_review_wait(&mut current.fields);
+        }
         let mut changes = Vec::new();
+        use crate::review_assign::second_look;
+        use wefton_review_rules::second_look::{Comparison, compare};
+        if advisory {
+            changes.extend(second_look::release(store, &current, &reviewer.id)?);
+        } else if verdict == Verdict::Pass
+            && let Some(invite) = second_look::invite(
+                recorder._state.as_ref(),
+                project,
+                &current,
+                &review_id,
+                review.at,
+            )?
+        {
+            if let AuditedChange::Insert { record, .. } = &mut review_change {
+                record.fields.insert(
+                    "reviewerModel".into(),
+                    nullable(selection(&reviewer, "model").as_deref()),
+                );
+            }
+            changes.push(invite);
+        }
+        if advisory && compare(verdict == Verdict::Pass) == Comparison::Missed {
+            let notice = Disagreement {
+                id: &review_id,
+                reviewer: &reviewer.id,
+                at: review.at,
+                summary: request.summary.as_deref().unwrap_or_default(),
+                findings: &request.findings,
+            };
+            // The inbox retains every page in the verdict transaction.
+            changes.push(notice.enqueue(store, project, &current)?);
+        }
         if verdict == Verdict::Pass {
             changes.extend(crate::integration_queue::admission(
                 store, project, &current,
@@ -1137,7 +1197,25 @@ pub(crate) fn record_under_review_lock(
                 version: row.version,
             });
         }
+        // Keep only the IDs needed to resume this repair. The task remains
+        // authoritative even if a return or a new report races the sweep.
+        if string(
+            &current.fields,
+            wefton_feature_ports::review_freshness::REPAIR_PENDING,
+        ) == Some(&review_id)
+        {
+            changes.push(AuditedChange::Insert {
+                collection: wefton_feature_ports::review_freshness::OPEN_REPAIRS.into(),
+                record: wefton_state_ports::store::InsertRecord {
+                    id: review_id.clone(),
+                    fields: [("task".into(), text(&current.id))].into(),
+                },
+            });
+        }
         let mut saved = current.clone();
+        saved
+            .fields
+            .remove(wefton_feature_ports::review_intake_failure::FIELD);
         if owns_copy {
             saved.fields.insert("reviewCopy".into(), JsonValue::Null);
         }
@@ -1145,7 +1223,8 @@ pub(crate) fn record_under_review_lock(
         changes.extend(chain_changes);
         changes.extend(terminal);
         changes.extend(feedback_changes);
-        if cfg!(feature = "stall-zero-c")
+        if !advisory
+            && cfg!(feature = "stall-zero-c")
             && !wefton_feature_ports::review_freshness::repair_confirmation_pending(&current.fields)
         {
             use wefton_contracts::stall_zero::{ResultDisposition, ResultKind};
@@ -1329,7 +1408,8 @@ pub(crate) fn record_under_review_lock(
     // rework was reported, handed over, or promoted) sends nothing. The send
     // itself dedups on that key, so a replay that already sent returns the
     // existing message.
-    if resolution.is_none()
+    if !advisory
+        && resolution.is_none()
         && !scoped
         && review.verdict == Verdict::Fail
         && !limited
@@ -1425,4 +1505,92 @@ fn unsupported_repair_scope() -> WeftonError {
         "review_repair_scope",
         "This review is bound to an exact part or integration commit. Restore the copy and review that commit, or report a FAIL with findings. / 這次審查綁定特定分區或整合提交。請還原副本並審查該提交，或回報 FAIL 並附上審查意見。",
     )
+}
+
+struct Disagreement<'a> {
+    id: &'a str,
+    reviewer: &'a str,
+    at: std::time::SystemTime,
+    summary: &'a str,
+    findings: &'a [crate::review::ledger::Finding],
+}
+
+impl Disagreement<'_> {
+    fn enqueue(
+        &self,
+        store: &dyn StorePort,
+        project: &str,
+        current: &StoredRecord,
+    ) -> Result<AuditedChange, WeftonError> {
+        let original_id = string(&current.fields, "second_look_of")
+            .filter(|id| !id.is_empty() && *id != current.id)
+            .ok_or_else(|| {
+                request_error(
+                    "advisory_original_missing",
+                    "Advisory review has no original task",
+                )
+            })?;
+        let original = task(store, project, original_id)?;
+        let first =
+            crate::review_assign::second_look::original_reviewer(store, current, &original)?
+                .ok_or_else(|| {
+                    request_error("advisory_pass_missing", "The original PASS is unavailable")
+                })?;
+        let mut report = format!(
+            "Independent review disagreement for task {} / 任務獨立審查結果不一致. PASS by {} / 初審通過. FAIL by {} / 複審未通過. Findings / 發現: {}",
+            original_id.escape_debug(),
+            first.escape_debug(),
+            self.reviewer.escape_debug(),
+            self.summary
+                .chars()
+                .take(768)
+                .collect::<String>()
+                .escape_debug(),
+        );
+        for finding in self.findings {
+            if report.len() >= 3000 {
+                break;
+            }
+            let text: String = finding.text.chars().take(256).collect();
+            report.push_str(&format!(
+                "; {} {}",
+                finding.severity.escape_debug(),
+                text.escape_debug()
+            ));
+        }
+        if report.len() > 3200 {
+            report.truncate(report.floor_char_boundary(3200));
+            report.push('…');
+        }
+        if string(&original.fields, "state") == Some("REPORTED")
+            && !original.fields.contains_key("integratedBatch")
+            && string(&original.fields, "tip") == string(&current.fields, "tip")
+            && wefton_feature_ports::review_freshness::selected_pass(&original.fields)
+                .is_some_and(|p| string(p, "id") == string(&current.fields, "sampleReview"))
+            && let Some(leader) =
+                wefton_state_ports::leader_inbox::leader_of_record(store, project)?
+                    .or_else(|| string(&current.fields, "reviewRequestSenderId").map(str::to_owned))
+        {
+            let command =
+                wefton_foundation::next_command::PrintedCommand::wefton(&["task", "return"])
+                    .arg(original_id)
+                    .flag("project", project)
+                    .flag("actor", format!("agent:{leader}"))
+                    .flag("reason", "Independent review findings");
+            report.push_str(&format!(
+                "\nTo return before promotion / 若要在合併前退回: `{command}`"
+            ));
+        }
+        wefton_state_ports::leader_inbox::enqueue(
+            store,
+            project,
+            wefton_state_ports::leader_inbox::Notice {
+                id: format!("advisory-review:{}", self.id),
+                kind: "advisory_review_disagreement".into(),
+                agent: self.reviewer.into(),
+                text: report,
+                at_ms: wefton_state_ports::stall_zero_results::epoch_ms(self.at),
+            },
+        )
+    }
 }

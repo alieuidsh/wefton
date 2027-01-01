@@ -145,6 +145,12 @@ fn stored<'a>(policy: &'a serde_json::Value, key: &str) -> Option<&'a serde_json
             .or_else(|| policy.get("limits")?.get("review")?.get("mode"));
     }
     let root = policy.get("limits")?;
+    if key == "usage.fallback_turns_per_day" {
+        let usage = root.get("usage")?;
+        return usage
+            .get("fallback_turns_per_day")
+            .or_else(|| usage.get("fallbackTurnsPerDay"));
+    }
     key.split('.').try_fold(root, |value, part| value.get(part))
 }
 
@@ -176,6 +182,13 @@ fn project_row(policy: &serde_json::Value, setting: &Setting) -> Row {
             LEADER
         },
     };
+    if setting.key == "review.second_look_percent" && value.is_none() {
+        let own = policy.pointer("/review/second_look_percent");
+        if let Some(value) = own.or_else(|| policy.pointer("/mod/review/secondLookPercent")) {
+            row.value = shown(value);
+            row.source = if own.is_some() { "project" } else { "mod" };
+        }
+    }
     if value.is_none() && setting.key == "runner.maxConcurrent" {
         let (n, source) = crate::commands::runner::concurrency(&JsonValue::Null);
         (row.value, row.source) = (n.to_string(), source);
@@ -436,7 +449,7 @@ fn set(
     };
     let actor = flags.actor(context)?;
     let project = flags.project_required(context)?;
-    if setting.key == "usage.display_zone" {
+    if setting.key == "usage.display_zone" && !matches!(value.as_str(), "default" | "null") {
         let zone = serde_json::from_str::<String>(value).unwrap_or_else(|_| value.clone());
         wefton_usage_rules::present::resolve_display_zone(None, Some(&zone), None)?;
     }
@@ -663,6 +676,10 @@ mod tests {
                 .to_string(),
             // review.*: the effective review (mods) and the review readers.
             "review.mode" => wefton_mods::resolve::effective_review(&empty_limits()).mode,
+            "review.second_look_percent" => {
+                wefton_policy_rules::policy_limits::second_look_percent_of(&empty_limits())
+                    .to_string()
+            }
             // Unset is unanswered: the review waits for the answer
             // (StoredAnswer::of_diversity), so nothing is shown as set.
             "review.diversity" => {

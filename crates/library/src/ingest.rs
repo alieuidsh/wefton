@@ -6,7 +6,7 @@ pub mod pdf_detect;
 use crate::keyword::KeywordBackend;
 use crate::skips::SkipCounts;
 use crate::{Registry, chunk, error, field, io, now, text};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -61,10 +61,15 @@ fn read_document(
     Ok((meta, bytes, digest))
 }
 
-fn patterns(patterns: &[String]) -> Result<GlobSet, WeftonError> {
+fn patterns(patterns: &[String], ignore_case: bool) -> Result<GlobSet, WeftonError> {
     let mut b = GlobSetBuilder::new();
     for p in patterns {
-        b.add(Glob::new(p).map_err(db_error)?);
+        b.add(
+            GlobBuilder::new(p)
+                .case_insensitive(ignore_case)
+                .build()
+                .map_err(db_error)?,
+        );
     }
     b.build().map_err(db_error)
 }
@@ -110,11 +115,14 @@ fn front_matter(text: &str) -> (&str, usize, Value) {
         count += 1;
         length += line.len();
         if matches!(line.trim(), "---" | "...") {
-            let value = yaml_rust2::YamlLoader::load_from_str(&yaml)
+            // Two thematic breaks can enclose ordinary Markdown prose.
+            let Some(value) = yaml_rust2::YamlLoader::load_from_str(&yaml)
                 .ok()
                 .and_then(|v| v.first().map(yaml_value))
                 .filter(Value::is_object)
-                .unwrap_or_else(|| json!({}));
+            else {
+                return (text, 1, json!({}));
+            };
             return (&text[length..], count + 1, value);
         }
         yaml.push_str(line);
@@ -624,7 +632,8 @@ impl Registry {
         self.finish_pending_purge(&dir, keyword)?;
         let start = Instant::now();
         let mut includes = strings(record.fields.get("include"));
-        if includes.is_empty() {
+        let default_includes = includes.is_empty();
+        if default_includes {
             includes = vec![
                 "**/*.md".into(),
                 "**/*.markdown".into(),
@@ -648,8 +657,8 @@ impl Registry {
                 "**/*.webm".into(),
             ];
         }
-        let includes = patterns(&includes)?;
-        let excludes = patterns(&strings(record.fields.get("exclude")))?;
+        let includes = patterns(&includes, default_includes)?;
+        let excludes = patterns(&strings(record.fields.get("exclude")), false)?;
         let db = wefton_storage::st_store::open_library_db_write(
             &dir,
             std::time::Duration::from_secs(10),
@@ -770,7 +779,6 @@ impl Registry {
                     let _ = sender.send(value);
                 });
                 if let Err(err) = worker {
-                    seen.insert(path.clone());
                     result
                         .skipped
                         .push(json!({"path":path,"reason":format!("read error: {err}")}));
@@ -780,14 +788,12 @@ impl Registry {
                 match receiver.recv_timeout(remaining) {
                     Ok(value) => read_or_skip!(value),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        seen.insert(path.clone());
                         result
                             .skipped
                             .push(json!({"path":path,"reason":"timeout:page>=1"}));
                         continue;
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        seen.insert(path.clone());
                         result
                             .skipped
                             .push(json!({"path":path,"reason":"read worker panic"}));
@@ -803,7 +809,6 @@ impl Registry {
                         (meta, bytes, digest)
                     }
                     Err(code) => {
-                        seen.insert(path.clone());
                         let (en, zh) = office::reason_messages(code);
                         result.skipped.push(
                             json!({"path":path,"reason":code,"reason_en":en,"reason_zh_tw":zh}),
@@ -852,7 +857,6 @@ impl Registry {
                     .push(json!({"path":path,"reason":"invalid UTF-8"}));
                 continue;
             }
-            seen.insert(path.clone());
             let previous: Option<(String, i64, i64)> = tx
                 .query_row(
                     "SELECT content_hash,size,mtime_ns FROM files WHERE path=?1",
@@ -865,6 +869,7 @@ impl Registry {
                 .as_ref()
                 .is_some_and(|(h, s, m)| *h == digest && *s == size && *m == mtime)
             {
+                seen.insert(path);
                 continue;
             }
             let office_extracted = if let Some(format) = office_format {
@@ -880,6 +885,11 @@ impl Registry {
                         Some((format, outcome.sections))
                     }
                     Err(code) => {
+                        // Preserve the last good version for a corrupt Office
+                        // archive, but never for a failed read or a timeout.
+                        if code == office::CODE_CORRUPT {
+                            seen.insert(path.clone());
+                        }
                         let (en, zh) = office::reason_messages(code);
                         result.skipped.push(
                             json!({"path":path,"reason":code,"reason_en":en,"reason_zh_tw":zh}),
@@ -890,6 +900,7 @@ impl Registry {
             } else {
                 None
             };
+            seen.insert(path.clone());
             result.files_changed += 1;
             tx.execute("INSERT INTO files(path,content_hash,size,mtime_ns) VALUES(?1,?2,?3,?4) ON CONFLICT(path) DO UPDATE SET content_hash=excluded.content_hash,size=excluded.size,mtime_ns=excluded.mtime_ns", params![path,digest,size,mtime]).map_err(db_error)?;
             let mut old: HashMap<String, Vec<i64>> = HashMap::new();
@@ -1040,7 +1051,11 @@ impl Registry {
                 let body = std::str::from_utf8(&bytes).map_err(db_error)?;
                 // A UTF-8 byte-order mark is an encoding signature, not text.
                 let body = body.strip_prefix('\u{feff}').unwrap_or(body);
-                let (body, first, front) = front_matter(body);
+                let (body, first, front) = if markdown {
+                    front_matter(body)
+                } else {
+                    (body, 1, json!({}))
+                };
                 for c in chunk::split(body, markdown, first) {
                     let h = hash(c.text.as_bytes());
                     let meta = metadata(&c.text, &front);

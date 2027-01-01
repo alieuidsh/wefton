@@ -696,6 +696,41 @@ fn launch_effort_overrules_the_planned_effort() {
 }
 
 #[test]
+fn launch_checks_all_worker_request_ids_before_spawning() {
+    let (_root, ctx) = project("worker-id");
+    codex_only_registry(&ctx);
+    let id = plan_id(&ctx, &["--part", "a|A|a.rs|", "--part", "中文|B|b.rs|"]);
+    let error = launch_named(&ctx, &id, "worker", "分工").expect_err("invalid part id");
+    assert_eq!(
+        error.details.get("reason"),
+        Some(&JsonValue::String("ask_request_id_invalid".into()))
+    );
+    assert!(error.message.contains("--part"));
+    assert_eq!(rows(&ctx, "agents").len(), 1);
+    assert!(rows(&ctx, "spawn-claims").is_empty());
+    assert!(rows(&ctx, "tasks").is_empty());
+    assert!(rows(&ctx, "runs").is_empty());
+}
+
+#[test]
+fn launch_checks_unicode_name_collisions_before_pinning_the_launch() {
+    let (_root, ctx) = project("worker-case");
+    codex_only_registry(&ctx);
+    let first = plan_id(&ctx, &["--file", "first.rs"]);
+    launch_named(&ctx, &first, "worker", "測Ä-b").expect("existing seat");
+    let id = plan_id(&ctx, &["--part", "a|A|a.rs|", "--part", "b|B|b.rs|"]);
+    let error = launch_named(&ctx, &id, "worker", "測ä").expect_err("second name in use");
+    assert_eq!(
+        error.details.get("reason"),
+        Some(&JsonValue::String("name_in_use".into()))
+    );
+    assert_eq!(rows(&ctx, "agents").len(), 2);
+    assert_eq!(rows(&ctx, "tasks").len(), 1);
+    let launched = launch_named(&ctx, &id, "worker", "合法").expect("can correct the name");
+    assert_eq!(launched["tasks"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn launch_name_accepts_any_language_like_spawn() {
     // Dispatch labels become agent names under the same one rule
     // spawn enforces, so a Chinese launch name works end to end.

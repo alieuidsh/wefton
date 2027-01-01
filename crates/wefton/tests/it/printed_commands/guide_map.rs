@@ -26,17 +26,46 @@ fn guide_map_installed_pages_match_the_skill_and_person_languages() {
                     "{example}"
                 );
             }
+            if args == ["guide", "review"] {
+                let prerequisites = if locale == "en" {
+                    "saved reply and a clean tree"
+                } else {
+                    "已儲存回覆且工作樹乾淨"
+                };
+                assert!(expected.contains(prerequisites), "{expected}");
+            }
         };
         read(&["guide"], first);
+        assert!(first.contains(if locale == "en" {
+            "Only if no suitable reviewer seat is idle or on its way"
+        } else {
+            "只有沒有合適的閒置或正在建立中的審查席位時"
+        }));
+        assert_eq!(
+            md_commands(first),
+            md_commands(wefton_cli::help_detail::leader_guide_text()),
+            "{locale} first-run commands"
+        );
+        assert!(first.contains("agent spawn --role reviewer --runtime meta.muse"));
+        let (_, after_consent) = first.split_once("review.diversity prefer").unwrap();
+        assert!(after_consent.contains(
+            "wefton agent spawn --role reviewer --runtime openai.codex --name checker --seat"
+        ));
         for page in PAGES {
-            read(
-                &["guide", page.topic],
-                if locale == "en" {
-                    page.english
-                } else {
-                    page.traditional
-                },
-            );
+            let body = if locale == "en" {
+                page.english
+            } else {
+                page.traditional
+            };
+            read(&["guide", page.topic], body);
+            match page.topic {
+                "assign" => assert!(body.contains("review.diversity") && body.contains("prefer")),
+                "resume" => assert!(
+                    body.contains("skips projects stopped explicitly") || body.contains("明確停止")
+                ),
+                "budget" => assert!(body.contains(SOLO_CLEAR)),
+                _ => {}
+            }
         }
     }
     let mut bound = fx.command(&["guide", "web"]);
@@ -52,6 +81,76 @@ fn guide_map_installed_pages_match_the_skill_and_person_languages() {
             .as_bytes()
     );
     assert!(!fx.run(&["guide", "../web"], Duration::from_secs(10)).0);
+}
+
+const SOLO_CLEAR: &str =
+    "wefton runtime-hold clear --pool openai.codex --group default --actor human:you";
+
+#[test]
+fn guide_map_solo_clear_example_targets_the_default_pool_without_lifting_pacing() {
+    let fx = Fixture::setup();
+    assert!(
+        fx.must(&["runtime-hold", "clear", "--help"])
+            .contains(SOLO_CLEAR)
+    );
+    let args = SOLO_CLEAR
+        .split_ascii_whitespace()
+        .skip(1)
+        .collect::<Vec<_>>();
+    let result: serde_json::Value = serde_json::from_str(&fx.must(&args)).unwrap();
+    assert_eq!(result["pool"], "openai.codex");
+    assert_eq!(result["quota_group"], "default");
+    assert!(result.get("pacingLiftedUntil").is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn solo_leader_without_runtime_does_not_count_as_vendor() {
+    use wefton_state_ports::store::StorePort;
+    let fx = Fixture::setup();
+    let store = store_at(fx.data.join("projects").join(&fx.project));
+    store
+        .update("agents", LEAD, None, &mut |row| {
+            row.fields.insert(
+                "runtimePluginId".into(),
+                wefton_foundation::core_error::JsonValue::String("none".into()),
+            );
+            Ok(Some(row.clone()))
+        })
+        .unwrap();
+    let project = fx.project_str();
+    for (args, bad) in [
+        (vec!["status", "--human"], "lead (none)"),
+        (
+            vec![
+                "runner",
+                "status",
+                "--project",
+                project,
+                "--actor",
+                "human:tester",
+            ],
+            "stall kill none:",
+        ),
+        (vec!["usage", "status", "--project", project], "none pool="),
+        (
+            vec![
+                "usage",
+                "report",
+                "--project",
+                project,
+                "--group-by",
+                "runtime",
+            ],
+            "usage_read_failed runtime=none",
+        ),
+    ] {
+        let output = fx.must(&args);
+        assert!(!output.contains(bad), "{args:?} {output}");
+        if args[1] != "report" {
+            assert!(output.contains("openai.codex"), "{args:?} {output}");
+        }
+    }
 }
 
 #[test]
@@ -123,6 +222,50 @@ fn real_iso_guide_map_setup_installs_skills_in_host_roots() {
 }
 
 #[test]
+fn guide_map_solo_task_and_runner_steps_win_over_batch_suggestions() {
+    for route in ["task", "runner"] {
+        let fx = Fixture::setup();
+        for _ in 0..2 {
+            let version = run_printed(
+                fx.command_contract(&["version".into()]),
+                Duration::from_secs(10),
+            );
+            assert!(version.status.success());
+        }
+        let args = if route == "task" {
+            vec![
+                "task".into(),
+                "show".into(),
+                fx.task.clone(),
+                "--project".into(),
+                fx.project.clone(),
+            ]
+        } else {
+            vec![
+                "runner".into(),
+                "status".into(),
+                "--project".into(),
+                fx.project.clone(),
+            ]
+        };
+        let result = run_printed(fx.command_contract(&args), Duration::from_secs(20));
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let expected = if route == "task" {
+            "next: wefton"
+        } else {
+            "wefton runner start"
+        };
+        assert!(
+            result.status.success()
+                && stdout.contains(expected)
+                && !stderr.contains("next: wefton"),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
 fn guide_map_third_single_command_suggests_batch_once() {
     let fx = Fixture::setup();
     for index in 1..=6 {
@@ -137,6 +280,20 @@ fn guide_map_third_single_command_suggests_batch_once() {
             usize::from(index == 3),
             "{index}: {lines}"
         );
+        let hints = lines
+            .lines()
+            .filter_map(|line| line.strip_prefix("next: wefton "))
+            .collect::<Vec<_>>();
+        assert_eq!(hints.len(), usize::from(index == 3), "{index}: {lines}");
+        if let Some(hint) = hints.first() {
+            let args = hint
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let followed = run_printed(fx.command_contract(&args), Duration::from_secs(10));
+            assert!(followed.status.success(), "{hint}: {followed:?}");
+            assert!(String::from_utf8_lossy(&followed.stdout).contains("batch [-]"));
+        }
     }
 }
 
@@ -147,6 +304,68 @@ fn store_at(root: PathBuf) -> wefton_storage::st_store::FileStore {
         lock_timeout: Duration::from_secs(2),
         max_cache_bytes: 0,
     })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn guide_pending_review_keeps_warnings_and_ignores_batch_in_the_path() {
+    let mut fx = Fixture::setup();
+    let data = fx._dir.path().join("project --batch notes");
+    std::fs::rename(&fx.data, &data).unwrap();
+    fx.data = data;
+    insert(
+        &store_at(fx.data.join("projects").join(&fx.project)),
+        "tasks",
+        "task_sample",
+        serde_json::json!({
+            "projectId": fx.project, "state":"REPORTED", "assignee":WORKER,
+            "reportRevision":1, "creator":LEAD, "title":"sample"
+        }),
+    );
+    for (lang, heading, warning, first_warning) in [
+        (
+            "en",
+            "Next review step",
+            "Never send the reviewer a direct assignment",
+            "Never ask a reviewer directly",
+        ),
+        (
+            "zh-TW",
+            "審查的下一步",
+            "勿直接派工給審查者",
+            "切勿直接派工給審查者",
+        ),
+    ] {
+        let page = |args: &[&str]| {
+            let mut cmd = fx.command(args);
+            cmd.env("WEFTON_LANG", lang)
+                .env("WEFTON_PROJECT", &fx.project)
+                .arg("--data-dir")
+                .arg(&fx.data);
+            let out = run_printed(cmd, Duration::from_secs(15));
+            assert!(out.status.success(), "{out:?}");
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(text.starts_with(heading), "{text}");
+            let (_, body) = text.split_once("\n\n").unwrap();
+            assert!(!body.contains("wefton review assign"), "{body}");
+            body.to_owned()
+        };
+        let first = page(&["guide"]);
+        assert!(
+            first.contains(first_warning) && first.contains("wefton review verify"),
+            "{first}"
+        );
+        let review = page(&["guide", "review"]);
+        assert!(
+            review.contains(warning) && review.contains("wefton review promote --task"),
+            "{review}"
+        );
+        let ledger = page(&["guide", "ledger"]);
+        assert!(
+            ledger.contains("wefton review integrate") && ledger.contains("wefton review bisect"),
+            "{ledger}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -165,9 +384,15 @@ fn guide_map_session_hold_points_to_available_seats_once() {
         "holds".into(),
         "--project".into(),
         fx.project.clone(),
+        "--data-dir".into(),
+        fx.data.to_str().unwrap().into(),
     ];
+    let other = fx._dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
     for first in [true, false] {
-        let output = run_printed(fx.command_contract(&args), Duration::from_secs(10));
+        let mut show = fx.command_contract(&args);
+        show.env("WEFTON_DATA_DIR", &other);
+        let output = run_printed(show, Duration::from_secs(10));
         assert!(output.status.success(), "{output:?}");
         let err = String::from_utf8(output.stderr).unwrap();
         assert_eq!(
@@ -175,6 +400,20 @@ fn guide_map_session_hold_points_to_available_seats_once() {
             first,
             "{err}"
         );
+        if first {
+            let hint = err
+                .lines()
+                .find_map(|line| line.strip_prefix("next: wefton "))
+                .unwrap();
+            let words = shlex::split(hint).unwrap();
+            let mut list = fx.command(&[]);
+            list.env("WEFTON_DATA_DIR", &other).args(words);
+            let agents = run_printed(list, Duration::from_secs(15));
+            assert!(
+                agents.status.success() && String::from_utf8_lossy(&agents.stdout).contains(WORKER),
+                "{agents:?}"
+            );
+        }
     }
     args.push("--json".into());
     let output = run_printed(fx.command_contract(&args), Duration::from_secs(10));
@@ -184,6 +423,38 @@ fn guide_map_session_hold_points_to_available_seats_once() {
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["counts"]["holds"],
         1
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn guide_promote_accepts_the_exported_project_and_prefers_the_flag() {
+    let fx = Fixture::setup();
+    let guide = wefton_cli::help_detail::leader_guide_text();
+    let line = md_commands(guide)
+        .into_iter()
+        .find(|line| line.starts_with("wefton review promote "))
+        .unwrap();
+    let mut args = guide_skill_words(&fx, &line);
+    for explicit in [true, false] {
+        let mut command = fx.command_contract(&args);
+        if explicit {
+            command.env("WEFTON_PROJECT", "proj_other");
+        }
+        let result = run_printed(command, Duration::from_secs(25));
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            text.contains("Main moved since the plan was requested"),
+            "{args:?}: {text}"
+        );
+        if explicit {
+            let i = args.iter().position(|arg| arg == "--project").unwrap();
+            args.drain(i..i + 2);
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -455,6 +726,12 @@ const EXPECTED: &[ExpectedRefusal] = &[
         prefix: "wefton agent spawn --name <worker>",
         marker: "no runtime is READY",
         phrase: "runtime admission",
+    },
+    ExpectedRefusal {
+        page: "SKILL",
+        prefix: "wefton agent spawn --role reviewer",
+        marker: "runtime_not_ready",
+        phrase: "signed-in vendor",
     },
     ExpectedRefusal {
         page: "SKILL",
@@ -932,6 +1209,35 @@ fn guide_prep(fx: &Fixture, page: &str) -> GuidePrep {
         ]);
         let created: serde_json::Value = serde_json::from_str(&out).expect("task2 JSON");
         task2 = created["taskId"].as_str().expect("task2 id").to_string();
+        // The checks page demonstrates waiving an obsolete dependency:
+        // link the second task as a predecessor, then cancel it, so the
+        // guide's waive-dependency command removes a real edge. The
+        // dependent waits admitted (PENDING), as a fresh READY task with
+        // an unmet dependency would once the runner seats it.
+        let store = store_at(fx.data.join("projects").join(&fx.project));
+        {
+            use wefton_foundation::core_error::JsonValue;
+            use wefton_state_ports::store::StorePort;
+            let upstream = task2.clone();
+            store
+                .update("tasks", fx.task.as_str(), None, &mut |task| {
+                    task.fields.insert(
+                        "dependencies".into(),
+                        JsonValue::Array(vec![JsonValue::String(upstream.clone())]),
+                    );
+                    task.fields
+                        .insert("state".into(), JsonValue::String("PENDING".into()));
+                    Ok(None)
+                })
+                .unwrap();
+            store
+                .update("tasks", task2.as_str(), None, &mut |task| {
+                    task.fields
+                        .insert("state".into(), JsonValue::String("CANCELLED".into()));
+                    Ok(None)
+                })
+                .unwrap();
+        }
     }
     if page == "resume" {
         let store = store_at(fx.data.join("projects").join(&fx.project));

@@ -604,7 +604,7 @@ fn keep_wish(
 
 /// Tell each choice once per task, report revision, kind and vendor.
 /// When requested, keep the wish in the same command so the runner can retry.
-fn tell_choice(
+pub(super) fn tell_choice(
     coordinator: &ReviewCoordinator,
     task_id: &str,
     actor: &str,
@@ -1235,11 +1235,11 @@ fn wait_for_choice(
             } else {
                 tell.tell_text(TellKind::Seat, vendor, Some(reviewer))?
             };
-            Ok(err_with_reason(
-                ErrorCode::Conflict,
-                &format!("{said}; nothing was sent / 未送出任何審查"),
-                "review_waits_for_other_vendor",
-            ))
+            let mut wait =
+                err_with_reason(ErrorCode::Conflict, &said, "review_waits_for_other_vendor");
+            wait.details
+                .insert("waitingForSeat".into(), JsonValue::Bool(true));
+            Ok(wait)
         }
         TellKind::Waiting | TellKind::Assigned => {
             unreachable!("waiting and assigned notices are not tells")
@@ -1987,10 +1987,20 @@ impl PolicyReview {
                 supported: catalog.map(|entry| !entry.efforts.is_empty()),
             }
         };
-        wefton_review_rules::review_policy::effort_warning(
-            Some(&choice(author)),
-            Some(&choice(reviewer)),
-        )
+        let runtime = string(&reviewer.fields, "runtimePluginId")
+            .map(wefton_contracts::runtime_list::aliases::canonical_runtime_id);
+        let effort_in_model = runtime.as_deref().is_some_and(|runtime| {
+            wefton_contracts::runtime_start::record(runtime)
+                .is_some_and(|record| record["model_setting_suffixes"].is_array())
+        });
+        let reviewer = choice(reviewer);
+        // An unresolved comparison does not imply a missing separate effort
+        // when the reviewer is configured or the model itself selects it.
+        wefton_review_rules::review_policy::effort_warning(Some(&choice(author)), Some(&reviewer))
+            .filter(|warning| {
+                *warning != EffortWarning::Unresolved
+                    || (reviewer.effort.is_none() && !effort_in_model)
+            })
     }
 }
 /// Why a same-vendor assignment could not use another vendor: no

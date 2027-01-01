@@ -352,12 +352,34 @@ impl Fake {
         }
     }
 
+    // Only ACP text blocks carry work instructions. In particular, a
+    // session id, resource name or metadata field must never cause a write.
+    fn work_text(params: &Value) -> String {
+        params["prompt"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str())
+            .fold(String::new(), |mut prompt, text| {
+                prompt.push_str(text);
+                prompt.push('\n');
+                prompt
+            })
+    }
+
+    fn work_dir(&self) -> Option<&std::path::Path> {
+        let cwd = self.session_new.as_ref()?.get("cwd")?.as_str()?;
+        let dir = std::path::Path::new(cwd);
+        dir.is_absolute().then_some(dir)
+    }
+
     /// A turn that really changes the workspace: the first
     /// `rehearsal-word-<hex>` of the prompt is appended to README.md in the
     /// session's working directory and committed there. The reply says what
     /// happened; a failed step leaves no commit for the caller to find.
     fn writes_change(&mut self, params: &Value) {
-        let said = self.commit_word(&params.to_string());
+        let said = self.commit_word(&Self::work_text(params));
         self.chunk(&said);
         self.answer_prompt(json!({"stopReason": "end_turn"}));
     }
@@ -369,8 +391,7 @@ impl Fake {
     /// with the work kept in the session's working directory. Marker
     /// names keep ascii letters, digits, `-` and `_`, at most 40 chars.
     fn handwork_fail(&mut self, params: &Value) {
-        let prompt = params.to_string();
-        self.handwork_work(&prompt);
+        self.handwork_work(&Self::work_text(params));
         self.handwork_error();
     }
 
@@ -378,8 +399,7 @@ impl Fake {
     /// a test can end the turn between its two steps. Bounded well under
     /// the turn timeout.
     fn handwork_fail_slow(&mut self, params: &Value) {
-        let prompt = params.to_string();
-        self.handwork_work(&prompt);
+        self.handwork_work(&Self::work_text(params));
         std::thread::sleep(std::time::Duration::from_secs(15));
         self.handwork_error();
     }
@@ -399,12 +419,7 @@ impl Fake {
     }
 
     fn handwork_work(&mut self, prompt: &str) {
-        let cwd = self
-            .session_new
-            .as_ref()
-            .and_then(|params| params.get("cwd"))
-            .and_then(Value::as_str)
-            .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+        let Some(cwd) = self.work_dir() else { return };
         for name in Self::handwork_markers(prompt, "handwork-write-") {
             let path = cwd.join(format!("handwork-{name}.txt"));
             let _ = std::fs::write(&path, format!("half work {name}\n"));
@@ -425,7 +440,7 @@ impl Fake {
             }
             for step in [
                 &["add", "README.md"][..],
-                &["commit", "-q", "-m", "half work"][..],
+                &["commit", "-q", "-m", "half work", "--", "README.md"][..],
             ] {
                 let done = std::process::Command::new("git")
                     .args([
@@ -437,7 +452,7 @@ impl Fake {
                         "commit.gpgsign=false",
                     ])
                     .args(step)
-                    .current_dir(&cwd)
+                    .current_dir(cwd)
                     .output();
                 if !done.is_ok_and(|done| done.status.success()) {
                     break;
@@ -468,33 +483,46 @@ impl Fake {
 
     fn commit_word(&self, prompt: &str) -> String {
         const MARK: &str = "rehearsal-word-";
-        let Some(word) = prompt.find(MARK).map(|start| {
-            let tail: String = prompt[start + MARK.len()..]
-                .chars()
-                .take_while(char::is_ascii_hexdigit)
-                .collect();
-            format!("{MARK}{tail}")
+        let Some(word) = prompt.match_indices(MARK).find_map(|(start, _)| {
+            let end = start + MARK.len();
+            let digits = prompt[end..]
+                .bytes()
+                .take_while(u8::is_ascii_hexdigit)
+                .count();
+            (digits > 0).then(|| &prompt[start..end + digits])
         }) else {
             return "no word in the prompt".into();
         };
-        let cwd = self
-            .session_new
-            .as_ref()
-            .and_then(|params| params.get("cwd"))
-            .and_then(Value::as_str)
-            .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
-        let readme = cwd.join("README.md");
+        let Some(cwd) = self.work_dir() else {
+            return "no absolute session working directory".into();
+        };
+        // A retry after the append or git add must finish the same change.
+        // Inspect at most one line through the handle used for the append.
+        let line = format!("hello {word}\n");
         if let Err(error) = std::fs::OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
-            .open(&readme)
-            .and_then(|mut file| writeln!(file, "hello {word}"))
+            .open(cwd.join("README.md"))
+            .and_then(|mut file| {
+                use std::io::{Read, Seek, SeekFrom};
+                if file.metadata()?.len() >= line.len() as u64 {
+                    file.seek(SeekFrom::End(-(line.len() as i64)))?;
+                    let mut tail = vec![0; line.len()];
+                    file.read_exact(&mut tail)?;
+                    if tail == line.as_bytes() {
+                        return Ok(());
+                    }
+                }
+                file.write_all(line.as_bytes())
+            })
         {
             return format!("cannot write README.md: {error}");
         }
         for step in [
             &["add", "README.md"][..],
-            &["commit", "-q", "-m", "say hello"],
+            &["diff", "--cached", "--quiet", "--", "README.md"],
+            &["commit", "-q", "-m", "say hello", "--", "README.md"],
         ] {
             let done = std::process::Command::new("git")
                 .args([
@@ -506,9 +534,11 @@ impl Fake {
                     "commit.gpgsign=false",
                 ])
                 .args(step)
-                .current_dir(&cwd)
+                .current_dir(cwd)
                 .output();
             match done {
+                Ok(done) if step[0] == "diff" && done.status.success() => break,
+                Ok(done) if step[0] == "diff" && done.status.code() == Some(1) => continue,
                 Ok(done) if done.status.success() => {}
                 Ok(done) => {
                     return format!(
@@ -1406,5 +1436,74 @@ fn main() {
             continue;
         };
         fake.handle(&msg);
+    }
+}
+
+#[test]
+fn work_markers_require_prompt_text_and_a_session_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = Fake {
+        scenario: "writes_change".into(),
+        session: "test".into(),
+        agent_name: String::new(),
+        argv: vec![],
+        paths: vec![],
+        config: vec![],
+        session_new: None,
+        pending_prompt: None,
+        authenticated: false,
+        trace: None,
+    };
+    for params in [json!({}), json!({"cwd":""}), json!({"cwd":"."})] {
+        fake.session_new = Some(params);
+        assert!(fake.work_dir().is_none());
+    }
+    fake.handle(&json!({"method":"session/new","id":1,"params":{"cwd":dir.path()}}));
+    let prompt = |text: &str| {
+        json!({"method":"session/prompt","id":2,"params":{
+            "_meta":{"note":"rehearsal-word-bad handwork-write-meta"},
+            "prompt":[{"type":"resource","text":"rehearsal-word-ff handwork-write-other"},
+                      {"type":"text","text":"rehearsal-word-"},
+                      {"type":"text","text":text}]
+        }})
+    };
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        out.stdout
+    };
+    git(&["init", "-q"]);
+    fake.handle(&prompt("rehearsal-word-xyz"));
+    assert!(!dir.path().join("README.md").exists());
+    fake.handle(&prompt("say rehearsal-word-a1B!"));
+    assert_eq!(
+        git(&["show", "HEAD:README.md"]),
+        b"hello rehearsal-word-a1B\n"
+    );
+    let head = git(&["rev-parse", "HEAD"]);
+    fake.handle(&prompt("say rehearsal-word-a1B!"));
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    // Interrupted after the append, with other work already staged.
+    std::fs::write(dir.path().join("other.txt"), "pending").unwrap();
+    git(&["add", "other.txt"]);
+    let interrupted = b"hello rehearsal-word-a1B\nhello rehearsal-word-02\n";
+    std::fs::write(dir.path().join("README.md"), interrupted).unwrap();
+    fake.handle(&prompt("say rehearsal-word-02"));
+    assert_eq!(git(&["show", "HEAD:README.md"]), interrupted);
+    assert_eq!(git(&["diff", "--cached", "--name-only"]), b"other.txt\n");
+    fake.handwork_work(&Fake::work_text(
+        &prompt("handwork-write-ok handwork-commit-test")["params"],
+    ));
+    assert!(git(&["show", "HEAD:README.md"]).ends_with(b"half work test\n"));
+    assert_eq!(git(&["diff", "--cached", "--name-only"]), b"other.txt\n");
+    for (name, expected) in [("other", false), ("meta", false), ("ok", true)] {
+        assert_eq!(
+            dir.path().join(format!("handwork-{name}.txt")).exists(),
+            expected
+        );
     }
 }

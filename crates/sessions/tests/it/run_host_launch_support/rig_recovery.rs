@@ -204,6 +204,68 @@ fn reply_settlement_failure_is_visible_in_run_status() {
     reply_delivery_failure_is_visible("settled-replies");
 }
 
+#[test]
+fn run_status_waits_for_the_kept_answer_when_the_correction_is_missing() {
+    for refused in ["reply-settlements", "settled-replies"] {
+        let rig = build_rig_with_binding(false, false, RecoveryBinding::Production);
+        rig.set_sender("dispatcher");
+        let store = &rig.state.project;
+        store.fail_insert_always(refused);
+        rig.session
+            .run_host(&step_request("human:test"))
+            .unwrap_err();
+        // The surviving state when even the corrective write failed.
+        let correction = &run_rows(&rig)["reply-delivery"];
+        store
+            .delete(RECORDS, &correction.id, Some(correction.version))
+            .unwrap();
+        let run = rig.session.run_status("run1").unwrap();
+        assert_eq!(run.status, se::RunStatus::Running, "{refused}");
+        assert_eq!(run.reason_code.as_deref(), Some("reply_delivery_pending"));
+        assert!(run.ended_at.is_none());
+        let listed = rig
+            .session
+            .agent_runs(Some("a1"), Some("p1"), None, None, false, None)
+            .unwrap();
+        assert_eq!(listed[0].run.status, se::RunStatus::Running);
+        let JsonValue::Object(view) = rig.session.request_status("p1", "m1").unwrap() else {
+            panic!()
+        };
+        assert_eq!(view["state"], JsonValue::String("running".into()));
+        store.fail_insert_once("unused");
+        let kept = &store.list_page("turn-intents", "", 1).unwrap()[0];
+        let receipt = wefton_feature_ports::messages::settled_reply_id(
+            text_field(kept, "sessionId"),
+            &kept.id,
+        );
+        // A mismatched request must not unblock the run. A matching receipt
+        // suffices even before the sweep has removed the checkpoint.
+        for (message, expected) in [
+            ("other", se::RunStatus::Running),
+            ("m1", se::RunStatus::Done),
+        ] {
+            store
+                .insert(
+                    "settled-replies",
+                    &InsertRecord {
+                        id: receipt.clone(),
+                        fields: [("message_id".into(), JsonValue::String(message.into()))].into(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(rig.session.run_status("run1").unwrap().status, expected);
+            store.delete("settled-replies", &receipt, None).unwrap();
+        }
+        for _ in 0..2 {
+            rig.session.register_pending_reports("p1").unwrap();
+        }
+        let run = rig.session.run_status("run1").unwrap();
+        assert_eq!(run.status, se::RunStatus::Done, "{run:?}");
+        assert_eq!(store.list_page("settled-replies", "", 2).unwrap().len(), 1);
+        assert_eq!(rig.transport.sent.lock().unwrap().len(), 1);
+    }
+}
+
 fn reply_delivery_failure_is_visible(collection: &str) {
     let rig = build_rig_with_binding(false, false, RecoveryBinding::Production);
     rig.state
@@ -224,12 +286,20 @@ fn reply_delivery_failure_is_visible(collection: &str) {
     let run = rig.session.run_status("run1").unwrap();
     assert_eq!(run.status, se::RunStatus::Failed, "{collection}: {run:?}");
     assert_eq!(run.reason_code.as_deref(), Some("reply_delivery_failed"));
-    assert!(rig.sent_envelopes().iter().any(|envelope| {
-        envelope.to == "dispatcher"
-            && envelope.body.get("reason")
-                == Some(&JsonValue::String("reply_delivery_failed".into()))
-            && matches!(envelope.body.get("text"), Some(JsonValue::String(text)) if text.contains("回覆傳送失敗"))
-    }));
+    assert!(
+        !rig.sent_envelopes().iter().any(|envelope| {
+            envelope.body.get("reason") == Some(&JsonValue::String("reply_delivery_failed".into()))
+        }),
+        "a saved answer is still recoverable"
+    );
+    assert_eq!(
+        rig.state
+            .project
+            .list_page("turn-intents", "", 2)
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(
         rig.state
             .project
@@ -237,6 +307,66 @@ fn reply_delivery_failure_is_visible(collection: &str) {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn missing_final_reply_names_the_request_and_one_retry_command() {
+    let rig = build_rig_with_binding(false, false, RecoveryBinding::Production);
+    rig.set_sender("dispatcher");
+    rig.state
+        .project
+        .update("messages", "m1", None, &mut |row| {
+            row.fields
+                .insert("type".into(), JsonValue::String("QUESTION".into()));
+            Ok(None)
+        })
+        .unwrap();
+    rig.script_turn(tc::TurnResult {
+        ok: true,
+        status: tc::TurnStatus::Completed,
+        reply: None,
+        reason: None,
+        failure_class: None,
+        failure_detail: None,
+        failure_retry_after_ms: None,
+        quota_windows: vec![],
+        turn_id: "scripted".into(),
+        runtime_session_id: "scripted".into(),
+        request_message_ids: vec!["m1".into()],
+        addressed_message_ids: vec![],
+        duration_ms: 1,
+        exit_code: Some(0),
+        os_error_code: None,
+        cleanup: tc::CleanupStatus::VerifiedStopped,
+        usage: None,
+        refusals: vec![],
+    });
+    let error = rig
+        .session
+        .run_host(&step_request("human:test"))
+        .unwrap_err();
+    let notices = rig.sent_envelopes();
+    assert_eq!(
+        rig.session.run_status("run1").unwrap().status,
+        se::RunStatus::Failed
+    );
+    let notices: Vec<_> = notices
+        .iter()
+        .filter(|e| {
+            e.to == "dispatcher"
+                && e.body.get("reason") == Some(&JsonValue::String("reply_delivery_failed".into()))
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{error:?}");
+    let JsonValue::String(text) = &notices[0].body["text"] else {
+        panic!()
+    };
+    assert!(
+        text.contains("No final reply") && text.contains("request m1"),
+        "{text}"
+    );
+    assert!(text.contains("wefton message resend --id m1"), "{text}");
+    assert_eq!(text.matches("wefton ").count(), 1);
 }
 
 #[test]

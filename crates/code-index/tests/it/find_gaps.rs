@@ -83,6 +83,43 @@ fn index_files(label: &str, files: &[(&str, &str)]) -> (ScratchDir, RepoIndexPat
 }
 
 #[test]
+fn gaps_self_qualified_member_uses_the_local_type_import() {
+    let (_scratch, paths) = index_files(
+        "gaps-self-member",
+        &[
+            ("src/lib.rs", "mod chosen; mod other; mod user;"),
+            (
+                "src/chosen.rs",
+                "pub struct Item; impl Item { pub fn build() {} }",
+            ),
+            (
+                "src/other.rs",
+                "pub struct Item; impl Item { pub fn build() {} }",
+            ),
+            (
+                "src/user.rs",
+                "use crate::chosen::Item;\npub fn caller() { self::Item::build(); }\n\
+                 pub struct Outer;\nimpl Outer { pub fn method() { self::Item::build(); } }",
+            ),
+        ],
+    );
+    let conn = rusqlite::Connection::open(base_db(&paths)).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.path FROM edges e JOIN refs r ON r.ref_id = e.ref_id
+         JOIN symbols s ON s.symbol_id = e.to_symbol_id
+         WHERE r.name = 'self::Item::build' AND e.kind = 'call' LIMIT 3",
+        )
+        .unwrap();
+    let hits = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(hits, ["src/chosen.rs", "src/chosen.rs"]);
+}
+
+#[test]
 fn gaps_live_reexported_import_keeps_a_healthy_callers_answer_complete() {
     // `target_fn` lives in a submodule and is re-exported; the `use` of it
     // resolves through no edge, but the callers answer is still complete.

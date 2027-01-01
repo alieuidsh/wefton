@@ -101,6 +101,26 @@ fn every_list_from_the_future_gets_its_expected_answer() {
     }
 }
 
+#[test]
+fn skipped_admissions_only_separate_printable_name_parts() {
+    let signer = TestSigner::new("test-list-key");
+    for (version, expected) in [
+        (None, "example.tool"),
+        (Some("?!"), "example.tool"),
+        (Some("1.2.3+test"), "example.tool 1.2.3+test"),
+    ] {
+        let mut list = list("unknown_admission");
+        let row = list["clis"][0]["versions"][1].as_object_mut().unwrap();
+        row.remove("version");
+        if let Some(version) = version {
+            row.insert("version".into(), version.into());
+        }
+        let envelope = signer.envelope(&serde_json::to_vec(&list).unwrap());
+        let document = load_envelope(&floor(), &[signer.key()], &envelope).unwrap();
+        assert_eq!(answer(&document)["skipped"], json!([expected]));
+    }
+}
+
 /// People's programs leave out unknown words; signing and packing do not.
 #[test]
 fn a_list_with_unknown_words_is_never_signed_or_packed() {

@@ -418,11 +418,22 @@ fn real_iso_live_effort_r9_session_run_grok_stored_turbo_set_model_continue_resu
     // Resume with a switched effort runs too.
     fx.run(&["agent", "set-model", &agent, "--effort", "low"]);
     let resumed = ask_ok(&fx, &agent, &task);
+    let saw_low = || {
+        fx.replies()
+            .iter()
+            .any(|reply| reply.contains(r#""value":"m-a-low""#))
+    };
+    assert!(!saw_low(), "low was already sent before the switch");
     turn_ok(
         &fx,
         &agent,
         resumed["runId"].as_str().unwrap(),
         &["--context", "continue"],
+    );
+    assert!(
+        saw_low(),
+        "continued turn did not send low: {:?}",
+        fx.replies()
     );
     // A level in no live list is refused at spawn AND at the turn with
     // the same sentence.

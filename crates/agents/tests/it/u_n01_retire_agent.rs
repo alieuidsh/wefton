@@ -402,3 +402,82 @@ fn retire_seat_with_only_closed_tasks_succeeds() {
     let result = retire_agent(&lifecycle, &request("holder", false)).expect("retired");
     assert_eq!(result[0].agent.status, AgentStatus::Retired);
 }
+
+fn put_split_review(ports: &FakePorts, id: &str, reviewers: &[&str]) {
+    let parts = reviewers
+        .iter()
+        .enumerate()
+        .map(|(index, reviewer)| {
+            (
+                format!("part-{index}"),
+                JsonValue::Object(BTreeMap::from([(
+                    "reviewer".into(),
+                    JsonValue::String((*reviewer).into()),
+                )])),
+            )
+        })
+        .collect();
+    let revision = JsonValue::Number(JsonNumber::Unsigned(1));
+    ports
+        .store()
+        .insert(
+            "tasks",
+            &InsertRecord {
+                id: id.into(),
+                fields: BTreeMap::from([
+                    ("projectId".into(), JsonValue::String("project".into())),
+                    ("state".into(), JsonValue::String("REPORTED".into())),
+                    ("reportRevision".into(), revision.clone()),
+                    ("reviewPartsRevision".into(), revision),
+                    ("reviewParts".into(), JsonValue::Object(parts)),
+                ]),
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn retire_suggests_reviewers_per_task() {
+    let ports = retirement_ports();
+    let lifecycle = lifecycle_with(&ports, &Arc::new(FakeClock::new(1_700_000_100)));
+    for id in ["holder", "alice", "bob"] {
+        let mut reviewer = base_agent(id, "project", 1_700_000_000);
+        reviewer.role = AgentRole::Reviewer;
+        put_agent(&ports, &reviewer);
+    }
+    put_split_review(&ports, "one", &["holder", "alice"]);
+    put_split_review(&ports, "two", &["bob", "holder"]);
+    let check = || {
+        let error = retire_agent(&lifecycle, &request("holder", false)).unwrap_err();
+        assert_eq!(
+            held_list(&error),
+            vec![
+                ("one".into(), "reviewer".into(), Some("bob".into())),
+                ("two".into(), "reviewer".into(), Some("alice".into())),
+            ]
+        );
+    };
+    check();
+    // 65 idle reviewers, exactly 64 available for each split task.
+    for index in 0..63 {
+        let mut reviewer = base_agent(&format!("spare-{index}"), "project", 1_700_000_000);
+        reviewer.role = AgentRole::Reviewer;
+        put_agent(&ports, &reviewer);
+    }
+    check();
+}
+
+#[test]
+fn retire_oversized_review_names_task_and_reason() {
+    let ports = retirement_ports();
+    let lifecycle = lifecycle_with(&ports, &Arc::new(FakeClock::new(1_700_000_100)));
+    put_agent(&ports, &base_agent("holder", "project", 1_700_000_000));
+    put_split_review(&ports, "task-overflow", &["a", "b", "c", "d", "e"]);
+    let error = retire_agent(&lifecycle, &request("holder", false)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::LimitExceeded);
+    assert_eq!(
+        error.details.get("reason"),
+        Some(&JsonValue::String("seat_review_unverifiable".into()))
+    );
+    assert!(error.message.contains("task-overflow") && error.message.contains("審查"));
+}

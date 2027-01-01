@@ -2,7 +2,7 @@
 //! the first state change, so one refusal lists all blockers (see
 //! `wefton_session_rules::launch_conditions`).
 use super::dispatch_choice::{self, ChoiceInputs, Explicit};
-use super::flag_pairs::{parse_pairs, take_switch};
+use super::flag_pairs::{agent_pairs, take_switch};
 use wefton_feature_ports::agents::AgentService;
 use wefton_feature_ports::commands::{GlobalContext, flags};
 use wefton_foundation::core_error::{ErrorCode, JsonNumber, JsonValue, WeftonError};
@@ -42,7 +42,7 @@ pub(crate) fn check(
     model_check: &ModelCheck,
 ) -> Result<(), WeftonError> {
     let (seat, argv) = take_switch(argv, "--seat");
-    let pairs = parse_pairs(
+    let pairs = agent_pairs(
         &argv,
         |name| flags::find(flags::AGENT_SPAWN, name).is_some(),
         usage,
@@ -69,6 +69,30 @@ pub(crate) fn check(
     if !title_ok || !name_ok {
         return Ok(());
     }
+    let check_first_turn = || {
+        // The Linux ledger binds the message to its own dispatch id.
+        let ledger = cfg!(target_os = "linux") && super::constructors::dispatch_work_enabled();
+        if !ledger
+            && !seat
+            && role != "reviewer"
+            && get("task-text").is_some()
+            && let Some(id) = get("request-id")
+        {
+            let actor = crate::n01_commands::review_support::canonical_actor(
+                agents,
+                &actor,
+                Some(&project),
+            );
+            wefton_agents::agent_dispatch::check_first_turn_request(
+                state.project_store(&project)?,
+                agents,
+                &project,
+                &actor,
+                &id,
+            )?;
+        }
+        Ok(())
+    };
     let runtime =
         get("runtime").map(|id| wefton_contracts::runtime_list::aliases::canonical_runtime_id(&id));
     if let Some(id) = runtime.as_deref() {
@@ -113,7 +137,8 @@ pub(crate) fn check(
             Condition::SenderResolved,
             sender(agents, &actor, &project).into(),
         ));
-        return refuse_unless_clear_outcomes(results);
+        refuse_unless_clear_outcomes(results)?;
+        return check_first_turn();
     }
 
     let chosen = match &choice {
@@ -256,7 +281,8 @@ pub(crate) fn check(
         Condition::SenderResolved,
         sender(agents, &actor, &project).into(),
     ));
-    refuse_unless_clear_outcomes(results)
+    refuse_unless_clear_outcomes(results)?;
+    check_first_turn()
 }
 
 fn is_model_fault(error: &WeftonError) -> bool {

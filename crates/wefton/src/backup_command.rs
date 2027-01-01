@@ -54,6 +54,9 @@ fn failure(code: ErrorCode, message: &str, reason: &str) -> WeftonError {
 }
 
 fn named_error(mut error: WeftonError, reason: &str) -> WeftonError {
+    if error.details.get("completed") == Some(&JsonValue::Bool(true)) {
+        return error;
+    }
     let suffix = match reason {
         "backup_restore_failed" => "Backup restore failed / 備份還原失敗",
         "backup_create_failed" => "Backup creation failed / 備份建立失敗",
@@ -270,8 +273,11 @@ pub(crate) fn run(
     let mut key_file = None;
     let mut args = argv[2..].iter();
     while let Some(arg) = args.next() {
-        let name = arg.as_str();
+        let (name, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
         match name {
+            "--data-dir" if inline.is_some() => {}
             "--data-dir" => {
                 args.next()
                     .ok_or_else(|| usage("--data-dir needs a value"))?;
@@ -282,10 +288,10 @@ pub(crate) fn run(
                     .and_then(|name| find(BACKUP_CREATE, name))
                     .is_some_and(|flag| flag.required) =>
             {
-                let value = args
-                    .next()
+                let value = inline
+                    .or_else(|| args.next().map(String::as_str))
                     .ok_or_else(|| usage("backup option needs a value"))?;
-                if value.starts_with("--") {
+                if value.is_empty() || value.starts_with("--") {
                     return Err(usage("backup option needs a value"));
                 }
                 let slot = if name == "--output" {
@@ -302,7 +308,6 @@ pub(crate) fn run(
                     return Err(usage("backup option given more than once"));
                 }
             }
-            option if option.starts_with("--data-dir=") => {}
             _ => return Err(usage("unknown backup option")),
         }
     }
@@ -341,6 +346,27 @@ enum Partial {
     Restore,
 }
 
+// Once storage has returned success, even a failed audit append or a full
+// output device must never tell the person to delete the finished folder.
+fn completed(mut error: WeftonError) -> WeftonError {
+    error
+        .details
+        .insert("completed".into(), JsonValue::Bool(true));
+    error
+}
+
+fn summary_failed(operation: Partial) -> WeftonError {
+    let message = match operation {
+        Partial::Backup => {
+            "the backup completed, but writing the summary failed / 備份已完成，但無法輸出摘要"
+        }
+        Partial::Restore => {
+            "the restore completed, but writing the summary failed / 還原已完成，但無法輸出摘要"
+        }
+    };
+    completed(failure(ErrorCode::IoError, message, "output_failed"))
+}
+
 /// Runs `body` with `path` as the command's output folder. A path that does not exist yet
 /// is created as a new private folder (its parent must exist; a link is refused). Nothing
 /// is ever deleted: if `body` fails after this call created the folder, the folder stays
@@ -357,7 +383,10 @@ fn in_target_folder<T>(
         (Err(mut error), Target::Created(folder)) => {
             // A pre-write refusal leaves the folder empty: nothing partial to
             // report, and retrying needs no cleanup.
-            if error.details.get("pre_write") == Some(&JsonValue::Bool(true)) {
+            if error.details.get("completed") == Some(&JsonValue::Bool(true))
+                || error.details.get("pre_write") == Some(&JsonValue::Bool(true))
+                || std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none())
+            {
                 return Err(error);
             }
             let shown = folder.display();
@@ -412,8 +441,7 @@ fn create_into(
     if let Some(line) =
         wefton_storage::st_backup::describe_skipped(&manifest.skipped, manifest.skipped_overflow)
     {
-        writeln!(stdout, "{line}")
-            .map_err(|_| failure(ErrorCode::IoError, "backup output failed", "output_failed"))?;
+        writeln!(stdout, "{line}").map_err(|_| summary_failed(Partial::Backup))?;
     }
     let line = format!(
         "created backup: {} ({} files, {} bytes)",
@@ -422,7 +450,7 @@ fn create_into(
         manifest.files.iter().map(|file| file.bytes).sum::<u64>()
     );
     writeln!(stdout, "{}", wefton_cli::text_table::localize("", &line))
-        .map_err(|_| failure(ErrorCode::IoError, "backup output failed", "output_failed"))
+        .map_err(|_| summary_failed(Partial::Backup))
 }
 
 fn restore(
@@ -570,36 +598,38 @@ fn refused_target_not_empty(error: &WeftonError) -> bool {
         && error.message.contains("target data directory is not empty")
 }
 
-/// The SHA-256 of a file, streamed, or `None` when it cannot be read.
-/// Sizes are compared first so different files never hash.
-fn file_digest(path: &std::path::Path) -> Option<[u8; 32]> {
-    use sha2::Digest;
-    let expected = std::fs::metadata(path).ok()?.len();
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut hash = sha2::Sha256::new();
-    let mut read = 0u64;
-    let mut chunk = [0u8; 65536];
-    loop {
-        use std::io::Read;
-        let size = file.read(&mut chunk).ok()?;
-        if size == 0 {
-            break;
-        }
-        read += size as u64;
-        hash.update(&chunk[..size]);
-    }
-    (read == expected).then(|| hash.finalize().into())
+fn file_digest(path: &std::path::Path) -> Option<(u64, String)> {
+    let boundary = wefton::context_command::boundary_for(path.parent()?).ok()?;
+    let name = std::path::Path::new(path.file_name()?);
+    boundary.digest_file(name, 64 * 1024 * 1024 * 1024).ok()
 }
 
-/// Whether the store in `data_dir` already carries the acceptance of
-/// an unverified restore: the audit line whose action says so.
-fn acceptance_recorded(data_dir: &std::path::Path) -> bool {
-    let path = data_dir.join(wefton_foundation::AUDIT_LOG_FILE);
-    let Ok(bytes) = wefton_foundation::fs_probe::read_regular_file_bounded(&path, 1024 * 1024)
-    else {
-        return false;
+/// Only records added after the restored history can acknowledge this restore.
+/// An unreadable log or an unrecognizable prefix cannot authorize an append.
+fn acceptance_missing(data_dir: &std::path::Path, files: &[serde_json::Value]) -> Option<bool> {
+    use wefton_foundation::{AUDIT_LOG_FILE, LEGACY_AUDIT_LOG_FILE, fs_probe};
+    let path = data_dir.join(AUDIT_LOG_FILE);
+    let bytes = match fs_probe::read_regular_file_bounded(
+        &path,
+        wefton_storage::AUDIT_SEGMENT_BYTES_DEFAULT,
+    ) {
+        Ok(bytes) => bytes,
+        Err(_) if fs_probe::path_is_absent(&path) => Vec::new(),
+        Err(_) => return None,
     };
-    String::from_utf8_lossy(&bytes).lines().any(|line| {
+    let entry = |name: &str| files.iter().find(|file| file["name"] == name);
+    let appended =
+        if let Some(file) = entry(AUDIT_LOG_FILE).or_else(|| entry(LEGACY_AUDIT_LOG_FILE)) {
+            let size = usize::try_from(file["bytes"].as_u64()?).ok()?;
+            let (before, after) = bytes.split_at_checked(size)?;
+            if wefton_foundation::sha256_hex(before) != file["sha256"].as_str()? {
+                return None;
+            }
+            after
+        } else {
+            bytes.as_slice()
+        };
+    Some(!String::from_utf8_lossy(appended).lines().any(|line| {
         serde_json::from_str::<serde_json::Value>(line)
             .ok()
             .and_then(|value| {
@@ -609,7 +639,7 @@ fn acceptance_recorded(data_dir: &std::path::Path) -> bool {
                     .map(str::to_owned)
             })
             .is_some_and(|action| action == "backup.restore.accepted_unverified")
-    })
+    }))
 }
 
 /// Whether `request` names the same legacy backup this store holds:
@@ -618,7 +648,10 @@ fn acceptance_recorded(data_dir: &std::path::Path) -> bool {
 /// then may a refused rerun complete the acceptance.
 fn same_legacy_backup(request: &wefton_storage::st_backup::RestoreRequest) -> bool {
     let manifest = request.backup_dir.join("manifest.json");
-    let Ok(bytes) = wefton_foundation::fs_probe::read_regular_file_bounded(&manifest, 65536) else {
+    // A project can contribute thousands of file entries to this manifest.
+    let Ok(bytes) =
+        wefton_foundation::fs_probe::read_regular_file_bounded(&manifest, 128 * 1024 * 1024)
+    else {
         return false;
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -631,15 +664,14 @@ fn same_legacy_backup(request: &wefton_storage::st_backup::RestoreRequest) -> bo
         .get("keyFingerprint")
         .and_then(|value| value.as_str())
         .is_some();
-    let carries_own_key = manifest
-        .get("files")
-        .and_then(|value| value.as_array())
-        .is_some_and(|files| {
-            files
-                .iter()
-                .any(|entry| entry.get("name").and_then(|name| name.as_str()) == Some("backup.key"))
-        });
+    let Some(files) = manifest.get("files").and_then(|value| value.as_array()) else {
+        return false;
+    };
+    let carries_own_key = files.iter().any(|entry| entry["name"] == "backup.key");
     if fingerprinted && !carries_own_key {
+        return false;
+    }
+    if acceptance_missing(&request.data_dir, files) != Some(true) {
         return false;
     }
     let backup_root = file_digest(&request.backup_dir.join("state.sqlite"));
@@ -659,7 +691,7 @@ fn repair_acceptance(
     if !request.accept_unverified {
         return;
     }
-    if acceptance_recorded(&request.data_dir) || !same_legacy_backup(request) {
+    if !same_legacy_backup(request) {
         return;
     }
     let _ = audit_unverified_accept(request, person, true);
@@ -709,13 +741,12 @@ fn restore_into(
     if let Some(line) =
         wefton_storage::st_backup::describe_skipped(&restored.skipped, restored.skipped_overflow)
     {
-        writeln!(stdout, "{line}")
-            .map_err(|_| failure(ErrorCode::IoError, "backup output failed", "output_failed"))?;
+        writeln!(stdout, "{line}").map_err(|_| summary_failed(Partial::Restore))?;
     }
     // Who accepted content no key vouches for goes into the restored
     // store itself. The person gate above guarantees the person.
     if restored.unverified {
-        audit_unverified_accept(request, person, false)?;
+        audit_unverified_accept(request, person, false).map_err(completed)?;
         let actor = person.actor();
         writeln!(
             stdout,
@@ -727,7 +758,7 @@ fn restore_into(
                 )
             )
         )
-        .map_err(|_| failure(ErrorCode::IoError, "backup output failed", "output_failed"))?;
+        .map_err(|_| summary_failed(Partial::Restore))?;
     }
     Ok(())
 }
@@ -746,7 +777,7 @@ fn warn_stuck_marker(
         stdout,
         "warning: the restore finished, but the restore-incomplete marker could not be removed; remove {marker} by hand before using this data directory / 警告：還原已完成，但無法移除還原未完成標記；使用此資料目錄前請手動移除 {marker}"
     )
-    .map_err(|_| failure(ErrorCode::IoError, "backup output failed", "output_failed"))
+    .map_err(|_| summary_failed(Partial::Restore))
 }
 
 fn effective_retention(context: &GlobalContext) -> Result<JsonValue, WeftonError> {

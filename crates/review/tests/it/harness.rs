@@ -289,6 +289,7 @@ impl FilesystemPort for RecordingFilesystem {
 
 pub fn run_request() -> RunChecksRequest {
     RunChecksRequest {
+        hidden: None,
         space_id: "space-fixture".into(),
         root: abs_host_dir("verify-root"),
         temp_parent: abs_host_dir("verify-temp"),

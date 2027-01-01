@@ -110,6 +110,23 @@ fn setup_no_refuses_pi_selection_and_fetch_before_installing() {
     assert!(!data.join("runtimes/fetched/pi.pi").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_fetch_pi_unusable_directory_offers_a_rename_without_a_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data\n");
+    let fetch = run_wefton(&data, &["setup", "fetch", "--runtime", "pi.pi", "--json"]);
+    assert_eq!(fetch.status.code(), Some(2));
+    let text = fetch.stdout_str();
+    assert!(text.contains("api_key_models_disabled"), "{text}");
+    assert!(text.contains("Rename the data folder"), "{text}");
+    assert!(
+        !text.contains("run `") && !text.contains("請執行 `"),
+        "{text}"
+    );
+    assert!(!data.exists());
+}
+
 #[test]
 fn setup_agent_choosing_pi_is_refused_to_the_person() {
     // Choosing Pi IS the Yes to paid-by-use API keys, so only a

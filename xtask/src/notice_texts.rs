@@ -793,8 +793,24 @@ mod tests {
         assert!(verify_blocks(&root, &parts, &blocks).is_empty());
 
         // When checked against a table hash, a mismatch is refused.
-        let wrong_hash = "0".repeat(64);
-        assert_ne!(crate::notice::sha256_hex(short_bytes), wrong_hash);
+        let mut explicit = part("vendored-crate");
+        let path = parts[0].dir.join("LICENSE");
+        explicit.texts = Some(vec![pin(path.clone())]);
+        let vendored = [explicit];
+        let (_, blocks) = mapped(&root, &vendored).unwrap();
+        std::fs::write(path, b"changed terms\n").unwrap();
+        let err = mapped(&root, &vendored).expect_err("changed licence passed");
+        assert!(
+            err.contains("LICENSE") && err.contains("sha256 mismatch"),
+            "{err}"
+        );
+        assert!(
+            verify_blocks(&root, &vendored, &blocks)
+                .iter()
+                .any(|(_, reason)| reason
+                    .as_deref()
+                    .is_some_and(|error| error.contains("sha256 mismatch")))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

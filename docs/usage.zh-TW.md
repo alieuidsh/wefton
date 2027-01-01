@@ -59,4 +59,4 @@ Grok 的 `unlimited` 表示額外用量沒有月度上限，只適用於已購�
 
 ## 任務成果成本
 
-`wefton task show <id>`、`wefton usage` 和 `wefton usage report --group-by task` 會顯示已記錄的回合數與加權 token 成本。分數為輸入 token，加上 1.25 倍的快取寫入、0.1 倍的快取讀取，以及 5 倍的輸出 token。必要數字缺少或只有估計值時，分數會顯示 `not known`（未知）。直接使用 Codex 時，輸入已包含快取寫入，因此算分不需要另有未回報的寫入數量。回合紀錄只指定一個任務時，才會計入該任務的分數。若要隱藏分數，請在專案限制中設定 `tokensave.cost_scoring=disabled`。一個任務預設可用 20 次模型呼叫，Token 不設限；預算用盡時派工會以 `dispatch_budget_exhausted` 拒絕，本人可用 `wefton settings set task_budget '{"max_model_calls":40}' --project <id> --actor <actor>` 調高。
+`wefton task show <task-id> --project <id> --actor <actor>`、`wefton usage` 和 `wefton usage report --group-by task` 會顯示已記錄的回合數與加權 token 成本。分數為輸入 token，加上 1.25 倍的快取寫入、0.1 倍的快取讀取，以及 5 倍的輸出 token。必要數字缺少或只有估計值時，分數會顯示 `not known`（未知）。直接使用 Codex 時，輸入已包含快取寫入，因此算分不需要另有未回報的寫入數量。回合紀錄只指定一個任務時，才會計入該任務的分數。若要隱藏分數，請在專案限制中設定 `tokensave.cost_scoring=disabled`。一個任務預設可用 20 次模型呼叫，Token 不設限；預算用盡時派工會以 `dispatch_budget_exhausted` 拒絕，本人可用 `wefton settings set task_budget '{"max_model_calls":40}' --project <id> --actor <actor>` 調高。

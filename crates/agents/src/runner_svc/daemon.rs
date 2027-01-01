@@ -292,7 +292,10 @@ pub(super) fn open_work_summary(runner: &RunnerService, project_id: &str) -> Str
     let store = runner._state.store();
     let mut tasks = Vec::new();
     let mut more_tasks = 0usize;
-    if let Ok(rows) = store.list(super::board::COLL_TASK_ROWS, &|_| true) {
+    if let Ok(rows) = store.list(
+        super::board::COLL_TASK_ROWS,
+        &wefton_feature_ports::task_wait::delivery_task,
+    ) {
         for row in rows {
             if field_str(&row, "projectId").as_deref() != Some(project_id) {
                 continue;
@@ -1003,7 +1006,10 @@ fn announce_gap_once(runner: &RunnerService, project_id: &str, actor: &str) {
 /// gap earn its one notice.
 fn has_open_work(runner: &RunnerService, project_id: &str) -> bool {
     let store = runner._state.store();
-    if let Ok(rows) = store.list(super::board::COLL_TASK_ROWS, &|_| true) {
+    if let Ok(rows) = store.list(
+        super::board::COLL_TASK_ROWS,
+        &wefton_feature_ports::task_wait::delivery_task,
+    ) {
         for row in rows {
             if field_str(&row, "projectId").as_deref() != Some(project_id) {
                 continue;
@@ -2052,6 +2058,61 @@ mod data_dir_tests {
             paused: false,
             restart: None,
         }
+    }
+
+    #[test]
+    fn daemon_does_not_count_a_round_fenced_during_maintenance() {
+        use std::sync::Arc;
+        use wefton_state_ports::store::StorePort;
+        for (key, value) in [
+            ("wanted", JsonValue::String("stopped".into())),
+            ("halt_epoch", JsonValue::Number(JsonNumber::Unsigned(1))),
+            (
+                "retiring_pid",
+                JsonValue::Number(JsonNumber::Unsigned(1000)),
+            ),
+        ] {
+            let (state, runner) = round_runner(Arc::new(|_| Ok(())), None);
+            let stop = state.clone();
+            let checks = std::sync::atomic::AtomicUsize::new(0);
+            let runner = runner
+                .with_data_dir_check(Arc::new(move || {
+                    assert!(checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16);
+                    Ok(())
+                }))
+                .with_maintenance(Arc::new(move |_| {
+                    stop.store.update("runner-control", "p", None, &mut |row| {
+                        if key == "retiring_pid" {
+                            row.fields.remove("holder_pid");
+                        }
+                        row.fields.insert(key.into(), value.clone());
+                        Ok(None)
+                    })?;
+                    Ok(())
+                }));
+            let mut request = round_request();
+            request.once = false;
+            crate::runner_svc::run_daemon(&runner, &request).unwrap();
+            let row = state.store.get_rec("runner-control", "p").unwrap();
+            assert_eq!(field_u64(&row, "holder_rounds_done"), Some(0), "{key}");
+        }
+    }
+
+    #[cfg(feature = "stall-zero-b")]
+    #[test]
+    fn safety_round_propagates_a_failed_sweep_instead_of_counting_success() {
+        use std::sync::Arc;
+        let runner = round_runner(
+            Arc::new(|_| Ok(())),
+            Some(Arc::new(|_| {
+                Err(conflict("failed sweep", "sweep_failed", BTreeMap::new()))
+            })),
+        )
+        .1
+        .with_dispatch_liveness();
+        let error = super::control::run_one_round(&runner, &round_request(), Some((7, 8)))
+            .expect_err("a failed sweep must reach the daemon boundary");
+        assert_eq!(error.message, "failed sweep");
     }
 
     #[test]
@@ -4221,6 +4282,53 @@ mod idle_handover_tests {
     }
 
     #[test]
+    fn undeliverable_review_timer_does_not_keep_the_runner_awake() {
+        let state = Arc::new(MemState {
+            store: MemStore::default(),
+        });
+        let clock = Arc::new(AdvClock { ms: Mutex::new(T0) });
+        let service = runner(&state, &clock);
+        put(
+            &state.store,
+            "tasks",
+            "t9",
+            &[
+                ("projectId", s("p")),
+                ("state", s("REPORTED")),
+                ("reviewRequestMessageId", s("req1")),
+                ("reviewerAgentId", s("agent_r")),
+                ("updatedAt", s("1970-01-01T00:00:00.000Z")),
+            ],
+        );
+        put(
+            &state.store,
+            "messages",
+            "req1",
+            &[
+                ("from", s("  ")),
+                ("delivery_state", s("QUEUED")),
+                ("queued_at", s("1970-01-01T00:00:00.000Z")),
+                (
+                    "body",
+                    JsonValue::Object(BTreeMap::from([("kind".into(), s("review_request"))])),
+                ),
+            ],
+        );
+        assert!(
+            !super::super::timers::timer_work_pending(
+                &service,
+                wefton_state_ports::store::RecordReader::Store(&state.store),
+                "p",
+            )
+            .unwrap()
+        );
+        put(&state.store, "messages", "req1", &[("from", s(""))]);
+        assert!(!super::super::idle_exit::daemon_has_work(&service, "p").unwrap());
+        put(&state.store, "messages", "req1", &[("from", s("lead"))]);
+        assert!(super::super::idle_exit::daemon_has_work(&service, "p").unwrap());
+    }
+
+    #[test]
     fn reported_task_without_verdict_blocks_exit_until_alert_fires() {
         let state = Arc::new(MemState {
             store: MemStore::default(),
@@ -4240,6 +4348,7 @@ mod idle_handover_tests {
             &[
                 ("projectId", s("p")),
                 ("state", s("REPORTED")),
+                ("creator", s("lead")),
                 ("reviewRequestMessageId", s("req1")),
                 ("reviewerAgentId", s("agent_r")),
                 ("updatedAt", s(&created_iso)),

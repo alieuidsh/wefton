@@ -3,7 +3,6 @@ import os
 import stat
 """The real tree stays exportable: scan, allow list, left-out files, repeatability."""
 import json
-import os
 import subprocess
 import unittest
 
@@ -20,20 +19,37 @@ class RealTree(unittest.TestCase):
 
     def test_allow_entries_are_narrow_and_still_used(self):
         entries = json.loads((TOOLS / 'allow.json').read_text(encoding='utf-8'))
+        # The exporter drops paths and preserves blob bytes. An excluded
+        # or untracked file cannot justify a public exception.
+        _, skipped = leak_scan.load_private(ROOT)
+        source = export_release.entries_of(ROOT, 'HEAD')
+        modes = {os.fsdecode(name): mode for name, mode, _ in
+                 export_release.public_entries(source, skipped)}
+        patterns = json.loads((TOOLS / 'denylist.json').read_text(encoding='utf-8'))
         for entry in entries:
-            with self.subTest(file=entry['file'], pattern=entry['pattern']):
+            name = entry['file']
+            with self.subTest(file=name, pattern=entry['pattern']):
                 self.assertTrue(entry['reason'])
-                path = ROOT / entry['file']
-                if not path.is_file():
-                    # Packaging-scan allows are keyed by base name, not tree
-                    # paths; the real packaging run (not this test) proves
-                    # they are still used.
+                if name in ('wefton', 'scan-strings.txt'):
                     self.assertIn('base name', entry['reason'])
                     continue
-                data = path.read_bytes().decode('utf-8', 'replace')
+                self.assertTrue(name in modes, 'allow entry outside the exported tree')
+                data = leak_scan.read_tracked(ROOT, name, modes[name])
+                self.assertTrue(entry['values'])
+                label = entry['pattern']
                 for value in entry['values']:
-                    self.assertTrue(value in data or value in entry['file'],
-                                    f'{value!r} is in neither the file nor its path')
+                    self.assertTrue(value.encode() in data or value in name,
+                                    'unused allow value in this file and path')
+                    # Private-only patterns are unavailable in the public tree.
+                    # For public patterns a substring alone is insufficient.
+                    if label in patterns:
+                        pattern = re.compile(patterns[label].encode())
+                        path_hit = pattern.search(os.fsencode(name))
+                        other = {(name, label): set(entry['values']) - {value}}
+                        self.assertTrue((path_hit and path_hit.group() == value.encode()) or
+                                        any(leak_scan.content_matches(
+                                            {label: pattern}, data, name, other)),
+                                        'allow value does not match its scan pattern')
 
 
 class UserTextRows(unittest.TestCase):

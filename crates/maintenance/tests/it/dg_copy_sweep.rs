@@ -736,3 +736,216 @@ fn growth_copy_saved_rechecks_hold_and_new_work() {
         "after the stop\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn copy_sweep_keeps_distinct_non_utf8_paths() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = setup("sweep-bytes");
+    let path = add_copy(&fixture, "seat1", "seat1", Some(20));
+    let first = path.join(std::ffi::OsStr::from_bytes(b"work-\xfe"));
+    let second = path.join(std::ffi::OsStr::from_bytes(b"work-\xff"));
+    std::fs::write(&first, "old").unwrap();
+    std::fs::write(&second, "old").unwrap();
+    git(&path, &["add", "-A"]);
+    git(&path, &["commit", "-m", "two byte names"]);
+    git(&path, &["config", "core.quotePath", "false"]);
+    // These names collide if compared as lossy text. Only one is staged.
+    std::fs::write(&first, "new staged").unwrap();
+    git(&path, &["add", "-A"]);
+    std::fs::write(&second, "new unstaged").unwrap();
+
+    backdate_sweep(&fixture);
+    let result = run_default(&fixture);
+    assert!(result.removed.contains(&path), "{result:?}");
+    let refs = git(
+        &fixture.repo,
+        &["for-each-ref", "--format=%(refname)", "refs/wefton/kept/"],
+    );
+    assert!(
+        refs.lines().any(|name| {
+            let tree = git(
+                &fixture.repo,
+                &["-c", "core.quotePath=true", "ls-tree", "-r", name],
+            );
+            tree.contains(r"work-\376")
+                && tree.contains(r"work-\377")
+                && git(&fixture.repo, &["show", "--format=", name]).contains("+new unstaged")
+        }),
+        "{refs}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_sweep_non_utf8_ignored_file_still_holds_copy() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = setup("sweep-ignored-bytes");
+    let path = add_copy(&fixture, "seat1", "seat1", Some(1));
+    std::fs::write(path.join(".git/info/exclude"), "*.tmp\n").unwrap();
+    let ignored = path.join(std::ffi::OsStr::from_bytes(b"note-\xff.tmp"));
+    std::fs::write(&ignored, "private draft").unwrap();
+    backdate_sweep(&fixture);
+    let result = run_default(&fixture);
+    assert_eq!(
+        kept_reason(&result, &path),
+        WorktreeKeptReason::IgnoredFiles
+    );
+    assert!(ignored.is_file());
+    let kept = record_list(&sweep_record(&fixture), "kept");
+    assert_eq!(entry_field(&kept[0], "detail"), string("and 1 more"));
+}
+
+#[cfg(target_os = "linux")]
+mod freshnew {
+    use super::*;
+    use std::fs;
+    use wefton_foundation::core_path_key::fresh_worktree_leaf;
+    use wefton_host_state::fs_boundary::{HostFilesystemAdapter, host_filesystem_adapter};
+
+    struct State<'a>(&'a Rig, HostFilesystemAdapter);
+    impl StatePorts for State<'_> {
+        fn store(&self) -> &dyn StorePort {
+            self.0
+        }
+        fn audit(&self) -> &dyn AuditPort {
+            self.0
+        }
+        fn filesystem(&self) -> &dyn FilesystemPort {
+            &self.1
+        }
+        fn credentials(&self) -> &dyn wefton_state_ports::credentials::CredentialPort {
+            self.0
+        }
+        fn project_store(&self, _: &str) -> Result<&dyn StorePort, WeftonError> {
+            Ok(self.0)
+        }
+    }
+    fn sweep(f: &Fixture, dry: bool) -> WorktreeRetentionResult {
+        let state = State(&f.rig, host_filesystem_adapter(&f.data).unwrap());
+        let request = host_request_with(
+            f,
+            dry,
+            Some(f.repo.to_str().unwrap().into()),
+            JsonValue::Null,
+        );
+        let result = prune_host_resources(&state, &f.rig, &Engine, &f.rig, &request).unwrap();
+        let Some(HostStepOutcome::Worktrees(result)) = result.counts.get("worktrees") else {
+            panic!()
+        };
+        result.clone()
+    }
+
+    fn sibling(f: &Fixture, n: u32, mode: &str) -> PathBuf {
+        let base = git(&f.repo, &["rev-parse", "HEAD"]);
+        let id = format!("fresh_{n:032x}");
+        let path = f
+            .data
+            .join("worktrees/p")
+            .join(fresh_worktree_leaf("seat", base.trim(), &id));
+        let name = path.to_str().unwrap();
+        if mode == "empty" {
+            fs::create_dir(&path).unwrap();
+        } else if mode == "init" {
+            git(&f.data, &["init", "--template=", name]);
+        } else if mode == "private" {
+            git(
+                &f.data,
+                &["clone", "--no-hardlinks", f.repo.to_str().unwrap(), name],
+            );
+            git(&path, &["remote", "remove", "origin"]);
+            git(&path, &["branch", "-m", &format!("wefton/p/{id}")]);
+        } else {
+            let branch = format!("wefton/fresh/{id}");
+            let mut args = vec!["worktree", "add", "-b", &branch, "--", name, base.trim()];
+            if mode == "pointer" {
+                args.insert(2, "--no-checkout");
+            }
+            git(&f.repo, &args);
+            if matches!(mode, "pointer" | "initializing" | "mine") {
+                let reason = if mode == "mine" {
+                    "mine"
+                } else {
+                    "initializing"
+                };
+                git(&f.repo, &["worktree", "lock", "--reason", reason, name]);
+            }
+        }
+        path
+    }
+
+    #[test]
+    fn removes_only_unpublished_clean_siblings_including_initializing() {
+        let f = setup("fresh new 樹");
+        ensure_projects_row(&f);
+        let names = [
+            "empty",
+            "pointer",
+            "initializing",
+            "clean",
+            "private",
+            "init",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mode)| sibling(&f, i as u32, mode))
+        .collect::<Vec<_>>();
+        let owned = sibling(&f, 6, "clean");
+        f.rig.agent_row("seat", "IDLE", Some(&owned), None, f.now);
+        sweep(&f, true);
+        assert!(names.iter().all(|p| p.exists()));
+        let result = sweep(&f, false);
+        let list = git(&f.repo, &["worktree", "list", "--porcelain", "-z"]);
+        for path in names {
+            assert!(
+                result.removed.contains(&path),
+                "missing {} from {:?}",
+                path.display(),
+                result.removed
+            );
+            assert!(!path.exists() && !list.contains(path.to_str().unwrap()));
+        }
+        assert!(owned.is_dir());
+    }
+
+    #[test]
+    fn reports_unowned_trees_with_any_work_or_a_persons_lock() {
+        let f = setup("keep-fresh");
+        ensure_projects_row(&f);
+        let modes = [
+            "clean",
+            "clean",
+            "clean",
+            "initializing",
+            "pointer",
+            "mine",
+            "private",
+            "empty",
+        ];
+        let paths = modes
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| sibling(&f, i as u32, m))
+            .collect::<Vec<_>>();
+        fs::write(paths[0].join("seed.txt"), "staged").unwrap();
+        git(&paths[0], &["add", "seed.txt"]);
+        fs::write(paths[0].join("seed.txt"), "seed\n").unwrap();
+        git(&paths[1], &["commit", "--allow-empty", "-m", "unmerged"]);
+        fs::write(f.repo.join(".git/info/exclude"), "*.cache\n").unwrap();
+        fs::write(paths[2].join("ignored.cache"), "ignored").unwrap();
+        fs::write(paths[3].join("seed.txt"), "dirty").unwrap();
+        fs::write(paths[4].join("seed.txt"), "different blob").unwrap();
+        fs::write(paths[6].join("untracked"), "work").unwrap();
+        fs::write(paths[7].join("untracked"), "work").unwrap();
+        let result = sweep(&f, false);
+        for path in paths {
+            assert!(
+                path.is_dir() && result.kept.iter().any(|row| row.path == path),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}

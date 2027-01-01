@@ -246,8 +246,14 @@ pub(super) fn allocate(
                 .and_then(|()| directory.check())
                 .and_then(|()| repo_pin.check());
                 if let Err(error) = result {
-                    if error.details.get("reason")
-                        != Some(&JsonValue::String("cleanup_unconfirmed".into()))
+                    // A fresh path is never retried. Leave an interrupted
+                    // copy for the same checks as a killed allocation.
+                    if leaf
+                        .to_str()
+                        .and_then(wefton_foundation::core_path_key::fresh_worktree_parts)
+                        .is_none()
+                        && error.details.get("reason")
+                            != Some(&JsonValue::String("cleanup_unconfirmed".into()))
                     {
                         if let Some(journal) = &journal {
                             journal.clear(parent.as_ref())?;
@@ -429,6 +435,7 @@ pub(crate) fn finish_worker_copy(record: &WriterWorktree) -> Result<(), WeftonEr
     Ok(())
 }
 
+// gitrepo-reviewed: undo_allocation
 pub(crate) fn undo_allocation(
     alloc: &WorktreeAlloc,
     record: &WriterWorktree,

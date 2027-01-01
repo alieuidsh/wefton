@@ -401,6 +401,9 @@ const GLOBAL_ROWS: &[GlobalRow<'_>] = &[
 
 #[test]
 fn model_claim_refused_at_every_leadership_gate() {
+    // Only the successful commands mutate the fixtures. Keep those
+    // separate. Each refusal still starts a fresh installed program.
+    let refused = fixture();
     for row in ROWS {
         if let Some(green) = row.person_green {
             let fx = fixture();
@@ -408,8 +411,7 @@ fn model_claim_refused_at_every_leadership_gate() {
         }
         for (project, argv) in [(P1, row.p1), (P2, row.p2)] {
             for sandbox in [false, true] {
-                let fx = fixture();
-                let text = expect_refused(&fx, project, sandbox, argv, row.name);
+                let text = expect_refused(&refused, project, sandbox, argv, row.name);
                 if !sandbox && let Some(marker) = row.marker {
                     assert!(
                         text.contains(marker),
@@ -421,9 +423,8 @@ fn model_claim_refused_at_every_leadership_gate() {
         }
     }
     // The refused retire wrote nothing.
-    let fx = fixture();
-    expect_refused(&fx, P1, false, ROWS[1].p1, "retire");
-    let state = fx.harness.state_inputs().state.clone();
+    expect_refused(&refused, P1, false, ROWS[1].p1, "retire");
+    let state = refused.harness.state_inputs().state.clone();
     let stored = state
         .project_store(P1)
         .unwrap()

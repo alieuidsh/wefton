@@ -2,7 +2,10 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 
 fn flow(steps: Vec<(&'static str, StepState)>) -> FlowReport {
-    FlowReport { steps }
+    FlowReport {
+        elapsed_ms: vec![0; steps.len()],
+        steps,
+    }
 }
 
 #[test]
@@ -815,7 +818,37 @@ fn signin_failure_bucket_does_not_depend_on_which_runtime_is_signed_in() {
 fn unregistered_tool_needs_a_download_even_with_sign_in() {
     let steps = runtime_human_steps(&["openai.codex".to_string()], &[], |_| false, |_| true);
     assert_eq!(steps[0].code, "runtime_binary_unavailable");
-    assert!(steps[0].detail.contains("190 to 410 MB"));
+    assert!(steps[0].detail.contains("60 to 565 MB"));
+    let dir = tempfile::tempdir().unwrap();
+    let context = wefton_feature_ports::commands::GlobalContext {
+        data_dir: dir.path().join("folder\n"),
+        data_source: "pointer".into(),
+        actor: None,
+        project: None,
+        json_output: true,
+        platform: "linux".into(),
+    };
+    let host = Host {
+        red: &NoRedList,
+        canary: None,
+        signed_in: &|_| false,
+        wsl: WslStatus::plain_linux(),
+        apparmor: AppArmorStatus::unrestricted(),
+    };
+    let mut report = for_doctor_on(dir.path(), &host);
+    report.human_steps = steps;
+    let fields = report.json_fields_for("wefton setup", &context, |_| None);
+    let (_, rows) = fields
+        .iter()
+        .find(|(key, _)| *key == "human_steps")
+        .unwrap();
+    assert!(
+        rows[0]["fix"]["zh-TW"]
+            .as_str()
+            .unwrap()
+            .contains("請重新命名")
+    );
+    assert!(!rows[0].to_string().contains("wefton setup"));
 }
 
 #[test]
@@ -926,6 +959,60 @@ fn setup_and_doctor_keep_unconfirmed_apparmor_findings_advisory() {
 }
 
 #[test]
+fn hard_zero_core_limit_is_a_doctor_advisory_and_nothing_else_is() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fresh = || {
+        assemble(
+            dir.path(),
+            None,
+            &NoRedList,
+            None,
+            true,
+            WslStatus::plain_linux(),
+        )
+    };
+    // Hard 0: the advisory names the guard that stays off, with its own
+    // text in both languages, and changes no fault, step or readiness.
+    let mut report = fresh();
+    report_core_dump_advisory(&mut report, Some(0));
+    let json: std::collections::BTreeMap<_, _> = report.json_fields().into_iter().collect();
+    let advisories = json
+        .get("platform_advisories")
+        .expect("a hard 0 publishes the core-dump advisory")
+        .as_array()
+        .unwrap();
+    assert_eq!(advisories.len(), 1);
+    assert_eq!(advisories[0]["code"], "sandbox_core_dump_guard_off");
+    assert_eq!(advisories[0]["detail"], "host hard core limit is 0");
+    for lang in ["en", "zh-TW"] {
+        for key in ["cause", "fix"] {
+            let line = advisories[0][key][lang].as_str().unwrap();
+            assert!(
+                !line.is_empty() && line != "Unknown platform fault.",
+                "{key}/{lang}: {line}"
+            );
+        }
+    }
+    assert!(report.faults.is_empty());
+    assert!(report.human_steps.is_empty());
+    assert!(report.ok());
+    // Any other limit, or an unreadable one, leaves the report alone.
+    for hard in [None, Some(1), Some(u64::MAX)] {
+        let mut report = fresh();
+        report_core_dump_advisory(&mut report, hard);
+        assert!(report.core_dump_advisory.is_none());
+        assert!(
+            report
+                .json_fields()
+                .into_iter()
+                .all(|(key, _)| key != "platform_advisories"),
+            "{hard:?} publishes no advisory"
+        );
+    }
+}
+
+#[test]
 fn platform_canary_namespace_denial_is_one_fault_row() {
     // One row for each cause: a live denial is already a fault with
     // its own repair, never copied to the human steps (which doubled
@@ -1032,6 +1119,7 @@ fn canary_cpu_warning_is_said_once_on_the_terminal() {
         faults,
         human_steps: Vec::new(),
         namespace_advisory: None,
+        core_dump_advisory: None,
         canary: super::canary::CanaryResult {
             skipped: false,
             faults: Vec::new(),

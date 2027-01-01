@@ -459,6 +459,11 @@ fn real_iso_start_shot_tree_find_stop() {
     let display = guard.display();
     assert!(started["display"].as_str() == Some(display.as_str()));
     shot_until_drawn(&guard, Duration::from_secs(15));
+    let jpg = guard.runtime.join("clock.jpg");
+    std::fs::write(&jpg, b"keep").unwrap();
+    let err = wefton_desktop::shot(&guard.roots(), Some(&jpg)).unwrap_err();
+    assert!(err.message.contains(".png"));
+    assert_eq!(std::fs::read(&jpg).unwrap(), b"keep");
     let out = guard.runtime.join("clock.png");
     std::fs::write(&out, b"old").unwrap();
     let png = wefton_desktop::shot(&guard.roots(), Some(&out)).unwrap();
@@ -521,6 +526,7 @@ fn accept_refused_marker_needs_isolation() {
 fn masked_binaries_child() {
     let case = std::env::var("G21_MASKED_CHILD").unwrap_or_default();
     if case.is_empty() {
+        eprintln!("SKIP: only runs as a child of its parent test");
         return;
     }
     let work = std::path::PathBuf::from(std::env::var("G21_MASKED_WORK").unwrap());

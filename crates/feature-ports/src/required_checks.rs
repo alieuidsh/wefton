@@ -479,13 +479,13 @@ impl Hold {
         let mut reasons = Vec::new();
         if !self.failed.is_empty() {
             reasons.push(format!(
-                "Required checks failed ({})",
+                "Required checks failed / 必要檢查失敗 ({})",
                 self.failed.join(", ")
             ));
         }
         if !self.unfinished.is_empty() {
             reasons.push(format!(
-                "Required checks could not finish ({})",
+                "Required checks could not finish / 必要檢查無法完成 ({})",
                 self.unfinished.join(", ")
             ));
         }
@@ -493,9 +493,9 @@ impl Hold {
             reasons.push(format!(
                 "Required checks {} ({})",
                 if self.pending {
-                    "pending"
+                    "pending / 必要檢查尚未完成"
                 } else {
-                    "unavailable"
+                    "unavailable / 必要檢查無法執行"
                 },
                 self.unavailable.join(", ")
             ));
@@ -604,6 +604,26 @@ pub fn require_except(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_check_hold_names_each_state_in_both_languages() {
+        let mut hold = Hold {
+            failed: vec!["test".into()],
+            unfinished: vec!["build".into()],
+            unavailable: vec!["lint".into()],
+            pending: false,
+        };
+        let message = hold.message();
+        for label in [
+            "failed / 必要檢查失敗",
+            "could not finish / 必要檢查無法完成",
+            "unavailable / 必要檢查無法執行",
+        ] {
+            assert!(message.contains(label), "{message}");
+        }
+        hold.pending = true;
+        assert!(hold.message().contains("pending / 必要檢查尚未完成"));
+    }
 
     fn policy_with(key: &str) -> JsonValue {
         JsonValue::Object(BTreeMap::from([(

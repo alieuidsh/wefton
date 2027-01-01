@@ -20,7 +20,7 @@
 | `WEFTON_DATA_DIR` | 資料夾（完整順序見下文）。 |
 | `WEFTON_LANG` | `en` 或 `zh-TW`（`zh_TW` 也算）；否則看系統語系。 |
 | `WEFTON_PROJECT`、`WEFTON_PROJECT_ID` | 預設專案；`WEFTON_PROJECT` 優先。 |
-| `WEFTON_ACTOR` | 預設行動者（`human:…` 或 `agent:…`）。 |
+| `WEFTON_ACTOR` | 終端機預設值只接受 `human:<name>`。要以主控身分執行時，請取消設定此變數，並在支援的指令加上 `--actor agent:<agent-id>`。 |
 | `WEFTON_SKILLS_DIR` | skills 的來源；否則依各 runtime 而定。 |
 | `WEFTON_API_KEY` | gateway 金鑰。 |
 | `WEFTON_RUNNER_AUTO_START=0` | 執行器關閉；排入工作的指令會說明。 |
@@ -50,7 +50,8 @@
 ## 查看與修改設定
 
 - `wefton settings show --project <id>` 每項設定印一行：目前的值、來源和可用的值。
-- `wefton settings set <key> <value> --project <id> --actor <actor>` 修改一項。`wefton project limits set <key>=<value> --project <id> --actor <actor>` 使用相同的鍵名。
+- `wefton settings set <key> <value> --project <id> --actor <actor>` 修改一項專案設定。專案限制也可以用 `wefton project limits set <key>=<value> --project <id> --actor <actor>` 修改。
+- `search.meaning` 和 Linux 的 `runner.start_at_login` 適用於整個 wefton 資料夾。例如，`wefton settings set search.meaning off --actor human:<name>` 會停用語意搜尋。
 
 ## 模型
 
@@ -76,7 +77,9 @@ runner 負責啟動 agent 的每個回合。下一個排入工作的指令（`ag
 
 ## 給你自己 agent 的技能
 
-`wefton setup --operation skills` 會列出可以放 wefton 指南的技能資料夾，`wefton setup --operation skills-copy --target <dir> --confirmed` 會在該處建立 `wefton` 資料夾並安裝四份指南。若資料夾已存在，設定程式會保留原有內容。此版本不支援覆寫，請改選清單中的其他目標。你的 agent 從下一個工作階段開始看得到指南，在那之前請用 `wefton guide`。
+`wefton setup --operation skills` 會列出可安裝指南的技能資料夾。若清單中沒有合適的目標，請在執行這兩個指令前將 `WEFTON_SKILLS_DIR` 設為技能資料夾的絕對路徑。
+
+`wefton setup --operation skills-copy --target <dir> --confirmed` 會在所選目標下建立四個同層資料夾，分別是 `wefton/`、`wefton-leader/`、`wefton-dispatch/` 和 `wefton-handover/`。設定程式會保留現有的指南。要安裝新副本，請改選清單中的其他目標。你的 agent 從下一個工作階段開始看得到指南，在那之前請用 `wefton guide`。
 
 ## API 金鑰
 

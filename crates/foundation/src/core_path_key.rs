@@ -114,3 +114,64 @@ pub fn is_worktree_store_path(rel: &std::path::Path) -> bool {
     first == WORKTREES_DIR_NAME
         || (crate::core_ids::validate_id(first).is_ok() && parts.next().is_some())
 }
+
+/// A fresh allocation identifies its seat, starting commit and one attempt.
+/// Neither an old leaf nor a branch supplied by the user becomes a path.
+pub fn fresh_worktree_leaf(agent: &str, base: &str, id: &str) -> String {
+    let owner = crate::sha256_hex(agent.as_bytes());
+    format!("wefton-fresh-{}-{base}-{id}", &owner[..16])
+}
+
+/// Return the starting commit and allocation id only for our exact naming.
+pub fn fresh_worktree_parts(leaf: &str) -> Option<(&str, &str, &str)> {
+    let (owner, rest) = leaf.strip_prefix("wefton-fresh-")?.split_once('-')?;
+    let (base, id) = rest.split_once('-')?;
+    let hex = |s: &str| {
+        s.bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+    };
+    (owner.len() == 16
+        && hex(owner)
+        && matches!(base.len(), 40 | 64)
+        && hex(base)
+        && id.starts_with("fresh_")
+        && crate::core_ids::validate_id(id).is_ok())
+    .then_some((owner, base, id))
+}
+
+pub fn fresh_worktree_for(leaf: &str, agent: &str) -> bool {
+    fresh_worktree_parts(leaf)
+        .is_some_and(|(owner, _, _)| crate::sha256_hex(agent.as_bytes()).starts_with(owner))
+}
+
+/// Allocation and retention must exclude each other even before a seat owns the path.
+pub fn worker_copy_lock(path: &str) -> std::path::PathBuf {
+    let identity = crate::sha256_hex(path.as_bytes());
+    format!("locks/worker-copy-{identity}.lock").into()
+}
+
+#[cfg(test)]
+mod freshnew {
+    use super::*;
+
+    #[test]
+    fn only_the_allocated_seat_and_exact_attempt_are_recognized() {
+        let base = "b".repeat(40);
+        let id = "fresh_123456789abcdef0123456789abcdef0";
+        let name = fresh_worktree_leaf("seat", &base, id);
+        assert!(fresh_worktree_for(&name, "seat"));
+        assert!(!fresh_worktree_for(&name, "another seat"));
+        let (_, start, attempt) = fresh_worktree_parts(&name).unwrap();
+        assert_eq!(start, base);
+        assert_eq!(attempt, id);
+        for wrong in [
+            format!("{name}-2"),
+            format!("{name}/work"),
+            name.replace("fresh_", "other_"),
+            name.replace(&base, "main"),
+            name.to_uppercase(),
+        ] {
+            assert!(fresh_worktree_parts(&wrong).is_none());
+        }
+    }
+}

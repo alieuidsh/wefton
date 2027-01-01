@@ -548,6 +548,18 @@ mod tests {
         assert_eq!(res.typed_class, Some(FailureClass::QuotaExhausted));
         assert_eq!(res.quota_reset_at, expected_reset);
 
+        for quote in [format!("previous failure: {f11}"), format!("> {text_form}")] {
+            let terminal = serde_json::json!({
+                "payload": {"kind": "run_terminal", "terminal": "failed", "text": quote}
+            })
+            .to_string();
+            for result in [base(&terminal, "", Some(0)), base("", &quote, Some(1))] {
+                let res = remap_muse_result(result);
+                assert_eq!(res.typed_class, None);
+                assert_eq!(res.quota_reset_at, None);
+            }
+        }
+
         // 4. Worker whose ANSWER quotes the exact F11 line is NOT held.
         let quoted_ok = format!(
             "{}\n{}\n",

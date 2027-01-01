@@ -2024,6 +2024,7 @@ fn real_iso_project_open_renewal_by_worker_is_refused() {
 }
 
 #[test]
+// gitrepo-reviewed: real_iso_seat_mismatch_repair_command_runs_as_printed
 fn real_iso_seat_mismatch_repair_command_runs_as_printed() {
     if skip_unmapped_root() {
         return;
@@ -2062,6 +2063,7 @@ fn real_iso_seat_mismatch_repair_command_runs_as_printed() {
 }
 
 #[test]
+// gitrepo-reviewed: real_iso_missing_git_folder_repair_command_runs_as_printed
 fn real_iso_missing_git_folder_repair_command_runs_as_printed() {
     if skip_unmapped_root() {
         return;
@@ -2743,4 +2745,338 @@ fn gitold_project_open_with_git_2341_refuses_with_ppa_repair() {
     // Before anything starts: no worktree made, no evidence written.
     assert!(!fixture.worktree.exists());
     assert_eq!(fixture.evidence_files(), 0);
+}
+
+fn project_at(f: &Fixture, cwd: &Path, args: &[&str]) -> Output {
+    crate::harness::ext::wefton_command()
+        .current_dir(cwd)
+        .arg("project")
+        .args(args)
+        .args(["--actor", "human:test", "--data-dir"])
+        .arg(&f.data)
+        .output()
+        .unwrap()
+}
+
+fn project_result(output: Output) -> serde_json::Value {
+    assert!(output.status.success(), "{}", stderr(&output));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+#[cfg(all(feature = "test-runtime", debug_assertions))]
+fn real_iso_interrupted_open_keeps_the_selected_branch_and_commit() {
+    use wefton_state_ports::store::StorePort;
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    git(&f.repo, &["branch", "-m", "trunk"]);
+    git(&f.repo, &["branch", "release", "HEAD~1"]);
+    let oid = git(&f.repo, &["rev-parse", "release"]);
+    let interrupted = crate::harness::ext::wefton_command()
+        .current_dir(&f.repo)
+        .args([
+            "project",
+            "open",
+            "--main-branch",
+            "release",
+            "--actor",
+            "human:test",
+            "--data-dir",
+        ])
+        .arg(&f.data)
+        .env("WEFTON_TEST_PROJECT_OPEN_INTERRUPT", "copy")
+        .output()
+        .unwrap();
+    assert_eq!(
+        interrupted.status.code(),
+        Some(99),
+        "{}",
+        stderr(&interrupted)
+    );
+    let rows = open_store(&f).list("projects", &|_| true).unwrap();
+    assert_eq!(rows.len(), 1);
+    let id = &rows[0].id;
+    let copy = f.data.join("worktrees").join(id).join("worker");
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), oid);
+    let rejected = project_at(&f, &f.repo, &["open", "--main-branch", "trunk"]);
+    assert!(!rejected.status.success(), "{}", stdout(&rejected));
+    assert!(
+        stderr(&rejected).contains("release"),
+        "{}",
+        stderr(&rejected)
+    );
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), oid);
+    let resumed = project_result(project_at(&f, &f.repo, &["open"]));
+    assert_eq!(resumed["id"], *id);
+    assert_eq!(resumed["mainBranch"], "release");
+    assert_eq!(resumed["head"], oid);
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), oid);
+    let again = project_result(project_at(&f, &f.repo, &["open"]));
+    assert_eq!(again["id"], *id);
+    assert_eq!(again["mainRef"], resumed["mainRef"]);
+    assert_eq!(again["reused"], true);
+}
+
+#[test]
+fn real_iso_project_open_uses_the_source_object_format() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let repo = f.root.join("sha256");
+    std::fs::create_dir(&repo).unwrap();
+    git(
+        &repo,
+        &["init", "-q", "--object-format=sha256", "-b", "main"],
+    );
+    std::fs::write(repo.join("one"), "content").unwrap();
+    git(&repo, &["add", "one"]);
+    git(&repo, &["commit", "-qm", "one"]);
+    let oid = git(&repo, &["rev-parse", "HEAD"]);
+    let opened = project_result(project_at(&f, &repo, &["open"]));
+    let copy = Path::new(opened["path"].as_str().unwrap());
+    assert_eq!(opened["head"], oid);
+    assert_eq!(git(copy, &["rev-parse", "HEAD"]), oid);
+    assert_eq!(git(copy, &["rev-parse", "--show-object-format"]), "sha256");
+    assert_eq!(
+        std::fs::read_to_string(copy.join("one")).unwrap(),
+        "content"
+    );
+}
+
+#[test]
+fn real_iso_project_open_dot_and_parent_default_to_the_folder_name() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let first = project_result(project_at(&f, &f.repo, &["open", "--repo", "."]));
+    assert_eq!(first["name"], "repo");
+    let second = make_second_repo(&f);
+    let nested = second.join("sub");
+    std::fs::create_dir(&nested).unwrap();
+    let sub = project_at(&f, &nested, &["open", "--repo", "."]);
+    assert!(!sub.status.success());
+    assert!(stderr(&sub).contains("worktree root"), "{}", stderr(&sub));
+    let other = project_result(project_at(&f, &nested, &["open", "--repo", ".."]));
+    assert_eq!(other["name"], "repo2");
+    assert_ne!(other["id"], first["id"]);
+    assert_eq!(other["repo"], second.to_str().unwrap());
+}
+
+#[test]
+fn real_iso_project_open_preserves_a_final_space_in_the_checkout_path() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let repo = f.root.join("checkout ");
+    std::fs::rename(make_second_repo(&f), &repo).unwrap();
+    let opened = project_result(project_at(&f, &repo, &["open"]));
+    assert_eq!(opened["repo"], repo.to_str().unwrap());
+    assert_eq!(opened["head"], git(&repo, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn real_iso_project_copy_selects_its_project_among_several() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let first = open_test_project(&f);
+    let second = make_second_repo(&f);
+    let opened = project_result(project_at(&f, &second, &["open"]));
+    assert_ne!(opened["id"], first);
+    let nested = Path::new(opened["path"].as_str().unwrap()).join("sub");
+    std::fs::create_dir(&nested).unwrap();
+    let checks = project_result(project_at(&f, &nested, &["checks", "show"]));
+    assert_eq!(checks["project"], opened["id"]);
+    let pinned = project_result(project_at(
+        &f,
+        &nested,
+        &["checks", "show", "--project", &first],
+    ));
+    assert_eq!(pinned["project"], first);
+}
+
+#[test]
+fn real_iso_move_refuses_another_projects_checkout_even_with_shared_git_folder() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let first = open_test_project(&f);
+    let linked = f.root.join("linked");
+    git(
+        &f.repo,
+        &["worktree", "add", "-qb", "side", linked.to_str().unwrap()],
+    );
+    let second = project_result(project_at(&f, &linked, &["open"]));
+    let refused = project_at(&f, &linked, &["move", "--project", &first, "--repo", "."]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    assert!(
+        stderr(&refused).contains(second["id"].as_str().unwrap()),
+        "{}",
+        stderr(&refused)
+    );
+    let here = project_result(project_at(&f, &linked, &["checks", "show"]));
+    assert_eq!(here["project"], second["id"]);
+    assert_eq!(
+        project_result(project_at(&f, &f.repo, &["open"]))["id"],
+        first
+    );
+}
+
+#[test]
+fn real_iso_reopen_refuses_ambiguous_checkout_before_renaming() {
+    use wefton_state_ports::store::StorePort;
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let first = open_test_project(&f);
+    let other = make_second_repo(&f);
+    let second = project_result(project_at(&f, &other, &["open"]));
+    std::fs::rename(&f.repo, f.root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&other, &f.repo).unwrap();
+    let output = project_at(&f, &other, &["open", "--name", "new-name"]);
+    assert!(!output.status.success(), "{}", stdout(&output));
+    for id in [first.as_str(), second["id"].as_str().unwrap()] {
+        assert!(stderr(&output).contains(id), "{}", stderr(&output));
+        let row = open_store(&f).get("projects", id).unwrap().unwrap();
+        assert_ne!(row_field(&row, "name"), "new-name");
+    }
+}
+
+#[test]
+fn real_iso_project_move_updates_a_temporary_redirect_and_recovers_a_relative_path() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let id = open_test_project(&f);
+    let moved = f.root.join("moved");
+    std::fs::rename(&f.repo, &moved).unwrap();
+    let gone = project_at(&f, &f.root, &["open", "--repo", "repo"]);
+    assert!(!gone.status.success());
+    let error = stderr(&gone);
+    assert!(
+        error.contains("project move") && error.contains(&id),
+        "{error}"
+    );
+    std::os::unix::fs::symlink(&moved, &f.repo).unwrap();
+    let result = project_result(project_at(
+        &f,
+        &moved,
+        &["move", "--project", &id, "--repo", "."],
+    ));
+    assert_eq!(result["repo"], moved.to_str().unwrap());
+    std::fs::remove_file(&f.repo).unwrap();
+    let reopened = project_result(project_at(&f, &moved, &["open"]));
+    assert_eq!(reopened["id"], id);
+    assert_eq!(reopened["reused"], true);
+}
+
+#[test]
+fn real_iso_project_move_refuses_the_git_metadata_directory() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let id = open_test_project(&f);
+    let out = project_at(&f, &f.repo, &["move", "--project", &id, "--repo", ".git"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("worktree"), "{}", stderr(&out));
+    let here = project_result(project_at(&f, &f.repo, &["checks", "show"]));
+    assert_eq!(here["project"], id);
+}
+
+#[test]
+fn project_open_bare_repo_requests_a_checkout_before_writing() {
+    use wefton_state_ports::store::StorePort;
+    let f = fixture();
+    let bare = f.root.join("bare.git");
+    git(&f.repo, &["init", "--bare", "-q", bare.to_str().unwrap()]);
+    for populated in [false, true] {
+        if populated {
+            git(
+                &bare,
+                &[
+                    "fetch",
+                    "-q",
+                    f.repo.to_str().unwrap(),
+                    "HEAD:refs/heads/main",
+                ],
+            );
+            git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        }
+        for output in [
+            project_at(&f, &bare, &["open"]),
+            project_at(&f, &f.repo, &["open", "--repo", bare.to_str().unwrap()]),
+        ] {
+            assert!(!output.status.success());
+            let error = stderr(&output);
+            assert!(
+                error.contains("worktree") && error.contains("bare"),
+                "{error}"
+            );
+            assert!(
+                !error.contains("git init") && !error.contains("git add"),
+                "{error}"
+            );
+        }
+    }
+    assert!(
+        open_store(&f)
+            .list("projects", &|_| true)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(worktree_dir_names(&f).is_empty());
+}
+
+#[test]
+fn real_iso_project_open_unborn_head_distinguishes_an_empty_repo_from_an_orphan() {
+    if skip_unmapped_root() {
+        return;
+    }
+    let f = fixture();
+    activate(&f);
+    let repo = f.root.join("blank");
+    git(&f.repo, &["init", "-qb", "trunk", repo.to_str().unwrap()]);
+    let empty = project_at(&f, &repo, &["open"]);
+    assert!(!empty.status.success());
+    assert!(
+        stderr(&empty).contains("git commit --allow-empty"),
+        "{}",
+        stderr(&empty)
+    );
+    git(&repo, &["commit", "--allow-empty", "-qm", "first"]);
+    git(&repo, &["switch", "--orphan", "docs"]);
+    for orphan in [
+        project_at(&f, &repo, &["open"]),
+        project_at(&f, &repo, &["open", "--main-branch", "missing"]),
+    ] {
+        assert!(!orphan.status.success());
+        let error = stderr(&orphan);
+        assert!(
+            error.contains("--main-branch")
+                && !error.contains("git add")
+                && !error.contains("git branch missing"),
+            "{error}"
+        );
+    }
+    let chosen = project_result(project_at(&f, &repo, &["open", "--main-branch", "trunk"]));
+    assert_eq!(chosen["head"], git(&repo, &["rev-parse", "trunk"]));
 }

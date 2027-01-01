@@ -159,6 +159,7 @@ fn full_changed_names(
 /// Compare the reported commit (assigned base..tip) with the brief entries.
 /// `None` when there is nothing to compare (no entries, no seat, no diff);
 /// the caller clears the stored note then, never keeps a stale one.
+// gitrepo-reviewed: compute
 pub(super) fn compute(
     tasks: &TaskLifecycle,
     task: &wefton_state_ports::store::StoredRecord,

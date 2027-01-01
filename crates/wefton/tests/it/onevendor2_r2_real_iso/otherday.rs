@@ -7,6 +7,64 @@ use std::fs;
 use std::time::Duration;
 
 #[test]
+fn real_iso_otherday_default_seats_can_start_without_setting_a_model() {
+    let day = Day::new();
+    day.ok(&["settings", "set", "review.diversity", "prefer"]);
+    day.ok(&[
+        "agent",
+        "spawn",
+        "--name",
+        "writer",
+        "--task-title",
+        "Trim label text",
+    ]);
+    day.ok(&[
+        "agent",
+        "spawn",
+        "--role",
+        "reviewer",
+        "--runtime",
+        "openai.codex",
+        "--name",
+        "critic",
+    ]);
+    let text = day.ok(&["agent", "list", "--json"]);
+    let list: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let seats = list["agents"].as_array().unwrap();
+    for name in ["writer", "critic"] {
+        let seat = seats.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(seat["canStart"], true, "{seat}");
+        assert!(seat["reason"].is_null(), "{seat}");
+        assert!(seat["model"].is_null() && seat["level"].is_null(), "{seat}");
+    }
+    let text = day.ok(&["agent", "list"]);
+    assert!(
+        !text.contains("model_unknown") && !text.contains(" cell "),
+        "{text}"
+    );
+}
+
+#[test]
+fn real_iso_otherday_leader_waits_for_the_assigned_worker() {
+    let day = Day::new();
+    let task = day.task("label", "T2", "value.txt", None);
+    let worker = day.seat("writer", "worker");
+    day.ask(&worker, &task);
+    let shown = day.ok(&["task", "show", &task]);
+    let next = shown
+        .lines()
+        .find(|line| line.starts_with("next: "))
+        .unwrap();
+    // The queued ask cannot run until a runner is started.
+    assert!(
+        next.starts_with("next: wefton runner start --project "),
+        "{shown}"
+    );
+    assert!(!next.contains(&format!("--actor agent:{worker}")), "{next}");
+    assert!(!shown.contains("wefton task report "), "{shown}");
+}
+
+#[test]
 fn real_iso_otherday_one_vendor_and_competing_promotions() {
     let mut day = Day::new();
     day.ok(&["settings", "set", "review.diversity", "prefer"]);

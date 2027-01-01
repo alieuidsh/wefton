@@ -264,33 +264,60 @@ fn install_sh_checks_processor_and_libc_before_replacing() {
     let installer = root.join("install.sh");
     assert!(installer.is_file());
 
-    struct Case {
+    // The processor and libc refusals read the same release. Only the
+    // installed program, home and PATH shadows need a fresh tree per case.
+    const TOP: &str = "wefton-9.9.9-x86_64-unknown-linux-gnu";
+    let archive = format!("{TOP}.tar.gz");
+    let pack_release = |program: &str| {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let packed = dir.join(TOP).join("bin/wefton");
+        std::fs::create_dir_all(packed.parent().unwrap()).unwrap();
+        std::fs::copy(program, &packed).unwrap();
+        let pack = std::process::Command::new("tar")
+            .args(["-I", "gzip -1", "-cf", &archive, TOP])
+            .current_dir(dir)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(pack.status.success(), "{program}: {pack:?}");
+        let sum = std::process::Command::new("sha256sum")
+            .arg(&archive)
+            .current_dir(dir)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(sum.status.success(), "{program}: {sum:?}");
+        std::fs::write(dir.join("SHA256SUMS"), &sum.stdout).unwrap();
+        temp
+    };
+    let real = pack_release(PROGRAM);
+    let dead = pack_release("/bin/false");
+    struct Case<'a> {
         name: &'static str,
         shadow: Option<(&'static str, &'static str)>,
-        member: Member,
+        release: &'a Path,
         want: &'static str,
-    }
-    enum Member {
-        Real,
-        Dead,
     }
     for case in [
         Case {
             name: "other processor",
             shadow: Some(("uname", "#!/bin/sh\necho aarch64\n")),
-            member: Member::Real,
+            release: real.path(),
             want: "built for x86_64, this machine reports aarch64",
         },
         Case {
             name: "musl libc",
             shadow: Some(("ldd", "#!/bin/sh\necho 'musl libc (x86_64)'\n")),
-            member: Member::Real,
+            release: real.path(),
             want: "needs glibc, this machine uses musl",
         },
         Case {
             name: "program that does not start",
             shadow: None,
-            member: Member::Dead,
+            release: dead.path(),
             want: "does not start here",
         },
     ] {
@@ -302,38 +329,6 @@ fn install_sh_checks_processor_and_libc_before_replacing() {
         let standing = prefix.join("bin/wefton");
         std::fs::create_dir_all(standing.parent().unwrap()).unwrap();
         std::fs::write(&standing, b"standing program\n").unwrap();
-        let top = "wefton-9.9.9-x86_64-unknown-linux-gnu";
-        let packed = dir.join(top).join("bin/wefton");
-        std::fs::create_dir_all(packed.parent().unwrap()).unwrap();
-        match case.member {
-            Member::Real => {
-                std::fs::copy(PROGRAM, &packed).unwrap();
-            }
-            Member::Dead => {
-                std::fs::copy("/bin/false", &packed).unwrap();
-            }
-        }
-        let release = dir.join("release");
-        std::fs::create_dir_all(&release).unwrap();
-        let archive = format!("{top}.tar.gz");
-        let pack = std::process::Command::new("tar")
-            .args(["-czf", &archive, top])
-            .current_dir(dir)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .unwrap();
-        assert!(pack.status.success(), "{}: {pack:?}", case.name);
-        std::fs::rename(dir.join(&archive), release.join(&archive)).unwrap();
-        let sum = std::process::Command::new("sha256sum")
-            .arg(&archive)
-            .current_dir(&release)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .unwrap();
-        assert!(sum.status.success(), "{}: {sum:?}", case.name);
-        std::fs::write(release.join("SHA256SUMS"), &sum.stdout).unwrap();
         let mut path = String::from("/usr/bin:/bin");
         if let Some((tool, body)) = case.shadow {
             let shadow = dir.join("shadow");
@@ -348,9 +343,9 @@ fn install_sh_checks_processor_and_libc_before_replacing() {
             .arg(&installer)
             .args([
                 Path::new("--archive").as_os_str(),
-                release.join(&archive).as_os_str(),
+                case.release.join(&archive).as_os_str(),
                 Path::new("--sums").as_os_str(),
-                release.join("SHA256SUMS").as_os_str(),
+                case.release.join("SHA256SUMS").as_os_str(),
             ])
             .current_dir(dir)
             .env_clear()

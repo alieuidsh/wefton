@@ -58,8 +58,13 @@ fn entry(
     }
 }
 
-struct Catalog;
+struct Catalog {
+    old: bool,
+}
 impl ModelService for Catalog {
+    fn catalog_is_old(&self) -> bool {
+        self.old
+    }
     fn catalog(&self) -> Res<Vec<CatalogEntry>> {
         Ok(Vec::new())
     }
@@ -211,6 +216,10 @@ impl wefton_feature_ports::projects::ProjectService for Projects {
 }
 
 fn lifecycle() -> agent_lifecycle::AgentLifecycle {
+    lifecycle_with_catalog(false)
+}
+
+fn lifecycle_with_catalog(old: bool) -> agent_lifecycle::AgentLifecycle {
     let ports = Arc::new(fakes::FakePorts::new());
     fakes::put_project(&ports, "proj-a", "project");
     let clock = Arc::new(fakes::FakeClock::new(1_700_000_000));
@@ -218,7 +227,7 @@ fn lifecycle() -> agent_lifecycle::AgentLifecycle {
     agent_lifecycle::agent_lifecycle(
         ports,
         Arc::new(Projects),
-        Arc::new(Catalog),
+        Arc::new(Catalog { old }),
         Arc::new(Ready),
         registry,
         clock,
@@ -268,6 +277,12 @@ fn spawn_accepts_exactly_what_the_launch_serves() {
         ("github.copilot", Some("copilot-x"), None, true),
         // pi launches on Linux, on the model that is the name of a route.
         ("pi.pi", Some("pi-model"), None, cfg!(target_os = "linux")),
+        (
+            "pi.pi",
+            Some("pi-model"),
+            Some("high"),
+            cfg!(target_os = "linux"),
+        ),
         // No launch in this release: never accepted.
         ("cursor.cursor", Some("auto"), Some("medium"), false),
         (
@@ -321,7 +336,11 @@ fn spawn_accepts_exactly_what_the_launch_serves() {
                 agent: None,
             });
         match (&outcome, &direct) {
-            (Ok(_), wefton_contracts::launch_answer::StartAnswer::Launch(_)) => {}
+            (Ok(_), wefton_contracts::launch_answer::StartAnswer::Launch(plan)) => {
+                if *runtime == "pi.pi" {
+                    assert_eq!(plan.effort.as_deref(), *effort);
+                }
+            }
             (Err(error), wefton_contracts::launch_answer::StartAnswer::Refused(refusal)) => {
                 // Spawn keeps its own name for a model its list lacks.
                 let reason = match refusal.reason {
@@ -455,4 +474,32 @@ fn spawn_reports_gone_model_before_conflicting_embedded_effort() {
         error.details.get("reason"),
         Some(&V::String("effort_not_supported".into()))
     );
+}
+
+#[test]
+fn stale_catalog_warning_reaches_single_and_batch_spawn_results() {
+    let lifecycle = lifecycle_with_catalog(true);
+    let request = spawn_request("openai.codex", Some("new-model"), None);
+    let spawned = agent_lifecycle::spawn_agent(&lifecycle, &request).unwrap();
+    assert_eq!(spawned.warnings.len(), 1);
+    assert!(spawned.warnings[0].contains("model list is out of date"));
+    let entry = V::Object(
+        [
+            ("projectId".into(), V::String("proj-a".into())),
+            ("actor".into(), V::String("human:test".into())),
+            ("name".into(), V::String("batch-worker".into())),
+            ("role".into(), V::String("worker".into())),
+            ("runtime".into(), V::String("openai.codex".into())),
+            ("model".into(), V::String("new-model".into())),
+            ("noCreateWorktree".into(), V::Bool(true)),
+        ]
+        .into(),
+    );
+    let batch =
+        agent_lifecycle::spawn_batch(&lifecycle, &V::Array(vec![entry.clone(), entry])).unwrap();
+    assert_eq!(batch.counts.created, 1, "{batch:?}");
+    assert_eq!(batch.counts.skipped, 1, "{batch:?}");
+    for row in batch.results {
+        assert_eq!(row.warnings, spawned.warnings);
+    }
 }

@@ -131,6 +131,25 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn runner_rejects_a_positional_project_before_acting_on_the_current_one() {
+    let Some(f) = Fixture::new() else { return };
+    for args in [
+        &["runner", "stop", "other-project"][..],
+        &["runner", "start", "other-project"],
+        &["runner", "run", "other-project", "--once"],
+        &["runner", "status", "other-project"],
+    ] {
+        let result = f.run(args);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2), "{args:?}: {error}");
+        assert!(error.contains("--project"), "{args:?}: {error}");
+    }
+    let status = f.run(&["runner", "status", "--json"]);
+    let json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(json.get("daemon"), Some(&serde_json::Value::Null));
+}
+
+#[test]
 fn runner_status_and_once_real() {
     if let Some(f) = Fixture::new() {
         let status = f.run(&["runner", "status", "--json"]);
@@ -885,6 +904,7 @@ fn real_iso_runner_waits_when_data_dir_unreachable() {
         std::fs::set_permissions(&f.data, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _ = daemon.kill();
         let _ = daemon.wait_with_output();
+        eprintln!("SKIP: privileged user bypasses file permissions");
         return;
     }
     let lost = std::time::Instant::now();
@@ -952,6 +972,7 @@ fn real_iso_runner_waits_while_data_dir_unreachable_at_the_default_interval() {
         std::fs::set_permissions(&f.data, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _ = daemon.kill();
         let _ = daemon.wait_with_output();
+        eprintln!("SKIP: privileged user bypasses file permissions");
         return;
     }
     std::thread::sleep(std::time::Duration::from_secs(13));

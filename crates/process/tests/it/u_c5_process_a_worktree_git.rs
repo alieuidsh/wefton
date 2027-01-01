@@ -275,6 +275,7 @@ fn p_git_changed_files_never_runs_the_fsmonitor_hook() {
         .safe();
     let _ = plain;
     if !marker.exists() {
+        eprintln!("SKIP: host Git did not invoke the control hook");
         return;
     }
     std::fs::remove_file(&marker).safe();
@@ -284,6 +285,7 @@ fn p_git_changed_files_never_runs_the_fsmonitor_hook() {
 }
 
 #[test]
+// gitrepo-reviewed: p_git_changed_files_lists_tracked_and_untracked_sorted
 fn p_git_changed_files_lists_tracked_and_untracked_sorted() {
     let (_guard, repo, _env) = make_repo("tracked");
     let created = create_feature_worktree(&repo, &_guard.base, "feature/test-1");

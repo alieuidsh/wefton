@@ -78,7 +78,7 @@ fn start_runner(run: &Run, actor: &str) {
         "--actor",
         actor,
         "--interval",
-        "0.5",
+        "0.2",
         "--daemon",
     ]);
 }
@@ -146,7 +146,7 @@ fn until_parts(run: &Run, task: &str, count: usize) {
             "{task} never had {count} review parts{}",
             run.picture()
         );
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -182,7 +182,7 @@ fn wait_for(run: &Run, what: &str, mut ready: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(110);
     while !ready() {
         assert!(Instant::now() < end, "{what}{} ", run.picture());
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -486,14 +486,38 @@ fn real_iso_partsfit_retired_reviewers_leave_three_parts_for_one_reviewer() {
                 })
         })
     });
+    // Use the requests captured before settlement, so an earlier assignment
+    // to a retired seat cannot satisfy a replacement notice.
     let name = run.field("agents", survivor, "name").unwrap();
-    assert!(
-        run.rows("messages").iter().any(|row| {
-            row.contains(&format!("part 2 of 3 with {name}")) && row.contains(&run.lead)
-        }),
-        "{}",
-        run.picture()
-    );
+    let parts = wefton_review::review::parts::parts_state(&interim.fields).unwrap();
+    assert_eq!(parts.parts.len(), 3);
+    let mut services = compose(&run.root);
+    let store = services
+        .state_inputs()
+        .unwrap()
+        .state
+        .project_store(PROJECT)
+        .unwrap();
+    for (position, part) in (1..=3).zip(parts.parts) {
+        assert_eq!(part.part, format!("p{position}"));
+        let notice = store
+            .get(
+                "messages",
+                &format!("review-part-assigned:{}", part.request),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(notice.fields["to"], text(&run.lead));
+        let JsonValue::Object(body) = &notice.fields["body"] else {
+            panic!("missing notice body")
+        };
+        let expected = format!("Review of task {task}: part {position} of 3 with {name} /");
+        assert!(
+            matches!(&body["text"], JsonValue::String(s) if s.starts_with(&expected)),
+            "{body:?}"
+        );
+    }
+    close(&mut services);
     no_capacity_wait(&run);
 }
 
@@ -531,7 +555,7 @@ fn real_iso_partsfit_runner_restart_between_two_parts() {
         "--actor",
         &actor,
         "--interval",
-        "0.5",
+        "0.2",
         "--daemon",
     ]);
     release(&run, &task, Some("p2"));

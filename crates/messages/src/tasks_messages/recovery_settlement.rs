@@ -873,6 +873,31 @@ impl RecoverySettlement {
         }
         let recovering = !batch.changes.is_empty();
         let mut changes = batch.changes;
+        // A confirmation can be one of several addressed messages. Index
+        // its first final answer atomically with the settlement, never an
+        // interrupted attempt or a turn in a different conversation.
+        if !reply.early {
+            use wefton_feature_ports::review_freshness::{REPAIR_ANSWERS, repair_question_session};
+            let requests = std::iter::once(&reply.message_id)
+                .chain(&reply.addressed_message_ids)
+                .filter(|id| id.starts_with("repair-confirm:"))
+                .collect::<std::collections::BTreeSet<_>>();
+            for request in requests {
+                if let Some(message) = store.get("messages", request)?
+                    && repair_question_session(&message) == Some(reply.runtime_session_id.as_str())
+                    && message.fields.get("to") == fields.get("agent_id")
+                    && store.get(REPAIR_ANSWERS, request)?.is_none()
+                {
+                    changes.push(AuditedChange::Insert {
+                        collection: REPAIR_ANSWERS.into(),
+                        record: InsertRecord {
+                            id: request.clone(),
+                            fields: [("reply".into(), JsonValue::String(reply_ref.clone()))].into(),
+                        },
+                    });
+                }
+            }
+        }
         // Recovery claims the message id in the same commit as the
         // settlement; a live turn claims nothing and always settles its
         // own saying.

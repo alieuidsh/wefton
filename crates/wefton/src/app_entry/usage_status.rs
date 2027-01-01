@@ -188,15 +188,22 @@ fn say_signed_out(
         if !wefton_usage_rules::read_parse::probe_beside_turns(runtime).0 || signed_in(runtime) {
             continue;
         }
-        let login = crate::app_entry::readiness::decide(
-            crate::app_entry::readiness::Need::Login(runtime.clone()),
-            None,
-        )
-        .with_dir(data)
-        .command;
-        let hint = format!(
-            "{runtime}: not signed in; run `{login}` / {runtime}：尚未登入；請執行 `{login}`"
-        );
+        use crate::app_entry::paid_models::{RENAME_DATA_DIR, RENAME_DATA_DIR_ZH, untypeable};
+        let hint = if data.is_some_and(untypeable) {
+            format!(
+                "{runtime}: not signed in. {RENAME_DATA_DIR} / {runtime}：尚未登入。{RENAME_DATA_DIR_ZH}"
+            )
+        } else {
+            let login = crate::app_entry::readiness::decide(
+                crate::app_entry::readiness::Need::Login(runtime.clone()),
+                None,
+            )
+            .with_dir(data)
+            .command;
+            format!(
+                "{runtime}: not signed in; run `{login}` / {runtime}：尚未登入；請執行 `{login}`"
+            )
+        };
         row.insert("hint".into(), JsonValue::String(hint));
     }
     status
@@ -263,10 +270,6 @@ pub(crate) fn run(
             // One word for one thing: the guide's `agent:<name>` names the
             // same seat as `agent:<id>` before the leader check sees it.
             let actor = canonical_actor(agents.as_ref(), &actor, Some(&project));
-            let zone = match &explicit {
-                Some(zone) => zone.clone(),
-                None => saved_zone(state.state.as_ref(), &project)?,
-            };
             let status = handles.usage_status(&project, &actor)?;
             #[cfg(target_os = "linux")]
             let login_present = |runtime: &str| {
@@ -276,7 +279,7 @@ pub(crate) fn run(
             let status = say_signed_out(
                 status,
                 &login_present,
-                matches!(context.data_source.as_str(), "flag" | "env").then_some(&context.data_dir),
+                crate::app_entry::readiness::command_dir(context),
             );
             let extra = match set.state_inputs() {
                 Some(inputs) => {
@@ -293,6 +296,10 @@ pub(crate) fn run(
                     )?
                 )
             } else {
+                let zone = match &explicit {
+                    Some(zone) => zone.clone(),
+                    None => saved_zone(state.state.as_ref(), &project)?,
+                };
                 wefton_usage_rules::present::digest_rows_text_with(&status, &|instant| {
                     status_time(instant, &zone, wefton_host_state::local_clock::utc_offset)
                 }) + &crate::app_entry::runtime_reporting::warning(&extra)
@@ -324,6 +331,13 @@ fn a_runtime_nobody_is_signed_in_to_says_so_with_the_command() {
         out.contains("openai.codex: not signed in; run `wefton login codex`"),
         "{out}"
     );
+    let advice = text(&say_signed_out(
+        status(),
+        &|_| false,
+        Some(std::path::Path::new("folder\n")),
+    ));
+    assert!(advice.contains("Rename the data folder") && advice.contains("請重新命名"));
+    assert!(!advice.contains("run ") && !advice.contains("請執行"));
     // A runtime that is read from its turns is not asked, signed in or not.
     assert!(!out.contains("meta.muse: not signed in"), "{out}");
     assert_eq!(

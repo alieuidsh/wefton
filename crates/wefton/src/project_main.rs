@@ -155,6 +155,7 @@ pub(crate) fn project_move_command(
     ])
 }
 
+// gitrepo-reviewed: resolve_in_repo_with_repair
 pub(crate) fn resolve_in_repo_with_repair(
     project: &StoredRecord,
     repo: &Path,
@@ -301,6 +302,7 @@ pub(crate) fn task_on_current_main(
 /// Returns `Ok(None)` when the project has no absolute repo path.
 /// The returned value runs git as the project record, for the follow-up
 /// reads the caller makes in the same repository.
+// gitrepo-reviewed: resolve_for_project
 pub(crate) fn resolve_for_project(
     root_store: &dyn StorePort,
     project_id: &str,
@@ -332,15 +334,23 @@ fn field_str<'a>(row: &'a StoredRecord, key: &str) -> Option<&'a str> {
     }
 }
 
-/// Both automatic worker locations share the same seat lifecycle.
-pub(crate) fn managed_seat_path(folder: &Path, project: &str, name: &str) -> bool {
+/// Automatic worker locations share the same seat lifecycle.
+pub(crate) fn managed_seat_path(folder: &Path, project: &str, name: &str, agent: &str) -> bool {
     if !wefton_foundation::core_path_key::is_single_normal_component(project)
         || !wefton_foundation::core_path_key::is_single_normal_component(name)
     {
         return false;
     }
     let parent = Path::new("worktrees").join(project);
-    folder.ends_with(parent.join(name)) || folder.ends_with(parent.join(format!("{name}-2")))
+    folder.ends_with(parent.join(name))
+        || folder.ends_with(parent.join(format!("{name}-2")))
+        || (folder.parent().is_some_and(|dir| dir.ends_with(&parent))
+            && folder
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|leaf| {
+                    wefton_foundation::core_path_key::fresh_worktree_for(leaf, agent)
+                }))
 }
 
 /// Check a managed seat against the filesystem adapter's pinned canonical root.
@@ -598,6 +608,7 @@ fn seat_tip_landed(
 }
 
 /// The caller holds the project lock shared by task, review and integration writes.
+// gitrepo-reviewed: refuse_main_branch_change
 pub(crate) fn refuse_main_branch_change(
     state: &dyn StatePorts,
     agents: &dyn AgentService,
@@ -685,6 +696,14 @@ pub(crate) fn refuse_main_branch_change(
     let verified = row
         .as_ref()
         .and_then(|row| wefton_foundation::git_repo::VerifiedGitFolder::from_row(&row.fields));
+    let repair = row
+        .as_ref()
+        .zip(state.store().data_root())
+        .map(|(row, data)| project_reopen_command(row, repo, data));
+    let with_repair = |whose: wefton_foundation::git_repo::GitRepo| match &repair {
+        Some(command) => whose.with_reopen_command(command.clone()),
+        None => whose,
+    };
     let mut guards = Vec::new();
     for seat in seats {
         let name = field_str(&seat, "name").unwrap_or(&seat.id);
@@ -692,7 +711,7 @@ pub(crate) fn refuse_main_branch_change(
         let folder = field_str(&seat, "worktree").map(Path::new);
         let managed = folder.filter(|folder| {
             matches!(field_str(&seat, "role"), Some("worker" | "engineer"))
-                && managed_seat_path(folder, project, name)
+                && managed_seat_path(folder, project, name, &seat.id)
         });
         let lock = match try_session_lock(project, &seat.id, std::process::id(), |request| {
             agents.wait_agent_lock(request, std::time::Duration::ZERO)
@@ -714,7 +733,7 @@ pub(crate) fn refuse_main_branch_change(
             verified.clone(),
             repo,
         );
-        match read_seat(folder, &target.oid, &whose) {
+        match read_seat(folder, &target.oid, &with_repair(whose)) {
             SeatState::Missing | SeatState::CleanAtMain => {}
             SeatState::Unknown(cause) => blockers.push(format!(
                 "seat {seat_label} cannot be read at {} ({cause}); restore its folder or run `{}` / 無法讀取席位 {seat_label}（{cause}），請修復資料夾或將代理退役", folder.display(), printed(&["agent", "retire", &seat.id])
@@ -724,6 +743,7 @@ pub(crate) fn refuse_main_branch_change(
                     verified.clone(),
                     repo,
                 );
+                let record = with_repair(record);
                 if dirty
                     || (field_str(&seat, "base") != Some(head.as_str())
                         && !seat_tip_landed(store, project, repo, &head, target, &record)?
@@ -773,10 +793,25 @@ fn not_git_repository(path: &Path) -> WeftonError {
     }
 }
 
+pub(crate) fn worktree_required(repo: &Path) -> WeftonError {
+    let message = wefton_cli::ui_text::pick(
+        "open a checked-out worktree with --repo <path>; a bare repository or .git directory has no working files",
+        "請用 --repo <路徑> 開啟已簽出的工作樹；裸儲存庫或 .git 目錄沒有工作檔案",
+    );
+    WeftonError {
+        code: ErrorCode::InvalidInput,
+        message: format!("{}: {message}", repo.display()),
+        details: [(
+            "reason".into(),
+            JsonValue::String("project_open_worktree_required".into()),
+        )]
+        .into(),
+    }
+}
+
 fn no_commit_yet(repo: &Path) -> WeftonError {
-    let en =
-        "has no commit yet; run `git add -A && git commit -m first`, then run the command again";
-    let zh = "還沒有任何 commit；請執行 `git add -A && git commit -m first`，再重新執行指令";
+    let en = "has no commit yet; run `git add -A && git commit -m first` or, for an empty repository, `git commit --allow-empty -m first`, then run the command again";
+    let zh = "還沒有任何 commit；請執行 `git add -A && git commit -m first`，若儲存庫是空的則執行 `git commit --allow-empty -m first`，再重新執行指令";
     let mut refused = not_git_repository(repo);
     refused.message = format!("{}: {}", repo.display(), wefton_cli::ui_text::pick(en, zh));
     refused.details.insert(
@@ -846,6 +881,7 @@ pub(crate) fn normalize_new_main_ref(input: &str) -> Result<String, WeftonError>
 }
 
 /// Verify a branch name exists as a direct commit ref inside `repo` using Git's ref checker.
+// gitrepo-reviewed: verify_branch_in_repo
 pub(crate) fn verify_branch_in_repo(
     repo: &Path,
     branch_input: &str,
@@ -884,6 +920,7 @@ pub(crate) fn verify_branch_in_repo(
 }
 
 /// Detect and verify the project's main branch at `project open` time before any state is written.
+// gitrepo-reviewed: detect_at_open
 pub(crate) fn detect_at_open(
     repo: &Path,
     main_branch_flag: Option<&str>,
@@ -892,11 +929,59 @@ pub(crate) fn detect_at_open(
     let clean = clean_git_env(env);
     // The person's own open names this repository; no row exists yet.
     let person = wefton_foundation::git_repo::GitRepo::person_argument(repo);
-    let (is_repo_code, _) = git_output(repo, &["rev-parse", "--git-dir"], &clean, &person)
-        .map_err(|_| not_git_repository(repo))?;
+    let (is_repo_code, inside) = git_output(
+        repo,
+        &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
+        &clean,
+        &person,
+    )
+    .map_err(|_| not_git_repository(repo))?;
     if is_repo_code != 0 {
         return Err(not_git_repository(repo));
     }
+    let mut location = inside.lines();
+    if location.next() == Some("false") {
+        return Err(worktree_required(repo));
+    }
+    if location.next().is_some() {
+        return Err(WeftonError {
+            code: ErrorCode::InvalidInput,
+            message: format!(
+                "'{}' is a subdirectory. Pass the worktree root with --repo or run project open inside the checkout without --repo. / '{}' 是子目錄。請以 --repo 指定工作樹根目錄，或在工作樹內執行 project open 並省略 --repo。",
+                repo.display(),
+                repo.display()
+            ),
+            details: [(
+                "reason".into(),
+                JsonValue::String("project_open_subdirectory".into()),
+            )]
+            .into(),
+        });
+    }
+    // An unborn HEAD cannot serve as the start point for `git branch`.
+    // A checkout on an orphan branch may still have usable local branches.
+    let unborn = |full_ref: &str| {
+        let (code, refs) = git_output(
+            repo,
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--format=%(objectname)",
+                "refs/heads/",
+            ],
+            &clean,
+            &person,
+        )?;
+        if code == 0 && refs.is_empty() {
+            return Err(no_commit_yet(repo));
+        }
+        let branch = short_branch_name(full_ref);
+        let mut error = open_branch_missing(repo, full_ref);
+        error.message = format!(
+            "Branch '{branch}' has no commit. Select an existing branch with --main-branch <name> / 分支 '{branch}' 沒有 commit，請以 --main-branch <名稱> 指定既有分支"
+        );
+        Err(error)
+    };
     if let Some(flag) = main_branch_flag {
         let full_ref = normalize_new_main_ref(flag)?;
         let (fmt_code, _) = git_output(repo, &["check-ref-format", &full_ref], &clean, &person)?;
@@ -928,14 +1013,8 @@ pub(crate) fn detect_at_open(
             &clean,
             &person,
         )?;
-        let (_, refs_out) = git_output(
-            repo,
-            &["for-each-ref", "--count=1", "refs/heads/"],
-            &clean,
-            &person,
-        )?;
-        if head_code != 0 && refs_out.is_empty() {
-            return Err(no_commit_yet(repo));
+        if head_code != 0 {
+            return unborn(&full_ref);
         }
         return Err(open_branch_missing(repo, &full_ref));
     }
@@ -944,7 +1023,7 @@ pub(crate) fn detect_at_open(
     if sym_code == 0 {
         let full_ref = normalize_new_main_ref(sym_out.trim())?;
         let Some(oid) = resolve_direct_commit_env(repo, &full_ref, &clean, &person)? else {
-            return Err(no_commit_yet(repo));
+            return unborn(&full_ref);
         };
         let branch = short_branch_name(&full_ref).to_owned();
         return Ok(ResolvedMain {
@@ -967,6 +1046,8 @@ pub(crate) fn detect_at_open(
 
 /// Observe committed, tracked and untracked work without changing the index.
 /// An unreadable or over-budget folder supplies no progress evidence.
+// gitrepo-reviewed: request_folder_mark
+// The seat row supplies the worktree and the registered project supplies its Git identity.
 pub fn request_folder_mark(
     store: &dyn StorePort,
     seat: &StoredRecord,
@@ -1079,4 +1160,43 @@ mod seat_missing_parent_regression {
             SeatState::Unknown(_)
         ));
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn real_iso_main_branch_seat_refusal_names_project_repair() {
+    use crate::n01_commands::imp::{agents_of, inputs_of, with_services};
+    use crate::space_inventory::tests::{insert_agent, rig};
+
+    let (temp, context, project) = rig();
+    let repo = temp.path().join("repo with spaces");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let id = "agent_3123456789abcdef0123456789abcdef";
+    let seat = context.data_dir.join("worktrees").join(&project).join(id);
+    std::fs::create_dir_all(&seat).unwrap();
+    std::fs::write(seat.join(".git"), "gitdir: /does-not-exist\n").unwrap();
+    insert_agent(&context, &project, id, "worker", seat.to_str());
+    with_services(&context, Some(&project), |set, handles| {
+        let (state, _) = inputs_of(set)?;
+        let target = ResolvedMain {
+            reference: "refs/heads/main".into(),
+            branch: "main".into(),
+            oid: "a".repeat(40),
+        };
+        let error = refuse_main_branch_change(
+            state.state.as_ref(),
+            agents_of(handles)?.as_ref(),
+            &project,
+            &repo,
+            &target,
+            "human:test",
+        )
+        .err()
+        .expect("moved seat blocks the change");
+        let row = state.state.store().get("projects", &project)?.unwrap();
+        let repair = project_reopen_command(&row, &repo, &context.data_dir);
+        assert!(error.message.contains(&repair), "{error:?}");
+        Ok(())
+    })
+    .unwrap();
 }

@@ -323,6 +323,17 @@ impl wefton_state_ports::filesystem::FilesystemBoundary for RecordingBoundary {
     ) -> Result<Vec<u8>, wefton_foundation::core_error::WeftonError> {
         self.inner.read(relative)
     }
+    fn digest_file(
+        &self,
+        relative: &std::path::Path,
+        max_bytes: u64,
+    ) -> Result<(u64, String), wefton_foundation::core_error::WeftonError> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("digest {} {max_bytes}", relative.display()));
+        self.inner.digest_file(relative, max_bytes)
+    }
     fn create_file(
         &self,
         relative: &std::path::Path,
@@ -450,6 +461,88 @@ impl wefton_state_ports::filesystem::OwnedEntry for RecordingOwned {
             return Err(recording_failure("injected marker removal failure"));
         }
         self.inner.remove()
+    }
+}
+
+#[test]
+fn backup_verify_streams_database_with_a_bound_and_detects_growth() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let backup = root.path().join("backup");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::create_dir(&backup).unwrap();
+    let inner = wefton_host_state::fs_boundary::host_filesystem_adapter(root.path()).unwrap();
+    let key = st_backup::backup_key(&[5; 32]).unwrap();
+    st_backup::create_backup_with_space_check(
+        &inner,
+        &Classification,
+        &data,
+        &backup,
+        &key,
+        &mut |_, _| Ok(()),
+    )
+    .unwrap();
+    let log: SyncLog = Default::default();
+    let recording = RecordingPort {
+        inner,
+        log: log.clone(),
+        fail_marker_remove: false,
+    };
+    let database = backup.join("state.sqlite");
+    let size = database.metadata().unwrap().len();
+    let verify =
+        || st_backup::verify_backup(&recording, &Classification, &backup, &key, None).unwrap();
+    assert!(verify().ok);
+    assert!(
+        log.lock()
+            .unwrap()
+            .contains(&format!("digest state.sqlite {}", size + 1))
+    );
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(database)
+        .unwrap()
+        .set_len(size + 100)
+        .unwrap();
+    assert_eq!(
+        verify().problems,
+        [st_backup::BackupProblem::Changed("state.sqlite".to_owned())]
+    );
+}
+
+#[test]
+fn backup_restore_checks_space_for_both_copies_of_promoted_audit() {
+    let root = tempfile::tempdir().unwrap();
+    let backup = root.path().join("backup");
+    let target = root.path().join("target");
+    std::fs::create_dir(&backup).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let history = vec![b' '; 4096];
+    write_legacy_backup(
+        &backup,
+        &[("state.sqlite", b"root"), ("audit.jsonl", &history)],
+    );
+    let fs = wefton_host_state::fs_boundary::host_filesystem_adapter(root.path()).unwrap();
+    let request = RestoreRequest {
+        backup_dir: backup,
+        data_dir: target.clone(),
+        force: false,
+        accept_unverified: true,
+        key: st_backup::backup_key(&[5; 32]).unwrap(),
+        secret_key: None,
+    };
+    let refused = st_backup::restore_backup_with_space_check(&fs, &request, &mut |_, needed| {
+        if needed > 8192 {
+            return Err(recording_failure("would exceed available space"));
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(refused.message, "would exceed available space");
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    st_backup::restore_backup_with_space_check(&fs, &request, &mut |_, _| Ok(())).unwrap();
+    for name in ["audit.jsonl", "audit.log"] {
+        assert_eq!(std::fs::read(target.join(name)).unwrap(), history);
     }
 }
 

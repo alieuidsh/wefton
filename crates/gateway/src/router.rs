@@ -85,22 +85,6 @@ impl<'a> CircuitView<'a> {
         }
     }
 
-    /// Note a return to well from an admission-side transition (a wait
-    /// expired, failures decayed away). Called only with no lock held.
-    fn note_well(&self) {
-        if let Some(sink) = &self.sink {
-            sink.note(
-                self.health_provider,
-                self.health_model,
-                EntryHealth {
-                    state: EntryState::Well,
-                    until_unix: None,
-                    reason: "serving".to_string(),
-                },
-            );
-        }
-    }
-
     /// Claim the half-open probe. Returns the claim generation (the value
     /// after this claim bumped the counter), so a release carrying a stale
     /// generation is a no-op and can never clear a newer probe.
@@ -226,6 +210,26 @@ struct HealthCtx<'a> {
 }
 
 impl HealthCtx<'_> {
+    // Both holds have to clear before the entry can serve. Overlapping
+    // replies can finish in any order, so report the router's current
+    // deadline even when the last reply asked for a shorter wait.
+    async fn note_current(&self, view: &CircuitView<'_>) {
+        if self.sink.is_none() {
+            return;
+        }
+        let limited = *view.rate_limited_until.read().await;
+        let circuit = *view.circuit.read().await;
+        match (limited, circuit) {
+            (rate, CircuitState::Open { until }) if rate.is_none_or(|at| at < until) => {
+                self.note(EntryState::Waiting, Some(until_unix(until)), "circuit open");
+            }
+            (Some(until), _) => {
+                self.note(EntryState::Waiting, Some(until_unix(until)), "rate-limited");
+            }
+            _ => self.note(EntryState::Well, None, "serving"),
+        }
+    }
+
     fn note(&self, state: EntryState, until_unix: Option<u64>, reason: &str) {
         if let Some(sink) = self.sink {
             sink.note(
@@ -314,19 +318,25 @@ impl AdaptivePriorityStrategy {
             }
         }
 
-        {
+        let limited = {
             let mut rl = v.rate_limited_until.write().await;
-            if let Some(until) = *rl {
-                if now >= until {
-                    *rl = None;
-                    recovered = true;
-                } else {
-                    return (Admit::Skip, None);
-                }
+            if rl.is_some_and(|until| now >= until) {
+                *rl = None;
+                recovered = true;
             }
-        }
+            rl.is_some()
+        };
         if recovered {
-            v.note_well();
+            HealthCtx {
+                sink: v.sink.as_ref(),
+                provider: v.health_provider,
+                model: v.health_model,
+            }
+            .note_current(v)
+            .await;
+        }
+        if limited {
+            return (Admit::Skip, None);
         }
 
         let current_state = *v.circuit.read().await;
@@ -356,9 +366,10 @@ impl AdaptivePriorityStrategy {
         // A success notes Well only on a real transition back: no note for
         // the steady stream of successes, and never while a rate-limit
         // hold still waits.
+        let was_open = health.sink.is_some() && *v.circuit.read().await != CircuitState::Closed;
         let was_unwell = health.sink.is_some()
-            && (*v.failures.read().await > 0
-                || *v.circuit.read().await != CircuitState::Closed
+            && (was_open
+                || *v.failures.read().await > 0
                 || v.rate_limited_until.read().await.is_some());
         *v.failures.write().await = 0;
         *v.circuit.write().await = CircuitState::Closed;
@@ -373,8 +384,8 @@ impl AdaptivePriorityStrategy {
             }
             limited.is_some()
         };
-        if was_unwell && !still_waiting {
-            health.note(EntryState::Well, None, "serving");
+        if was_unwell && (!still_waiting || was_open) {
+            health.note_current(v).await;
         }
 
         if is_probe {
@@ -442,7 +453,7 @@ impl AdaptivePriorityStrategy {
             );
             // No file or database work while an async lock is held:
             // the guards are dropped before the sink is called.
-            health.note(EntryState::Waiting, Some(until_unix(until)), "rate-limited");
+            health.note_current(v).await;
         } else if *failures >= threshold || is_probe {
             // Saturating arithmetic with a documented cap: a burst of
             // failures stays finite and recoverable instead of wrapping
@@ -463,7 +474,7 @@ impl AdaptivePriorityStrategy {
                 "Circuit opened for {} for {}s ({} consecutive failures)",
                 v.name, cooldown.as_secs(), failures_now
             );
-            health.note(EntryState::Waiting, Some(until_unix(until)), "circuit open");
+            health.note_current(v).await;
         }
 
         if is_probe {

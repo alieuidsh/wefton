@@ -83,6 +83,17 @@ def answer(prompt):
     task = re.search(r"^task: (task_[0-9a-f]{32})$", prompt, re.MULTILINE)
     assert task, prompt
     task = task[1]
+    partial_file = Path("textkit/size.py")
+    if "secondturn-committed-partial" in prompt or (partial_file.is_file() and "PARTIAL_MARKER" in read(partial_file)):
+        if partial_file.is_file() and "PARTIAL_MARKER" in read(partial_file):
+            partial_file.write_text("WIDTH = 7\n", encoding="utf-8")
+            git("add", str(partial_file))
+            git("commit", "-qm", "finish width")
+            return report(task)
+        partial_file.write_text("PARTIAL_MARKER = 7\n", encoding="utf-8")
+        git("add", str(partial_file))
+        git("commit", "-qm", "start width")
+        return "TASK_REPORT %s: PARTIAL committed start; remaining: finish width" % task
     if "splitfix-finish" in prompt:
         Path("textkit/size.py").write_text("WIDTH = 7\n", encoding="utf-8")
         git("add", "textkit/size.py")

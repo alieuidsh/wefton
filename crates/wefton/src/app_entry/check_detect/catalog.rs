@@ -1,18 +1,20 @@
 //! A marker never supplies command text. Every argv here goes through the
 //! same validator, private copy and offline sandbox as a report.
 use std::collections::BTreeMap;
+use std::path::Path;
+use wefton_foundation::core_error::JsonValue;
+use wefton_plugin_rules::manifest::{ManifestFormat, parse_manifest_text};
 
 #[derive(Default)]
 pub(super) struct Folder {
     pub files: BTreeMap<String, String>,
     pub python: Python,
+    pub workspace_manager: Option<&'static str>,
 }
 
 #[derive(Default)]
 pub(super) struct Python {
-    /// A `def test_` file that is not a `unittest.TestCase` module. Such
-    /// files only run under pytest, so their presence picks pytest even
-    /// when TestCase classes sit next to them: pytest runs those too.
+    /// A test outside unittest discovery, even in a TestCase module.
     pub plain: bool,
     pub unittest: bool,
     pub under_tests: bool,
@@ -93,16 +95,24 @@ impl Folder {
         ])
     }
 
-    fn manager(&self) -> &'static str {
+    pub(super) fn lock_manager(&self) -> Option<&'static str> {
         if self.has("pnpm-lock.yaml") {
-            "pnpm"
+            Some("pnpm")
         } else if self.has("yarn.lock") {
-            "yarn"
+            Some("yarn")
         } else if self.any(&["bun.lock", "bun.lockb"]) {
-            "bun"
+            Some("bun")
+        } else if self.any(&["package-lock.json", "npm-shrinkwrap.json"]) {
+            Some("npm")
         } else {
-            "npm"
+            None
         }
+    }
+
+    fn manager(&self) -> &'static str {
+        self.lock_manager()
+            .or(self.workspace_manager)
+            .unwrap_or("npm")
     }
 
     fn tox(&self) -> bool {
@@ -114,6 +124,75 @@ impl Folder {
             || self.text("pyproject.toml").contains("[tool.pytest")
             || self.text("setup.cfg").contains("[tool:pytest]")
             || self.python.plain
+    }
+}
+
+/// Match only folders already visited by the bounded scan. A shared lock
+/// applies to workspace members, not to every project below the lock.
+pub(super) struct Workspace {
+    include: globset::GlobSet,
+    exclude: globset::GlobSet,
+}
+
+impl Workspace {
+    pub fn from_lock(folder: &Folder, manager: &str) -> Result<Option<Self>, ()> {
+        let (file, format, key) = match manager {
+            "pnpm" => ("pnpm-workspace.yaml", ManifestFormat::Yaml, "packages"),
+            "yarn" | "bun" => ("package.json", ManifestFormat::Json, "workspaces"),
+            _ => return Ok(None),
+        };
+        let Some(text) = folder.files.get(file) else {
+            return Ok(None);
+        };
+        let manifest = parse_manifest_text(text, format).map_err(|_| ())?;
+        let groups = match &manifest {
+            JsonValue::Object(fields) => fields.get(key),
+            JsonValue::Null if manager == "pnpm" => None,
+            _ => return Err(()),
+        };
+        let groups = match groups {
+            Some(JsonValue::Object(fields)) if manager != "pnpm" => fields.get("packages"),
+            other => other,
+        };
+        let all = [JsonValue::String("**".into())];
+        let patterns = match groups {
+            Some(JsonValue::Array(items)) if items.len() <= 128 => items.as_slice(),
+            None if manager == "pnpm" => &all,
+            None => return Ok(None),
+            _ => return Err(()),
+        };
+        let mut include = globset::GlobSetBuilder::new();
+        let mut exclude = globset::GlobSetBuilder::new();
+        for pattern in patterns {
+            let JsonValue::String(pattern) = pattern else {
+                return Err(());
+            };
+            if pattern.len() > 256 {
+                return Err(());
+            }
+            let (set, pattern) = match pattern.strip_prefix('!') {
+                Some(rest) => (&mut exclude, rest),
+                None => (&mut include, pattern.as_str()),
+            };
+            let pattern = pattern
+                .strip_prefix("./")
+                .unwrap_or(pattern)
+                .trim_end_matches('/');
+            set.add(
+                globset::GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .build()
+                    .map_err(|_| ())?,
+            );
+        }
+        Ok(Some(Self {
+            include: include.build().map_err(|_| ())?,
+            exclude: exclude.build().map_err(|_| ())?,
+        }))
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.include.is_match(path) && !self.exclude.is_match(path)
     }
 }
 

@@ -647,6 +647,19 @@ pub fn restore_backup_with_space_check(
             "target data directory is not empty",
         ));
     }
+    // Files restored below the snapshot would become unexpected payloads
+    // in the very next verification of the original backup.
+    if filesystem
+        .real_path(&request.data_dir)?
+        .starts_with(filesystem.real_path(&request.backup_dir)?)
+    {
+        return Err(error(
+            ErrorCode::InvalidInput,
+            "restore to a folder outside the backup folder / 請還原至備份資料夾以外的資料夾",
+        ));
+    }
+    source.validate_for_launch()?;
+    target.validate_for_launch()?;
     let manifest = source
         .read(std::path::Path::new("manifest.json"))
         .map_err(|failure| {
@@ -729,7 +742,6 @@ pub fn restore_backup_with_space_check(
     let mut projects: Vec<&str> = Vec::new();
     let mut saw_root = false;
     let mut saw_active_audit = false;
-    let mut saw_legacy_audit = false;
     let mut saw_mark = false;
     for entry in entries {
         let Some(entry) = manifest::manifest_entry(entry) else {
@@ -755,9 +767,6 @@ pub fn restore_backup_with_space_check(
             if name == wefton_foundation::AUDIT_LOG_FILE {
                 saw_active_audit = true;
             }
-            if name == wefton_foundation::LEGACY_AUDIT_LOG_FILE {
-                saw_legacy_audit = true;
-            }
             if name == ".wefton-made" {
                 saw_mark = true;
             }
@@ -776,7 +785,12 @@ pub fn restore_backup_with_space_check(
             "invalid manifest entries",
         ));
     }
-    let mut needed = staged.iter().try_fold(0u64, |total, file| {
+    // The promoted log is written in addition to the legacy file.
+    let promoted = staged
+        .iter()
+        .find(|file| !saw_active_audit && file.name == wefton_foundation::LEGACY_AUDIT_LOG_FILE);
+    let extra = promoted.map_or(0, |file| file.size);
+    let mut needed = staged.iter().try_fold(extra, |total, file| {
         total
             .checked_add(file.size)
             .ok_or_else(|| error(ErrorCode::IoError, "restore size overflow"))
@@ -864,11 +878,7 @@ pub fn restore_backup_with_space_check(
             }
         }
         // A legacy-only backup still fills today's active audit file.
-        if saw_legacy_audit && !saw_active_audit {
-            let legacy = staged
-                .iter()
-                .find(|file| file.name == wefton_foundation::LEGACY_AUDIT_LOG_FILE)
-                .expect("staged legacy audit");
+        if let Some(legacy) = promoted {
             restored_paths.push(wefton_foundation::AUDIT_LOG_FILE.to_owned());
             drop(publish::copy_verified(
                 source.as_ref(),

@@ -22,6 +22,7 @@ struct Rig {
     root: tempfile::TempDir,
     data: SnapshotTempDir,
     bin: PathBuf,
+    path: String,
     home: PathBuf,
     repo: PathBuf,
 }
@@ -68,7 +69,16 @@ fn rig() -> Rig {
             "initial",
         ],
     );
+    // The host search path is fixed across the setup/resume sequence.
+    // New fixture executables still appear in the leading bin directory.
+    let mut path = bin.display().to_string();
+    let host_path = filtered_host_path();
+    if !host_path.is_empty() {
+        path.push(':');
+        path.push_str(&host_path);
+    }
     Rig {
+        path,
         root,
         data,
         bin,
@@ -195,18 +205,12 @@ fn filtered_host_path() -> String {
 }
 
 fn run_cmd(rig: &Rig, list: &Path, cwd: &Path, args: &[&str]) -> Output {
-    let mut path = rig.bin.display().to_string();
-    let host_path = filtered_host_path();
-    if !host_path.is_empty() {
-        path.push(':');
-        path.push_str(&host_path);
-    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let connect = listener.local_addr().unwrap().to_string();
     let mut cmd = crate::harness::ext::wefton_command();
     cmd.env_clear()
         .env(crate::harness::ext::RUNNER_AUTO_START_ENV, "0")
-        .env("PATH", path)
+        .env("PATH", &rig.path)
         .env("HOME", &rig.home)
         .env("USER", "tester")
         .env("WEFTON_LANG", "en")
@@ -223,6 +227,7 @@ fn run_cmd(rig: &Rig, list: &Path, cwd: &Path, args: &[&str]) -> Output {
         .arg(rig.data.path())
         .current_dir(cwd)
         .stdin(std::process::Stdio::null());
+    wefton_testkit::test_lang::pin_child_lang_after_clear(&mut cmd);
     let output = crate::harness::ext::run_command_timeout(&mut cmd, Duration::from_secs(180))
         .expect("bounded wefton command");
     drop(listener);
@@ -263,6 +268,38 @@ fn last_json(output: &Output) -> serde_json::Value {
                 String::from_utf8_lossy(&output.stderr)
             )
         })
+}
+
+#[test]
+fn firstsetup_operation_usage_errors_explain_both_languages() {
+    let rig = rig();
+    let list = rig.root.path().join("unused");
+    for operation in ["suspend-effects", "resume-effects", "unadmit-runtime"] {
+        let output = run_cmd(
+            &rig,
+            &list,
+            &rig.repo,
+            &["setup", "--operation", operation, "extra"],
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            error.contains("unexpected setup operation argument / 設定作業含有多餘的引數"),
+            "{output:?}"
+        );
+    }
+    let output = run_cmd(
+        &rig,
+        &list,
+        &rig.repo,
+        &["setup", "--operation", "unadmit-runtime"],
+    );
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        error.contains("unadmit-runtime requires --runtime / 取消執行環境核准時必須指定 --runtime"),
+        "{output:?}"
+    );
 }
 
 #[test]

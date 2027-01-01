@@ -10,6 +10,7 @@ use super::*;
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use wefton_contracts::review_wait::HiddenKind;
 use wefton_execution_ports::process::{GitInput, GitReader};
 
 /// Files of one commit that a review copy takes.
@@ -107,7 +108,8 @@ pub(super) fn copy_commit(
     destination: (&Path, &EntryIdentity),
     max_bytes: u64,
     instructions: Option<&BaseInstructions>,
-) -> Result<(u64, Vec<String>, Reservation), WeftonError> {
+    for_checks: bool,
+) -> Result<(u64, Vec<String>, WithheldPaths, Reservation), WeftonError> {
     let items = list(git, commit.oid)?;
     let size = CommitSize {
         files: items.len() as u64,
@@ -117,7 +119,7 @@ pub(super) fn copy_commit(
             .filter(|item| item.mode != Mode::Link)
             .fold(0_u64, |sum, item| sum.saturating_add(item.size)),
     };
-    let free = fs.disk_space(commit.data_dir).ok().map(|(_, free)| free);
+    let free = super::super::copy_free_space(fs, commit.data_dir)?;
     let reservation = reserve(commit.data_dir, size, max_bytes, free)?;
     let boundary = acquire_directory(fs, destination.0)?;
     if &boundary.identity() != destination.1 {
@@ -129,7 +131,11 @@ pub(super) fn copy_commit(
         dir: commit.data_dir,
     };
     // Protected files never enter the review copy: the reviewer reads
-    // the copy, so the one door is asked here too.
+    // the copy, so the one door is asked here too. A check copy instead
+    // shows what the worker's place shows: what the worker reads stands
+    // with its content, what the red list hides stands by name with an
+    // empty file, the way a masked file reads. A link to hidden content
+    // cannot stand and is omitted.
     let default_guard;
     let (engine, root) = match instructions.and_then(|base| base.guard.as_ref()) {
         Some((engine, path)) => (engine, path.as_path()),
@@ -139,17 +145,56 @@ pub(super) fn copy_commit(
         }
     };
     let canon_source = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let protected = |path: &str| {
+    let reason_of = |path: &str| {
         crate::review_assign::changed_files::protected_reason(engine, root, &canon_source, path)
-            .is_some()
     };
     let export = instructions.is_some_and(|files| files.whole);
     let mut export_dirs = BTreeSet::new();
     let mut allowed = Vec::new();
+    let mut holders = Vec::new();
+    let mut withheld = Vec::new();
+    // The built-in catalogue alone, for the true kind of each red-listed
+    // path below: judged again where the own list is absent.
+    let catalogue = wefton_code_index::exclusions::ExclusionEngine::compile(
+        &wefton_code_index::exclusions::ExclusionConfig {
+            data_dir: Some(commit.data_dir.to_path_buf()),
+            catalogue_only: true,
+            ..Default::default()
+        },
+    )?;
     for item in items {
-        if !protected(&item.path) {
+        if for_checks {
+            match engine.red_verdict(root, &canon_source, &item.path) {
+                None => allowed.push(item),
+                Some(_) => {
+                    withheld.push((item.path.clone(), None));
+                    if matches!(item.mode, Mode::File | Mode::Executable) {
+                        holders.push(item.path);
+                    }
+                }
+            }
+            continue;
+        }
+        if reason_of(&item.path).is_none() {
             allowed.push(item);
-        } else if item.mode == Mode::Link && export {
+            continue;
+        }
+        let red = engine
+            .red_verdict(root, &canon_source, &item.path)
+            .is_some();
+        let builtin = red
+            && catalogue
+                .red_verdict(root, &canon_source, &item.path)
+                .is_some();
+        let kind = if !red {
+            HiddenKind::SecretName
+        } else if builtin {
+            HiddenKind::BuiltInRule
+        } else {
+            HiddenKind::OwnRule
+        };
+        withheld.push((item.path.clone(), Some(kind)));
+        if item.mode == Mode::Link && export {
             // The tool server must refuse a protected link. Removing it
             // silently would hide its kind from the mounted-folder check.
             boundary.close()?;
@@ -164,7 +209,7 @@ pub(super) fn copy_commit(
             export_dirs.insert(parent.to_owned());
         }
     }
-    export_dirs.retain(|path| !protected(path));
+    export_dirs.retain(|path| reason_of(path).is_none());
     let written = write_tree(
         boundary.as_ref(),
         git,
@@ -174,10 +219,27 @@ pub(super) fn copy_commit(
         instructions,
         &disk,
     );
+    if for_checks {
+        // Read-only and empty, never executable: a plain copy cannot bind
+        // the worker's read-only null cover, but a file no check can write
+        // still reads back nothing.
+        for path in &holders {
+            if let Some(parent) = Path::new(path)
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                ensure_contained_directory(boundary.as_ref(), parent)
+                    .map_err(|error| disk.path_error(parent, error))?;
+            }
+            boundary
+                .create_file(Path::new(path), b"", 0o400)
+                .map_err(|error| disk.write_error(Path::new(path), error))?;
+        }
+    }
     let closed = boundary.close();
     let (copied, skipped) = written?;
     closed?;
-    Ok((copied, skipped, reservation))
+    Ok((copied, skipped, withheld, reservation))
 }
 
 fn shown(name: &[u8]) -> String {
@@ -206,6 +268,9 @@ fn not_the_commit(what: &str) -> WeftonError {
 
 /// Every entry of the commit, each with a name the copy can hold.
 fn list(git: &mut Git<'_>, commit: &str) -> Result<Vec<Item>, WeftonError> {
+    if !super::super::instructions::valid_oid(commit) {
+        return Err(archive_invalid());
+    }
     let mut items = Vec::new();
     git(
         &["ls-tree", "-r", "-z", "-l", "--full-tree", commit],
@@ -330,7 +395,7 @@ fn write_tree(
         if item.mode == Mode::Submodule {
             written.dirs.insert(item.path.clone());
             ensure_contained_directory(destination, Path::new(&item.path))
-                .map_err(|error| full_disk_instead(disk.fs, disk.dir, error))?;
+                .map_err(|error| disk.path_error(Path::new(&item.path), error))?;
             written.entries += 1;
         } else {
             wanted.push(item);
@@ -375,7 +440,7 @@ fn write_tree(
     if let Some(base) = instructions {
         for path in base.directories().chain(export_dirs) {
             ensure_contained_directory(destination, Path::new(path))
-                .map_err(|error| full_disk_instead(disk.fs, disk.dir, error))?;
+                .map_err(|error| disk.path_error(Path::new(path), error))?;
             written.dirs.insert(path.clone());
         }
         copied = base.install(destination, copied, max_bytes, disk)?;
@@ -442,7 +507,7 @@ fn write_item(
         let parent = parent_of(&item.path);
         if !parent.is_empty() && made.insert(parent.clone()) {
             ensure_contained_directory(destination, Path::new(&parent))
-                .map_err(|error| full_disk_instead(disk.fs, disk.dir, error))?;
+                .map_err(|error| disk.path_error(Path::new(&parent), error))?;
         }
         let permissions = if item.mode == Mode::Executable {
             0o700
@@ -452,21 +517,7 @@ fn write_item(
         // Exclusive: two names that are one on this file system are refused here.
         let (_, length) = destination
             .create_file_from(Path::new(&item.path), &mut named, permissions)
-            .map_err(|error| {
-                full_disk_instead(
-                    disk.fs,
-                    disk.dir,
-                    fail(
-                        ErrorCode::IoError,
-                        format!(
-                            "Review copy file \"{}\" cannot be written: {} / 審查副本檔案無法寫入",
-                            item.path.escape_debug(),
-                            error.message
-                        ),
-                        vec![],
-                    ),
-                )
-            })?;
+            .map_err(|error| disk.write_error(Path::new(&item.path), error))?;
         check(item, length, named.id())?;
         written.files.insert(item.path.clone());
     }
@@ -518,7 +569,7 @@ fn make_links(
             Some((rebased, is_dir)) => {
                 if !link_dir.is_empty() {
                     ensure_contained_directory(destination, Path::new(&link_dir))
-                        .map_err(|error| full_disk_instead(disk.fs, disk.dir, error))?;
+                        .map_err(|error| disk.path_error(Path::new(&link_dir), error))?;
                 }
                 match destination.create_symlink(Path::new(rel), Path::new(&rebased), is_dir) {
                     Ok(()) => {}
@@ -533,7 +584,7 @@ fn make_links(
                         skipped.push(format!("{rel}\0{target}"));
                     }
                     Err(error) => {
-                        return Err(full_disk_instead(disk.fs, disk.dir, error));
+                        return Err(disk.path_error(Path::new(rel), error));
                     }
                 }
             }
@@ -745,6 +796,11 @@ mod room_tests {
         };
         let error = reserve(dir, size, u64::MAX / 2, Some(2 * FREE_RESERVE)).unwrap_err();
         assert!(error.message.contains("needs about"), "{error:?}");
+    }
+
+    #[test]
+    fn copy_tree_refuses_options_before_asking_git() {
+        assert!(list(&mut |_, _, _| panic!("unexpected git call"), "--help").is_err());
     }
 
     #[test]

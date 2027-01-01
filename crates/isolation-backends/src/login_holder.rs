@@ -491,6 +491,16 @@ fn has_live_blocking_ticket(queue_dir: &Path, before_name: Option<&str>, exclusi
 /// `LockCaller::Turn` extends its wait to `PROBE_WAIT` when a usage probe holds
 /// `usage-<vendor>.lock`. On timeout the error carries
 /// `holder=<agent> since=<ts>` with a live `.wefton-pending` record.
+///
+/// Lock order: a waiter-ticket flock, then the vendor
+/// lock; a usage-probe lock (`usage-<vendor>.lock`), then the vendor
+/// lock. Never the reverse: nothing holding the vendor lock acquires
+/// a usage lock (`usage_probe_running` only probes it and releases it
+/// at once). A rights-recheck guard is scoped to the recheck and
+/// dropped before any further acquisition: two `flock`s from one
+/// process on one file conflict with each other, so holding the
+/// recheck across `ensure_fresh`/seed would deny the process its own
+/// exclusive request.
 pub fn lock_holder(
     data_dir: &Path,
     runtime: &str,
@@ -2102,9 +2112,13 @@ fn seed_inner(
     let Some(v) = facts(runtime) else {
         return Ok(None);
     };
-    check_rights(data_dir, v.runtime).map_err(|err| err.reason)?;
     match v.mode {
-        SeatMode::SharedReadOnly => Ok(None),
+        // No vendor lock and no renewal writer for this mode; the
+        // check stays exactly where it was.
+        SeatMode::SharedReadOnly => {
+            check_rights(data_dir, v.runtime).map_err(|err| err.reason)?;
+            Ok(None)
+        }
         SeatMode::PrivateCopy => {
             let holder = wefton_login_primary_file(v.runtime, data_dir).ok_or_else(unconfirmed)?;
             // The whole seeding runs under the short exclusive vendor
@@ -2121,6 +2135,11 @@ fn seed_inner(
                 LOAN_WAIT
             };
             let _take = lock_holder(data_dir, v.runtime, true, wait, caller)?;
+            // The rights check runs UNDER the per-account vendor lock:
+            // a concurrent outside renewal replaces the holder file,
+            // and judging it before the lock sees it half done
+            // and can falsely refuse it for bad permissions.
+            check_rights(data_dir, v.runtime).map_err(|err| err.reason)?;
             recover_dead_private_seats(data_dir, v.runtime, &holder);
             let given = read_holder_checked(&holder)?
                 .map(|(bytes, _)| bytes)
@@ -2230,6 +2249,10 @@ fn seed_inner(
                 COPY_WAIT
             };
             let _shared = lock_holder(data_dir, v.runtime, false, wait, caller)?;
+            // Under the per-account vendor lock (shared waits out an
+            // exclusive outside renewal): never judge the holder a
+            // neighbour is rewriting, or it may be falsely refused.
+            check_rights(data_dir, v.runtime).map_err(|err| err.reason)?;
             let mut slots = Vec::new();
             for seat in v.seat_files {
                 let holder =
@@ -2267,6 +2290,9 @@ fn seed_inner(
             let holder = wefton_login_primary_file(v.runtime, data_dir).ok_or_else(unconfirmed)?;
             let seat = v.seat_files.first().ok_or_else(unconfirmed)?;
             let shared = lock_holder(data_dir, v.runtime, false, wait, caller)?;
+            // Wait for renewal before judging rights, or an in-progress
+            // rewrite can be falsely refused.
+            check_rights(data_dir, v.runtime).map_err(|err| err.reason)?;
             let peek = read_holder_checked(&holder)?;
             let pending_exists = pending_path(&holder).symlink_metadata().is_ok();
             let static_only = !pending_exists
@@ -2348,6 +2374,9 @@ fn seed_loan(
     caller: LockCaller,
 ) -> Result<SeededLogin, String> {
     let lock = lock_holder(data_dir, v.runtime, true, wait, caller)?;
+    // Wait for renewal before judging rights, or an in-progress
+    // rewrite can be falsely refused.
+    check_rights(data_dir, v.runtime).map_err(|err| err.reason)?;
     // Recover any crashed seat's renewal before handing out a new loan.
     if let Some(left) = read_record(holder) {
         match take_back(holder, v.runtime, &left) {

@@ -666,7 +666,7 @@ fn user_path_flags_refuse_an_unmounted_drive() {
     let path = format!("{letter}:\\missing.json");
     let (_guard, data) = strict_data_dir();
     let cases: &[&[&str]] = &[
-        &["usage", "--sandbox"],
+        &["setup", "--sandbox"],
         &["review", "ledger", "export", "--out"],
         &["review", "ledger", "verify", "--bundle"],
         &["review", "record", "--findings-file"],

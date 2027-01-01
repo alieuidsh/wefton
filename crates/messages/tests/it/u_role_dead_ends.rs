@@ -677,7 +677,7 @@ fn dead_ends_move_appends_entries_and_from() {
         &task.id,
         &report_req(
             "agent:worker-1",
-            "PARTIAL BLOCKED: stuck\nNOT DONE: wire gate\nBLOCKERS: quota reset",
+            "PARTIAL BLOCKED: stuck\n**Not done:** wire gate\nBlockers - quota reset",
         ),
     )
     .unwrap();
@@ -700,13 +700,13 @@ fn dead_ends_move_appends_entries_and_from() {
             ),
             entry(
                 "worker-1",
-                "NOT DONE: wire gate",
+                "**Not done:** wire gate",
                 &format!("report:{0}", task.id),
                 "unverified"
             ),
             entry(
                 "worker-1",
-                "BLOCKERS: quota reset",
+                "Blockers - quota reset",
                 &format!("report:{0}", task.id),
                 "unverified"
             ),

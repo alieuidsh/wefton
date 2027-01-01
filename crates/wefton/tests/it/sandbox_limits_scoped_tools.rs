@@ -9,6 +9,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
 use wefton::app_entry::tool_servers::{ToolServers, TurnView};
+/// Only the `test-runtime` usage-query test below launches through the
+/// backend trait; without the feature nothing here names it.
+#[cfg(feature = "test-runtime")]
 use wefton_execution_ports::isolation_backend::IsolationBackend;
 use wefton_state_ports::store::{InsertRecord, StorePort as _};
 use wefton_storage::st_store::{FileStoreOptions, open_file_store};
@@ -32,7 +35,9 @@ while IFS= read -r line; do
 done
 "#;
 
-/// A usage-query target that stays alive for the cgroup read.
+/// A usage-query target that stays alive for the cgroup read. Only the
+/// `test-runtime` usage-query test below starts it.
+#[cfg(feature = "test-runtime")]
 const STUB_SLEEP: &str = "#!/bin/sh\nsleep 5\necho ok\n";
 
 fn insert(dir: PathBuf, collection: &str, id: &str, value: &str) {
@@ -207,6 +212,7 @@ fn comm_of(pid: u32) -> String {
 #[test]
 fn real_iso_sandbox_limits_tool_server_runs_in_a_scoped_sandbox() {
     if cg::skip_unmapped_root() || !cg::real_scoped_bwrap_or_skip("tool server") {
+        eprintln!("SKIP: requires a usable user scope and mapped root");
         return;
     }
     let rig = Rig::new();
@@ -304,10 +310,17 @@ fn poll_for_bwrap_child(program: &str) -> Vec<u32> {
     }
 }
 
+/// Needs the `test-runtime` hooks in the driven builders (the usage
+/// sandbox resolves its re-entry helper from
+/// `WEFTON_TEST_SELF_EXECUTABLE` only then; without them the helper is
+/// the test binary, which owns no re-entry dispatch and exits 101), so
+/// the test exists only with it.
+#[cfg(feature = "test-runtime")]
 #[test]
 #[allow(unsafe_code)]
 fn real_iso_sandbox_limits_usage_query_runs_in_a_scoped_sandbox() {
     if cg::skip_unmapped_root() || !cg::real_scoped_bwrap_or_skip("usage query") {
+        eprintln!("SKIP: requires a usable user scope and mapped root");
         return;
     }
     // The usage source shares the host network, so on a scoping kernel its
