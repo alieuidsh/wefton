@@ -55,6 +55,7 @@ class Workflows(unittest.TestCase):
     SETUP_COMMANDS = (*BUBBLEWRAP, *BUBBLEWRAP,  # lint and test
                       r"""channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)""",
                       'test -n "$channel"',
+                      'rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy',
                       'echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"',
                       'cargo install cargo-deny --locked --version 0.20.2',
                       # Twice: the test jobs run the sets with it, and the
