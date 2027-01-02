@@ -239,7 +239,7 @@ Preview first. Recovery can settle a saved reply once and hold unknown outcomes.
 Only work needing the exhausted allowance waits. Other eligible models can proceed. A known reset allows retry. Jobs don't automatically switch vendors.
 
 **“Limit how many jobs start together.”** · `settings set runner.maxConcurrent 2 --project <id> --actor <actor>`
-This example limits the project to two simultaneous turns. Per-program limits also apply. Grok and Copilot each get one managed turn machine-wide.
+This example limits the project to two simultaneous turns. A program has a limit of its own only if you set `runner.perRuntime`.
 
 **“Leave some memory for me.”** · `settings set runner.memory_floor_mb 1024 --project <id> --actor <actor>`
 New starts wait below this example threshold. Running turns keep going. Zero disables the floor.
@@ -397,10 +397,10 @@ Muse uses its wefton sign-in. Messages sent during a turn wait until the next on
 On Linux, choose work or review. Each turn starts a new conversation. No live tool progress.
 
 **“Ask Grok Build to research this.”** · `agent spawn --name <name> --runtime xai.grok --role researcher --seat`
-It can also edit, review, dispatch or integrate. One managed turn per machine.
+It can also edit, review, dispatch or integrate. Several seats can run turns at the same time.
 
 **“Use GitHub Copilot CLI for this change.”** · `agent spawn --name <name> --runtime github.copilot --role worker --seat`
-Only one managed turn on the machine. Additional instructions wait until the next turn. It can also dispatch, lead or integrate.
+Several seats can run turns at the same time. Additional instructions wait until the next turn. It can also dispatch, lead or integrate.
 
 **“Is API access configured?”** · `setup --operation api-status --runtime <id>`
 On Linux this can report a missing key. It can't confirm a billable request will succeed. Check pi routes separately.

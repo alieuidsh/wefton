@@ -30,7 +30,7 @@ Stop on any verification failure. For [build verification](docs/release-verifica
 
 ## 2. Set it up in the repository
 
-Before opening a project, tell the person that the default network reaches the internet, local services and devices on the LAN. Recommend keeping it for subscription programs. If they need isolation, follow the [offline setup](docs/sandbox.md#choose-a-narrower-network) first. No command changes this later. Use the Linux filesystem in WSL2. Projects under `/mnt/c` with protected files are refused.
+Before opening a project, tell the person that the default network reaches the internet, local services and devices on the LAN. Recommend keeping it for subscription programs. If they need isolation, follow the [offline setup](docs/sandbox.md#choose-a-narrower-network) first. For an open project it can still be changed for the next turns; that page gives the command. Use the Linux filesystem in WSL2. Projects under `/mnt/c` with protected files are refused.
 
 Interactive setup asks which programs to use and whether to download search models. Only the person can choose pi and authorize metered API use. Search by meaning is optional. The next index can fetch about 360 MB from GitHub and Hugging Face, up to about 900 MB with pictures and sound. The person can keep word search. Ask for both choices together. In their Git checkout run
 

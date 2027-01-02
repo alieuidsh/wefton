@@ -240,7 +240,7 @@ Linux 有 systemd 使用者服務時可以自動重啟。反覆失敗可能停�
 只有用到那組額度的工作要等，其他可用的模型能繼續。知道重設時間就能到時重試，不會自動換廠商。
 
 **「別讓太多工作同時跑。」** · `settings set runner.maxConcurrent 2 --project <id> --actor <actor>`
-這個例子讓專案同時最多跑兩個回合。各程式還有自己的限制。同一台電腦上，Grok 和 Copilot 各限一個受管回合。
+這個例子讓專案同時最多跑兩個回合。個別程式只有在你設定 `runner.perRuntime` 時才另有上限。
 
 **「幫我留點記憶體。」** · `settings set runner.memory_floor_mb 1024 --project <id> --actor <actor>`
 這例子把門檻設成 1,024 MB。低於門檻就延後新工作，已經在跑的繼續。設成零會關掉這項限制。
@@ -398,10 +398,10 @@ Muse 用 wefton 自己保存的登入資料。回合中傳的訊息，要到下�
 Linux 可選做事或審查。每回合都開新對話，工具進度不會即時顯示。
 
 **「請 Grok Build 查資料。」** · `agent spawn --name <name> --runtime xai.grok --role researcher --seat`
-也能做事、審查、派工或整合。整台電腦一次限一個受管回合。
+也能做事、審查、派工或整合。幾個席位可以同時跑。
 
 **「請 GitHub Copilot CLI 做這項修改。」** · `agent spawn --name <name> --runtime github.copilot --role worker --seat`
-整台電腦一次限一個受管回合，補充指示要等下一回合。也能派工、帶隊或整合。
+幾個席位可以同時跑，補充指示要等下一回合。也能派工、帶隊或整合。
 
 **「這裡設過 API 金鑰了嗎？」** · `setup --operation api-status --runtime <id>`
 Linux 可以查出缺少金鑰，但不能確認付費請求一定成功。pi 的路徑要另外查。

@@ -50,7 +50,7 @@ fn readme_login_rows_match_vendor_commands() {
             let pair = format!("<code>{id}</code></td><td><code>{login}</code>");
             assert!(
                 page.lines()
-                    .any(|line| line.starts_with("<tr>") && line.contains(&pair)),
+                    .any(|line| line.starts_with("<tr") && line.contains(&pair)),
                 "{name} must pair {id} with {login}"
             );
         }
