@@ -1893,7 +1893,6 @@ fn real_iso_r3_stop_during_person_start_stays_stopped() {
     }
 }
 
-#[cfg(feature = "test-runtime")]
 fn field_number(
     fields: &std::collections::BTreeMap<String, wefton_foundation::core_error::JsonValue>,
     key: &str,
@@ -2056,6 +2055,22 @@ fn real_iso_r3_keep_auto_start_stop_of_slow_daemon_is_silent() {
     let (alive, pid) = daemon_alive_and_pid(&data, &project);
     assert!(alive && pid > 1, "the runner must hold the project");
     let pid = pid as u32;
+    // Freeze an idle holder. Stopping it mid-initialization can leave
+    // wefton.db.init.lock held forever, so even the stop request cannot
+    // open the store. The first completed round starts a ten-second wait.
+    let db = open_project_store(&data, &project);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while control_fields_of(&db, &project)
+        .and_then(|row| field_number(&row, "holder_rounds_done"))
+        .is_none_or(|rounds| rounds == 0)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "daemon never finished its first round"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(db);
     let started = discovered_started(pid, "daemon");
     assert!(
         signal_verified(pid, started, &project, libc::SIGSTOP),
@@ -2431,6 +2446,7 @@ fn real_iso_r3_auto_start_during_pending_restart_keeps_crash_count() {
 #[cfg(feature = "test-runtime")]
 #[test]
 fn real_iso_login_resume_uses_the_managers_unit_path_across_shells() {
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     // Keep the Unix socket name short even with a long test TMPDIR.
     let tmp = tempfile::Builder::new()
@@ -2472,6 +2488,11 @@ esac
             .arg(&data)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", config)
+            .env("XDG_DATA_HOME", root.join("shell $data%"))
+            .env("CODEX_HOME", root.join("shell codex"))
+            .env_remove("XDG_CACHE_HOME")
+            .env("UNRELATED_FOLDER", "excluded-from-unit")
+            .env_remove("XDG_STATE_HOME")
             .env("WEFTON_TEST_XDG_RUNTIME_DIR", &root)
             .env("WEFTON_TEST_SYSTEMD_RUN", "/bin/true")
             .env("WEFTON_TEST_SYSTEMCTL", &ctl)
@@ -2505,13 +2526,34 @@ esac
     let on = set(&shell, "true");
     assert!(on.status.success(), "{on:?}");
     assert!(unit.is_file(), "shell-only directory cannot start a runner");
+    let mut body = String::new();
+    std::fs::File::open(&unit)
+        .unwrap()
+        .take(65537)
+        .read_to_string(&mut body)
+        .unwrap();
+    assert!(body.contains(&format!(
+        "Environment=\"XDG_CONFIG_HOME={}\"\n",
+        shell.display()
+    )));
+    assert!(body.contains(&format!(
+        "Environment=\"XDG_DATA_HOME={}/shell $data%%\"\n",
+        root.display()
+    )));
+    assert!(body.contains("UnsetEnvironment=XDG_STATE_HOME\n"));
+    assert!(body.contains("UnsetEnvironment=XDG_CACHE_HOME\n"));
+    assert!(body.contains(&format!(
+        "Environment=\"CODEX_HOME={}/shell codex\"\n",
+        root.display()
+    )));
+    assert!(!body.contains("excluded-from-unit"));
     assert_eq!(std::fs::read_link(&link).unwrap(), unit);
     assert!(!shell.join("systemd").exists());
     assert_eq!(
         std::fs::read_to_string(root.join("reloads")).unwrap(),
         "reload\n"
     );
-    let plan = command(&shell, &["uninstall", "--json"]);
+    let plan = command(&default, &["uninstall", "--json"]);
     assert!(plan.status.success(), "{plan:?}");
     let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
     for kind in ["resume_unit", "resume_unit_link"] {
@@ -2569,4 +2611,97 @@ esac
     assert!(!unit.exists() && !custom.join(&name).exists());
     assert!(!runner_unit::start_at_login_enabled(&data));
     assert!(command(&shell, &["uninstall", "--json"]).status.success());
+}
+
+/// Model different manager defaults on this unit alone. Never change the
+/// shared user manager. ExecStartPost sees the same unit environment as
+/// the daemon and reports just the four folder choices to the test.
+#[cfg(feature = "test-runtime")]
+#[test]
+fn real_iso_runner_unit_keeps_shell_xdg_choices_including_defaults() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    for explicit in [true, false] {
+        let tmp = wefton_testkit::ForceTempDir::named("stayup-xdg").unwrap();
+        let data = tmp.path().canonicalize().unwrap();
+        let home = data.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let project = open_project(&data, &format!("xdg-{}-{explicit}", std::process::id()));
+        let _guard = UnitGuard {
+            units: vec![runner_unit::runner_service_name(&data, &project)],
+            data_dirs: vec![data.clone()],
+            home: None,
+        };
+        seed_leader_and_task(&data, &project);
+        let script = |name: &str, body: &str| {
+            let path = data.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        script(
+            "folders",
+            r#"#!/bin/sh
+dir=${0%/*}
+printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_DATA_HOME:-$HOME/.local/share}" "${XDG_STATE_HOME:-$HOME/.local/state}" "${XDG_CACHE_HOME:-$HOME/.cache}" > "$dir/seen.tmp"
+mv "$dir/seen.tmp" "$dir/seen"
+"#,
+        );
+        let run = script(
+            "manager",
+            r#"#!/bin/sh
+dir=${0%/*}
+for name in XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME; do
+    case " $* " in
+        *" --setenv=$name "*|*" --setenv=$name="*) ;;
+        *) set -- "--setenv=$name=$dir/manager-$name" "$@" ;;
+    esac
+done
+exec /usr/bin/systemd-run "--property=ExecStartPost=$dir/folders" "$@"
+"#,
+        );
+        let mut command = wefton_testkit::command_from(wefton_bin());
+        command
+            .args([
+                "runner",
+                "start",
+                "--project",
+                &project,
+                "--actor",
+                "human:stayup",
+                "--data-dir",
+            ])
+            .arg(&data)
+            .env("HOME", &home)
+            .env("WEFTON_RUNNER_AUTO_START", "0")
+            .env("WEFTON_TEST_SYSTEMD_RUN", run);
+        let mut expected = String::new();
+        for (name, default) in [
+            ("XDG_CONFIG_HOME", ".config"),
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_STATE_HOME", ".local/state"),
+            ("XDG_CACHE_HOME", ".cache"),
+        ] {
+            let path = if explicit {
+                let path = data.join(format!("shell {name}"));
+                command.env(name, &path);
+                path
+            } else {
+                command.env_remove(name);
+                home.join(default)
+            };
+            expected.push_str(&format!("{}\n", path.display()));
+        }
+        let out = crate::harness::ext::run_command_timeout(&mut command, Duration::from_secs(60))
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut seen = String::new();
+        std::fs::File::open(data.join("seen"))
+            .unwrap()
+            .take(16384)
+            .read_to_string(&mut seen)
+            .unwrap();
+        assert_eq!(seen, expected, "runner start with explicit={explicit}");
+    }
 }

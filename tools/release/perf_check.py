@@ -182,9 +182,8 @@ def measure(binary, env, work, fixture_root, project, name, repeat):
         n += 1
         if n >= repeat and (spread(walls) < 0.10 or n >= cap):
             break
-    current = spread(walls)
     return (statistics.median(walls), statistics.median(cpus), statistics.median(rsss),
-            current < 0.10, current, n)
+            min(walls), spread(walls), n)
 
 
 def main():
@@ -218,17 +217,18 @@ def main():
         fixture_root, project = fixture(args.binary, env, work)
         for name in SCENARIOS:
             try:
-                wall, cpu, rss, stable, current, n = measure(
+                wall, cpu, rss, lowest_wall, current, n = measure(
                     args.binary, env, work, fixture_root, project, name, args.repeat)
             except Fail as error:
                 print(f'FAIL perf {name}: {error}')
                 return 1
-            if not stable:
+            cold = budgets[name]['cold']
+            # Even with a wide spread, every run can exceed the wall budget.
+            if current >= 0.10 and lowest_wall <= cold['wall_ms']:
                 print(f'UNSTABLE perf {name}: wall spread {current * 100:.1f}% '
                       f'over {n} runs, not judged / 不穩定，不評')
                 continue
             judged += 1
-            cold = budgets[name]['cold']
             over = []
             if wall > cold['wall_ms']:
                 over.append(f'wall {wall:.0f}>{cold["wall_ms"]:.0f}ms')

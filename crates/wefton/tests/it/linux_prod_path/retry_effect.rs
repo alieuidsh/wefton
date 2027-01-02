@@ -16,6 +16,8 @@ use super::soak_kill::{
 use super::*;
 use std::time::{Duration, Instant};
 
+#[path = "review_diagnostics.rs"]
+mod review_diagnostics;
 #[path = "revspawn.rs"]
 mod revspawn;
 
@@ -29,6 +31,9 @@ struct Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            review_diagnostics::dump(&self.root);
+        }
         let actor = format!("agent:{}", self.lead);
         // The stop request may return before the daemon's final store
         // write. Stop through the product and await every process that
@@ -507,11 +512,7 @@ fn release_until_acked(root: &Path, seat: &Path, task: &str, asked: &str, budget
     let store = project_reader(root);
     let _reader = store.hold_read_connection();
     while !acknowledged(&store, asked) {
-        assert!(
-            start.elapsed() < budget,
-            "ask {asked} never acknowledged: {}",
-            stall_dump(root, PROJECT, std::slice::from_ref(&asked.to_owned()))
-        );
+        assert!(start.elapsed() < budget, "ask {asked} never acknowledged");
         for active in actives(seat) {
             let token = std::fs::read_to_string(seat.join(&active))
                 .unwrap_or_default()
@@ -533,11 +534,7 @@ fn wait_acked(root: &Path, asked: &str, budget: Duration) {
     let store = project_reader(root);
     let _reader = store.hold_read_connection();
     while !acknowledged(&store, asked) {
-        assert!(
-            start.elapsed() < budget,
-            "ask {asked} never acknowledged: {}",
-            stall_dump(root, PROJECT, std::slice::from_ref(&asked.to_owned()))
-        );
+        assert!(start.elapsed() < budget, "ask {asked} never acknowledged");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -1385,7 +1382,7 @@ fn real_iso_nopin_rootfail_held_review_resumes_with_one_route_owner() {
         }
         assert!(
             start.elapsed() < Duration::from_secs(60),
-            "{turns:?} {message:?}"
+            "review did not enter the quota hold for {request}"
         );
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1447,8 +1444,7 @@ fn real_iso_nopin_rootfail_held_review_resumes_with_one_route_owner() {
     while !marker.exists() {
         assert!(
             start.elapsed() < Duration::from_secs(40),
-            "review never staged a final reply: {:?}",
-            observations()
+            "review never staged a final reply for {request}"
         );
         std::thread::sleep(Duration::from_millis(100));
     }

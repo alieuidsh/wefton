@@ -120,6 +120,34 @@ fn status_text(run: &Run, actor: &str) -> String {
     out
 }
 
+// Check the exact deadline independently of the runner's reported hold.
+fn refusal_reset(marker: PathBuf, hold_secs: u64) -> u64 {
+    let stamp = fs::symlink_metadata(marker).unwrap();
+    assert!(stamp.is_file());
+    stamp
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + hold_secs
+}
+
+fn worker_reset(run: &Run, worker: &str, hold_secs: u64) -> u64 {
+    let seat = run.field("agents", worker, "worktree").unwrap();
+    refusal_reset(Path::new(&seat).join("textkit/half.py"), hold_secs)
+}
+
+fn muse_session_reset(run: &Run, agent: &str, hold_secs: u64) -> u64 {
+    refusal_reset(
+        run.root
+            .join("agent-state")
+            .join(agent)
+            .join("muse/.local/share/muse/sessions/quota-refusal"),
+        hold_secs,
+    )
+}
+
 fn wait_for_muse_hold(run: &Run, actor: &str) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
@@ -201,15 +229,14 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
     );
     start_runner(&run, &actor);
 
-    // Give each role its own short real window, starting after seat setup.
-    // The reviewer window includes the Codex author's turn as well.
+    // Each window starts at the refusal, after setup and any author turn.
     // 1. WORKER: hold, notice (once, local time), status, restart while held, reset, one resume with half work.
-    let reset_worker = epoch_secs() + 12;
+    let worker_secs = 12;
     let wtask = create_task(
         &run,
         &actor,
         &format!(
-            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{reset_worker}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
+            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:worker:{worker_secs}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
     );
     run.typed(&[
@@ -227,6 +254,7 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
         "T2",
     ]);
     let hold = wait_for_muse_hold(&run, &actor);
+    let reset_worker = worker_reset(&run, &meng, worker_secs);
     let expected_ms = reset_worker * 1000;
     assert_eq!(
         hold["next_eligible_ms"].as_u64(),
@@ -304,12 +332,12 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
         &["--project", PROJECT, "--actor", &actor],
         ["ceng", "worker", RUNTIME, MODEL, "low"],
     );
-    let reset_rev = epoch_secs() + 16;
+    let rev_secs = 16;
     let rtask = create_task(
         &run,
         &actor,
         &format!(
-            "TIER: T2\nGOAL: Add size. QUOTAHOLD-FAIL-RESET:{reset_rev}\nENTRIES: textkit/size.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
+            "TIER: T2\nGOAL: Add size. QUOTAHOLD-FAIL-RESET:reviewer:{rev_secs}\nENTRIES: textkit/size.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
     );
     run.typed(&[
@@ -340,13 +368,17 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
         &mrev,
     ]);
     let rev_hold = wait_for_muse_hold(&run, &actor);
+    let reset_rev = muse_session_reset(&run, &mrev, rev_secs);
     assert_eq!(
         rev_hold["next_eligible_ms"].as_u64(),
         Some(reset_rev * 1000)
     );
     run.typed(&["runner", "stop", "--project", PROJECT, "--actor", &actor]);
     launch_runner(&run, &actor);
-    let _ = wait_for_muse_hold(&run, &actor);
+    assert_eq!(
+        wait_for_muse_hold(&run, &actor)["next_eligible_ms"],
+        rev_hold["next_eligible_ms"]
+    );
     run.passed(&rtask);
     let after_r = status_json(&run, &actor);
     assert!(
@@ -357,12 +389,12 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
     );
 
     // 3. DISPATCHER: hold, restart while held, reset, one resume.
-    let reset_disp = epoch_secs() + 12;
+    let disp_secs = 12;
     let dtask = create_task(
         &run,
         &actor,
         &format!(
-            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{reset_disp}\nENTRIES: textkit/d.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
+            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:dispatcher:{disp_secs}\nENTRIES: textkit/d.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
     );
     run.typed(&[
@@ -380,13 +412,17 @@ fn real_iso_quotahold_muse_f11_worker_reviewer_dispatcher_restart_resume() {
         "T2",
     ]);
     let disp_hold = wait_for_muse_hold(&run, &actor);
+    let reset_disp = muse_session_reset(&run, &mdisp, disp_secs);
     assert_eq!(
         disp_hold["next_eligible_ms"].as_u64(),
         Some(reset_disp * 1000)
     );
     run.typed(&["runner", "stop", "--project", PROJECT, "--actor", &actor]);
     launch_runner(&run, &actor);
-    let _ = wait_for_muse_hold(&run, &actor);
+    assert_eq!(
+        wait_for_muse_hold(&run, &actor)["next_eligible_ms"],
+        disp_hold["next_eligible_ms"]
+    );
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         let settled = run.rows("settled-replies").join("\n");
@@ -539,21 +575,19 @@ fn epoch_secs() -> u64 {
 #[test]
 fn real_iso_quotahold_codex_timed_error_preserves_side_limit() {
     eprintln!("QUOTAHOLD2 real binary {}", env!("CARGO_BIN_EXE_wefton"));
-    let reset = epoch_secs() + 1800;
+    let hold_secs = 1800;
     let vendor = VENDOR
-        .replace(
-            "QUOTAHOLD_CODEX_RESET = 0",
-            &format!("QUOTAHOLD_CODEX_RESET = {reset}"),
-        )
+        .replace("QUOTAHOLD_CODEX = False", "QUOTAHOLD_CODEX = True")
         .replace(r#""limitId": "codex""#, &format!(r#""limitId": "{MODEL}""#))
         .replace(
             r#""message": "limit hit""#,
-            &format!(r#""message": "limit hit; resets at {reset}""#),
+            r#""message": f"limit hit; resets at {reset_epoch}""#,
         );
     assert!(vendor.contains(&format!(r#""limitId": "{MODEL}""#)));
-    assert!(vendor.contains(&format!("resets at {reset}")));
-    let (run, actor) = ask_codex_for_quota(&vendor, reset);
+    assert!(vendor.contains("resets at {reset_epoch}"));
+    let (run, actor, worker) = ask_codex_for_quota(&vendor, hold_secs);
     let hold = wait_for_codex_hold(&run, &actor);
+    let reset = worker_reset(&run, &worker, hold_secs);
     assert_eq!(hold["quota_group"], MODEL, "{hold}");
     assert_eq!(hold["next_eligible_ms"], reset * 1000, "{hold}");
     assert!(
@@ -568,16 +602,12 @@ fn real_iso_quotahold_codex_timed_error_preserves_side_limit() {
 #[test]
 fn real_iso_quotahold_codex_reports_both_deadlines() {
     eprintln!("QUOTAHOLD2 real binary {}", env!("CARGO_BIN_EXE_wefton"));
-    let account = epoch_secs() + 600;
-    let model = account + 3000;
-    let side = serde_json::json!({
-        (MODEL): {"primary": {"usedPercent": 100, "resetsAt": model, "windowDurationMins": 300}}
-    });
+    let hold_secs = 600;
+    let side = format!(
+        r#"{{"{MODEL}": {{"primary": {{"usedPercent": 100, "resetsAt": reset_epoch + 3000, "windowDurationMins": 300}}}}}}"#
+    );
     let vendor = VENDOR
-        .replace(
-            "QUOTAHOLD_CODEX_RESET = 0",
-            &format!("QUOTAHOLD_CODEX_RESET = {account}"),
-        )
+        .replace("QUOTAHOLD_CODEX = False", "QUOTAHOLD_CODEX = True")
         .replace(
             "QUOTAHOLD_CODEX_PROBE_USED = 10",
             "QUOTAHOLD_CODEX_PROBE_USED = 97",
@@ -586,9 +616,11 @@ fn real_iso_quotahold_codex_reports_both_deadlines() {
             r#"{"rateLimits": {"limitId": "codex""#,
             &format!(r#"{{"rateLimitsByLimitId": {side}, "rateLimits": {{"limitId": "codex""#),
         );
-    assert!(vendor.contains(&side.to_string()));
-    let (run, actor) = ask_codex_for_quota(&vendor, account);
+    assert!(vendor.contains(&side));
+    let (run, actor, worker) = ask_codex_for_quota(&vendor, hold_secs);
     wait_for_codex_hold(&run, &actor);
+    let account = worker_reset(&run, &worker, hold_secs);
+    let model = account + 3000;
     let status = status_json(&run, &actor);
     let holds = status["quota_holds"].as_array().unwrap();
     for (group, reset) in [("default", account), (MODEL, model)] {
@@ -600,7 +632,7 @@ fn real_iso_quotahold_codex_reports_both_deadlines() {
     }
 }
 
-fn ask_codex_for_quota(vendor: &str, reset: u64) -> (Run, String) {
+fn ask_codex_for_quota(vendor: &str, hold_secs: u64) -> (Run, String, String) {
     let mut run = start_with_vendor(vendor, None);
     let actor = setup_leader(&mut run);
     let worker = spawn_seat(
@@ -613,7 +645,7 @@ fn ask_codex_for_quota(vendor: &str, reset: u64) -> (Run, String) {
         &run,
         &actor,
         &format!(
-            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{reset}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
+            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{hold_secs}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
     );
     run.typed(&[
@@ -630,7 +662,7 @@ fn ask_codex_for_quota(vendor: &str, reset: u64) -> (Run, String) {
         "--tier",
         "T2",
     ]);
-    (run, actor)
+    (run, actor, worker)
 }
 
 /// A room reading clears the pool's hold through a
@@ -722,20 +754,16 @@ fn quotahold_room_reading_clears_hold_with_real_relay() {
 #[test]
 fn real_iso_quotahold_codex_early_vendor_reset_frees_pool() {
     eprintln!("QUOTAHOLD2 real binary {}", env!("CARGO_BIN_EXE_wefton"));
-    let now = epoch_secs();
-    let reset = now + 600;
+    let hold_secs = 600;
     let vendor = VENDOR
-        .replace(
-            "QUOTAHOLD_CODEX_RESET = 0",
-            &format!("QUOTAHOLD_CODEX_RESET = {reset}"),
-        )
+        .replace("QUOTAHOLD_CODEX = False", "QUOTAHOLD_CODEX = True")
         .replace(
             "QUOTAHOLD_CODEX_EXIT_AFTER_REFUSAL = 0",
             "QUOTAHOLD_CODEX_EXIT_AFTER_REFUSAL = 1",
         );
     assert!(
-        vendor.contains(&format!("QUOTAHOLD_CODEX_RESET = {reset}")),
-        "reset must be baked, or marked turns run normally"
+        vendor.contains("QUOTAHOLD_CODEX = True"),
+        "quota refusal enabled"
     );
     assert!(
         vendor.contains("QUOTAHOLD_CODEX_EXIT_AFTER_REFUSAL = 1"),
@@ -757,7 +785,7 @@ fn real_iso_quotahold_codex_early_vendor_reset_frees_pool() {
         &run,
         &actor,
         &format!(
-            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{reset}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
+            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{hold_secs}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
     );
     run.typed(&[
@@ -775,6 +803,7 @@ fn real_iso_quotahold_codex_early_vendor_reset_frees_pool() {
         "T2",
     ]);
     let hold = wait_for_codex_hold(&run, &actor);
+    let reset = worker_reset(&run, &worker, hold_secs);
     assert_eq!(
         hold["next_eligible_ms"].as_u64(),
         Some(reset * 1000),
@@ -837,13 +866,13 @@ fn start_codex_hold_with_hang() -> (Run, String, String, u64) {
     let hang_secs = 13;
     eprintln!("QUOTAHOLD2 real binary {}", env!("CARGO_BIN_EXE_wefton"));
     let vendor = VENDOR
-        .replace("QUOTAHOLD_CODEX_RESET = 0", "QUOTAHOLD_CODEX_RESET = 1")
+        .replace("QUOTAHOLD_CODEX = False", "QUOTAHOLD_CODEX = True")
         .replace(
             "QUOTAHOLD_CODEX_PROBE_HANG = 0",
             &format!("QUOTAHOLD_CODEX_PROBE_HANG = {hang_secs}"),
         );
     assert!(
-        vendor.contains("QUOTAHOLD_CODEX_RESET = 1"),
+        vendor.contains("QUOTAHOLD_CODEX = True"),
         "quota refusal enabled"
     );
     assert!(vendor.contains(&format!("QUOTAHOLD_CODEX_PROBE_HANG = {hang_secs}")));
@@ -856,12 +885,14 @@ fn start_codex_hold_with_hang() -> (Run, String, String, u64) {
     );
     start_runner(&run, &actor);
     wait_quota_pass(&run, 0);
-    let reset = epoch_secs() + 50;
+    // The vendor can also hang on a usage read during startup. Give
+    // the hold its full window starting with the actual refusal.
+    let hold_secs = 50;
     let task = create_task(
         &run,
         &actor,
         &format!(
-            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{reset}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
+            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{hold_secs}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
     );
     run.typed(&[
@@ -879,6 +910,7 @@ fn start_codex_hold_with_hang() -> (Run, String, String, u64) {
         "T2",
     ]);
     let hold = wait_for_codex_hold(&run, &actor);
+    let reset = worker_reset(&run, &worker, hold_secs);
     assert_eq!(
         hold["next_eligible_ms"].as_u64(),
         Some(reset * 1000),
@@ -1062,12 +1094,12 @@ fn real_iso_quotahold_muse_unknown_probe_keeps_hold_until_reset() {
     );
     start_runner(&run, &actor);
     wait_quota_pass(&run, 0);
-    let reset = epoch_secs() + 25;
+    let hold_secs = 25;
     let task = create_task(
         &run,
         &actor,
         &format!(
-            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{reset}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
+            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:worker:{hold_secs}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
     );
     run.typed(&[
@@ -1085,6 +1117,7 @@ fn real_iso_quotahold_muse_unknown_probe_keeps_hold_until_reset() {
         "T2",
     ]);
     let hold = wait_for_muse_hold(&run, &actor);
+    let reset = worker_reset(&run, &worker, hold_secs);
     assert_eq!(hold["next_eligible_ms"].as_u64(), Some(reset * 1000));
     // Maintenance passes run while held (the step schedule advances), but
     // no probe may clear muse: the hold keeps its reset until the reset.
@@ -1143,13 +1176,9 @@ fn real_iso_quotahold_muse_unknown_probe_keeps_hold_until_reset() {
 #[test]
 fn real_iso_quotahold_codex_little_room_keeps_hold_and_notifies_leader() {
     eprintln!("QUOTAHOLD2 real binary {}", env!("CARGO_BIN_EXE_wefton"));
-    let now = epoch_secs();
-    let reset = now + 600;
+    let hold_secs = 600;
     let vendor = VENDOR
-        .replace(
-            "QUOTAHOLD_CODEX_RESET = 0",
-            &format!("QUOTAHOLD_CODEX_RESET = {reset}"),
-        )
+        .replace("QUOTAHOLD_CODEX = False", "QUOTAHOLD_CODEX = True")
         .replace(
             "QUOTAHOLD_CODEX_EXIT_AFTER_REFUSAL = 0",
             "QUOTAHOLD_CODEX_EXIT_AFTER_REFUSAL = 1",
@@ -1172,7 +1201,7 @@ fn real_iso_quotahold_codex_little_room_keeps_hold_and_notifies_leader() {
         &run,
         &actor,
         &format!(
-            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{reset}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
+            "TIER: T2\nGOAL: QUOTAHOLD-FAIL-RESET:{hold_secs}\nENTRIES: textkit/done.py\nCHECKS: committed.\nLIMITS: textkit only.\nREPORT: done.\n"
         ),
     );
     run.typed(&[
@@ -1190,6 +1219,7 @@ fn real_iso_quotahold_codex_little_room_keeps_hold_and_notifies_leader() {
         "T2",
     ]);
     let hold = wait_for_codex_hold(&run, &actor);
+    let reset = worker_reset(&run, &worker, hold_secs);
     assert_eq!(hold["next_eligible_ms"].as_u64(), Some(reset * 1000));
     make_quota_pass_due(&run, false);
     let deadline = Instant::now() + Duration::from_secs(120);

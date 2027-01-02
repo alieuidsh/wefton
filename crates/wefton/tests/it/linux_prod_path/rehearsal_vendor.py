@@ -349,10 +349,10 @@ def quotahold_f11_line(reset_epoch):
 
 
 # Baked by the quotahold codex tests through string replacement (the usage
-# probe carries no turn text). Zero disables the codex quota script
+# probe carries no turn text). False disables the codex quota script
 # entirely: probes keep answering `{}` (unknown) and marked turns run
 # normally, so other tests' lead and review turns never fail here.
-QUOTAHOLD_CODEX_RESET = 0
+QUOTAHOLD_CODEX = False
 # Baked by the hang/kill tests: the probe sleeps this long before it
 # answers, so the reader times it out (or the runner dies mid-probe).
 QUOTAHOLD_CODEX_PROBE_HANG = 0
@@ -366,7 +366,7 @@ QUOTAHOLD_CODEX_PROBE_USED = 10
 
 
 def quotahold_codex_probe():
-    if QUOTAHOLD_CODEX_RESET <= 0:
+    if not QUOTAHOLD_CODEX:
         return {}
     if QUOTAHOLD_CODEX_PROBE_HANG > 0:
         time.sleep(QUOTAHOLD_CODEX_PROBE_HANG)
@@ -380,7 +380,7 @@ def quotahold_codex_check(turn):
     found = re.search(r"QUOTAHOLD-FAIL-RESET:(\d+)", turn)
     if not found:
         return None
-    if QUOTAHOLD_CODEX_RESET <= 0:
+    if not QUOTAHOLD_CODEX:
         # No baked script (any test but the quotahold codex ones): the
         # marker is another vendor's vocabulary — run the turn normally.
         return None
@@ -390,16 +390,35 @@ def quotahold_codex_check(turn):
     return "resumed" if os.path.isfile("textkit/half.py") else "fail"
 
 
+def quota_reset(seconds, worker):
+    # Workers keep half their work. The other roles have read-only work
+    # folders, so keep the refusal in their own persistent Muse session.
+    if worker:
+        path = "textkit/half.py"
+    else:
+        path = os.path.join(os.environ["XDG_DATA_HOME"], "muse/sessions/quota-refusal")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Opening for append preserves the original timestamp on a retry.
+    with open(path, "a", encoding="utf-8") as out:
+        if worker and not os.fstat(out.fileno()).st_size:
+            out.write("HALF = True\n")
+            out.flush()
+        return os.fstat(out.fileno()).st_mtime_ns // 1_000_000_000 + seconds
+
+
 def quotahold_check(turn):
-    found = re.search(r"QUOTAHOLD-FAIL-RESET:(\d+)", turn)
+    if "QUOTAHOLD-FAIL-RESET:" not in turn:
+        return None
+    # The prompt can include other tasks. Only this role's marker applies.
+    if os.path.isfile("rules.md") or "Role L1 active (dispatcher)" in turn:
+        role = "dispatcher"
+    else:
+        role = "worker" if on_seat_branch() else "reviewer"
+    found = re.search(rf"QUOTAHOLD-FAIL-RESET:{role}:(\d+)", turn)
     if not found:
         return None
-    reset_epoch = int(found.group(1))
+    reset_epoch = quota_reset(int(found.group(1)), role == "worker")
     if time.time() < reset_epoch:
-        if on_seat_branch():
-            os.makedirs("textkit", exist_ok=True)
-            with open("textkit/half.py", "w", encoding="utf-8") as out:
-                out.write("HALF = True\n")
         sys.stderr.write(
             "needs access to create user namespaces\n"
             "SSH configuration projection omitted\n"
@@ -408,7 +427,7 @@ def quotahold_check(turn):
         )
         sys.stderr.flush()
         sys.exit(1)
-    return reset_epoch
+    return role
 
 
 def muse():
@@ -416,13 +435,13 @@ def muse():
     frames = MUSE_FRAMES
     with open(sys.argv[sys.argv.index("--prompt-file") + 1], encoding="utf-8") as prompt:
         turn = prompt.read()
-    quotahold_reset = quotahold_check(turn)
-    if quotahold_reset is not None:
+    resumed = quotahold_check(turn)
+    if resumed is not None:
         tasks = re.findall(r"task_[0-9a-f]{32}", turn)
         task = tasks[-1] if tasks else "task_unknown"
-        if os.path.isfile("rules.md") or "Role L1 active (dispatcher)" in turn:
+        if resumed == "dispatcher":
             text = "DONE: resumed\nRETURN: resumed dispatcher ok\nTASK_REPORT %s: COMPLETE; resumed" % task
-        elif on_seat_branch():
+        elif resumed == "worker":
             assert os.path.isfile("textkit/half.py"), "half work lost across quota hold"
             with open("textkit/done.py", "w", encoding="utf-8") as out:
                 out.write("DONE = True\n")
@@ -491,10 +510,8 @@ def app_server():
             conversation += turn
             quota = quotahold_codex_check(turn)
             if quota == "fail" and on_seat_branch():
-                reset_epoch = int(re.search(r"QUOTAHOLD-FAIL-RESET:(\d+)", turn).group(1))
-                os.makedirs("textkit", exist_ok=True)
-                with open("textkit/half.py", "w", encoding="utf-8") as out:
-                    out.write("HALF = True\n")
+                seconds = int(re.search(r"QUOTAHOLD-FAIL-RESET:(\d+)", turn).group(1))
+                reset_epoch = quota_reset(seconds, worker=True)
                 failed = {"id": "runtime-turn", "status": "failed", "items": [],
                           "error": {"message": "limit hit",
                                     "codexErrorInfo": "usageLimitExceeded"}}

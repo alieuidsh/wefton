@@ -5,6 +5,8 @@ budget file's measured_not_judged map with a reason; the release check
 fails when a scenario is in neither. Missing GNU time keys fail instead
 of parsing as zero.
 """
+import contextlib
+import io
 import json
 import pathlib
 import sys
@@ -72,7 +74,13 @@ class Coverage(unittest.TestCase):
             listed[name] = 'listed by mistake'
         return {'scenarios': scenarios, 'measured_not_judged': listed}
 
-    def run_main(self, budget, measured_result=(1.0, 1.0, 1.0, True, 0.0, 2)):
+    def run_main(self, budget, walls=None):
+        samples = iter(walls or ())
+
+        def sample(binary, args, *rest, **kwargs):
+            wall = next(samples) if walls and args[0] == 'status' else 1.0
+            return mock.Mock(returncode=0, stdout='one\ntwo\n'), wall, 1.0, 1.0
+
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'budget.json'
             path.write_text(json.dumps(budget))
@@ -80,7 +88,7 @@ class Coverage(unittest.TestCase):
             with mock.patch.object(sys, 'argv', argv), mock.patch.object(
                     perf_check, 'fixture',
                     return_value=(pathlib.Path(tmp), 'project-x')), mock.patch.object(
-                    perf_check, 'measure', return_value=measured_result) as measured:
+                    perf_check, 'run', side_effect=sample) as measured:
                 return perf_check.main(), measured
 
     def test_scenario_in_neither_fails_release(self):
@@ -97,25 +105,34 @@ class Coverage(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_covered_budget_passes(self):
-        import contextlib
-        import io
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code, measured = self.run_main(self.budget())
         self.assertEqual(code, 0)
-        self.assertEqual(measured.call_count, len(perf_check.SCENARIOS))
+        self.assertEqual(measured.call_count, 2 * len(perf_check.SCENARIOS))
         self.assertIn('5 judged', out.getvalue())
 
-    def test_unstable_never_decides(self):
-        import contextlib
-        import io
-        # Over budget but unstable: reported, never judged.
+    def test_unstable_wall_budget(self):
+        budget = self.budget()
+        budget['scenarios']['status']['cold']['wall_ms'] = 100
+        for lowest, expected, summary in [
+            (101, 1, '1 over budget; 5 judged'),
+            (100, 0, '4 judged, all within budget'),
+        ]:
+            with self.subTest(lowest=lowest):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code, _ = self.run_main(budget, [lowest] + [200] * 9)
+                self.assertEqual(code, expected, out.getvalue())
+                self.assertIn(summary, out.getvalue())
+                self.assertIn('FAIL perf status' if expected else 'UNSTABLE perf status',
+                              out.getvalue())
+
+    def test_no_stable_measurements_fails(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code, _ = self.run_main(self.budget(), (10 ** 12, 10 ** 12, 10 ** 12,
-                                                   False, 0.5, 10))
+        with mock.patch.object(perf_check, 'SCENARIOS', ('status',)), contextlib.redirect_stdout(out):
+            code, _ = self.run_main(self.budget(), [100] + [200] * 9)
         self.assertEqual(code, 1)
-        self.assertIn('UNSTABLE', out.getvalue())
         self.assertIn('0 judged', out.getvalue())
         self.assertNotIn('all within budget', out.getvalue())
 

@@ -28,6 +28,9 @@ class RealIsoParity(unittest.TestCase):
     def test_passing_ignored_pdf_tests_report_skips(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
+            # --manifest-path selects xtask, but rustup selects the compiler
+            # from the working directory of this temporary workspace.
+            shutil.copyfile(ROOT / "rust-toolchain.toml", root / "rust-toolchain.toml")
             (root / "Cargo.toml").write_text("""[workspace]
 members = ["wefton-library", "wefton-isolation-backends"]
 [package]

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::bounded::{BoundedOutcome, BoundedSpec, BoundedStdin, run_bounded};
+use wefton_contracts::child_env::PERSON_FOLDER_VAR_NAMES;
 use wefton_execution_ports::process::ProcessSpawnRequest;
 use wefton_execution_ports::runner_host::{RunnerUnitStart, RunnerUnitStatus};
 use wefton_foundation::core_error::{ErrorCode, JsonValue, WeftonError};
@@ -25,6 +26,18 @@ pub const RUNNER_UNIT_PREFIX: &str = "wefton-runner-";
 pub const RESUME_UNIT_PREFIX: &str = "wefton-resume-";
 pub const RUNNER_UNIT_ENV: &str = "WEFTON_RUNNER_UNIT";
 pub const RESUME_UNIT_HEADER: &str = "# wefton-resume-unit 1\n";
+
+// HOME is a base variable. A folder absent from the shell must also
+// be absent from the unit, even if the manager has a value for it.
+// XDG_RUNTIME_DIR is no such choice: the session gives it, and the manager
+// knows the right one when a shell (su, cron) has none.
+fn runner_folders() -> impl Iterator<Item = &'static str> {
+    std::iter::once("HOME").chain(
+        PERSON_FOLDER_VAR_NAMES
+            .into_iter()
+            .filter(|name| *name != "XDG_RUNTIME_DIR"),
+    )
+}
 
 /// Restart budget enforced by systemd on every per-project runner unit.
 pub const RUNNER_START_LIMIT_BURST: u32 = 5;
@@ -455,6 +468,10 @@ fn valid_env_key(key: &str) -> bool {
 
 /// Quote one argument for systemd `ExecStart=` / `ExecStopPost=`.
 pub fn systemd_escape_arg(value: &str) -> Result<String, WeftonError> {
+    systemd_quote(value, true)
+}
+
+fn systemd_quote(value: &str, expand_dollars: bool) -> Result<String, WeftonError> {
     if value.contains(['\0', '\r', '\n']) {
         return Err(invalid_err(
             "systemd_arg_invalid",
@@ -468,7 +485,7 @@ pub fn systemd_escape_arg(value: &str) -> Result<String, WeftonError> {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '%' => out.push_str("%%"),
-            '$' => out.push_str("$$"),
+            '$' if expand_dollars => out.push_str("$$"),
             _ => out.push(ch),
         }
     }
@@ -824,6 +841,14 @@ pub fn start_runner_unit(
         crate::tree_supervision::test_owner::hand_on(&mut environment);
         environment
     };
+    // UnsetEnvironment applies after manager inheritance, including on a
+    // restart. Keep this mandatory even on the retry without backoff.
+    let missing: Vec<_> = runner_folders()
+        .filter(|key| !environment.contains_key(*key))
+        .collect();
+    if !missing.is_empty() {
+        setenv_args.push(format!("--property=UnsetEnvironment={}", missing.join(" ")));
+    }
     for (key, value) in environment {
         if valid_env_key(key) && key != RUNNER_UNIT_ENV {
             // systemd-run itself must reach a live bus: when the person's
@@ -1005,6 +1030,29 @@ fn resume_unit_header(data_dir: &Path) -> String {
 }
 
 pub fn resume_unit_content(exe: &Path, data_dir: &Path) -> Result<String, WeftonError> {
+    let mut folders = String::new();
+    for name in runner_folders() {
+        if let Ok(value) = std::env::var(name) {
+            // Environment= expands % specifiers, but leaves $ literal.
+            let assignment = systemd_quote(&format!("{name}={value}"), false)?;
+            folders.push_str(&format!("Environment={assignment}\n"));
+        } else {
+            folders.push_str(&format!("UnsetEnvironment={name}\n"));
+        }
+    }
+    let unit = resume_unit(exe, data_dir, &folders)?;
+    if unit.len() as u64 > MAX_UNIT {
+        return Err(invalid_err(
+            "resume_unit_invalid",
+            "login unit exceeds 64 KiB",
+        ));
+    }
+    Ok(unit)
+}
+
+const MAX_UNIT: u64 = 64 * 1024;
+
+fn resume_unit(exe: &Path, data_dir: &Path, folders: &str) -> Result<String, WeftonError> {
     let root = canonical(data_dir);
     let exe_str = exe
         .to_str()
@@ -1019,9 +1067,59 @@ pub fn resume_unit_content(exe: &Path, data_dir: &Path) -> Result<String, Wefton
         systemd_escape_arg(root_str)?,
     );
     Ok(format!(
-        "{header}[Unit]\nDescription=Resume Wefton runners for {}\nAfter=default.target\n\n[Service]\nType=oneshot\nExecStart={exec}\n\n[Install]\nWantedBy=default.target\n",
+        "{header}[Unit]\nDescription=Resume Wefton runners for {}\nAfter=default.target\n\n[Service]\nType=oneshot\n{folders}ExecStart={exec}\n\n[Install]\nWantedBy=default.target\n",
         root.display().to_string().replace(['\r', '\n'], " "),
     ))
+}
+
+/// A different shell may uninstall. Require the exact unit for this
+/// executable and data folder, allowing only the generated folder
+/// directives in order, or the original 0.1.0 unit without them.
+pub fn matches_resume_unit(exe: &Path, data_dir: &Path, bytes: &[u8]) -> bool {
+    if bytes.len() as u64 > MAX_UNIT {
+        return false;
+    }
+    let (Ok(unit), Ok(template)) = (std::str::from_utf8(bytes), resume_unit(exe, data_dir, "\0"))
+    else {
+        return false;
+    };
+    let Some((before, after)) = template.split_once('\0') else {
+        return false;
+    };
+    let Some(mut lines) = unit
+        .strip_prefix(before)
+        .and_then(|s| s.strip_suffix(after))
+    else {
+        return false;
+    };
+    if lines.is_empty() {
+        return true;
+    }
+    for name in runner_folders() {
+        let Some((line, rest)) = lines.split_once('\n') else {
+            return false;
+        };
+        lines = rest;
+        if line == format!("UnsetEnvironment={name}") {
+            continue;
+        }
+        let Some(value) = line
+            .strip_prefix(&format!("Environment=\"{name}="))
+            .and_then(|s| s.strip_suffix('"'))
+        else {
+            return false;
+        };
+        let mut chars = value.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '"' | '\r' | '\0' => return false,
+                '%' if chars.next() != Some('%') => return false,
+                '\\' if !matches!(chars.next(), Some('\\' | '"')) => return false,
+                _ => {}
+            }
+        }
+    }
+    lines.is_empty()
 }
 
 fn atomic_write_file(path: &Path, content: &[u8], private: bool) -> Result<(), WeftonError> {
@@ -1107,7 +1205,6 @@ pub fn is_owned_resume_unit(path: &Path, data_dir: &Path) -> bool {
     };
     #[allow(unsafe_code)]
     let uid = unsafe { libc::geteuid() };
-    const MAX_UNIT: u64 = 64 * 1024;
     if !meta.is_file() || meta.uid() != uid || meta.len() > MAX_UNIT {
         return false;
     }
@@ -1376,6 +1473,45 @@ mod tests {
     }
 
     #[test]
+    fn login_folders_keep_unit_ownership_exact_across_shells_and_upgrades() {
+        let exe = Path::new("/usr/bin/wefton");
+        let data = Path::new("/data/one");
+        let matches = |text: &str| matches_resume_unit(exe, data, text.as_bytes());
+        assert!(matches(&resume_unit(exe, data, "").unwrap()));
+        let value = systemd_quote("XDG_DATA_HOME=/path with spaces/a\"b\\c%d$e", false).unwrap();
+        assert_eq!(value, r#""XDG_DATA_HOME=/path with spaces/a\"b\\c%%d$e""#);
+        let mut env = String::from("Environment=\"HOME=/srv/test\"\n");
+        for name in runner_folders().skip(1) {
+            if name == "XDG_DATA_HOME" {
+                env.push_str(&format!("Environment={value}\n"));
+            } else {
+                env.push_str(&format!("UnsetEnvironment={name}\n"));
+            }
+        }
+        let text = resume_unit(exe, data, &env).unwrap();
+        assert!(matches(&text));
+        for edited in [
+            text.replace("/usr/bin/wefton", "/usr/bin/other"),
+            text.replace("%%d", "%d"),
+            text.replace("HOME=/srv/test", "HOME=/srv/test\" \"OTHER=1"),
+            text.replace("XDG_DATA_HOME", "OTHER"),
+            text.replace("ExecStart=", "Environment=OTHER=1\nExecStart="),
+            text.replace("UnsetEnvironment=XDG_STATE_HOME\n", ""),
+            format!("{text}# personal\n"),
+        ] {
+            assert!(!matches(&edited), "{edited}");
+        }
+    }
+
+    #[test]
+    fn runner_folders_leave_the_session_folder_to_the_manager() {
+        assert!(!runner_folders().any(|name| name == "XDG_RUNTIME_DIR"));
+        for name in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CODEX_HOME"] {
+            assert!(runner_folders().any(|folder| folder == name), "{name}");
+        }
+    }
+
+    #[test]
     fn manager_version_parses_systemd_version_line() {
         assert_eq!(
             parse_manager_version("systemd 252 (252.26-1~deb12u1)\n+PAM +AUDIT"),
@@ -1592,6 +1728,12 @@ mod tests {
         assert_eq!(started.pid, 424242);
         let calls = standin.run_calls();
         assert_eq!(calls.len(), 2, "refused, then started again: {calls:?}");
+        let unset = format!(
+            "UnsetEnvironment={}",
+            runner_folders().collect::<Vec<_>>().join(" ")
+        );
+        assert!(calls.iter().all(|call| call.contains(&unset)));
+        assert!(calls.iter().all(|call| !call.contains("XDG_RUNTIME_DIR")));
         assert!(
             calls[0].contains("X-Wefton-Invented-1"),
             "first tries it: {}",

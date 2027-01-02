@@ -9,6 +9,7 @@ It follows the Keep a Changelog layout.
 
 ### Fixed
 
+- Reviews and other background work could fail to start when the shell and user services used different settings folders. The background runner now uses the folders of the shell that started it. If the runner is already running, use `wefton runner stop` and start it again. If you use start at login, turn it on again to update its settings.
 - The signed runtime list renews automatically again. The renewal job failed while removing passwordless sudo before any vendor program runs; it now removes it and checks that it is gone.
 - Public CI checks pass again. A release draft now requires a successful CI run for the exact commit being released.
 - The release export runs the public CI checks first and shuts down every process it starts, even if a check fails or times out.
@@ -54,6 +55,7 @@ It follows the Keep a Changelog layout.
 
 ### 修正
 
+- 當 shell 與使用者服務使用不同的設定資料夾時，審查和其他背景工作可能無法啟動。背景執行器現在會沿用啟動它的 shell 所用的資料夾。若執行器已在執行，請先執行 `wefton runner stop` 再重新啟動。若使用登入時自動啟動的功能，請重新開啟這項功能以更新設定。
 - 已簽署的執行環境清單恢復自動續期。續期作業原本在執行任何廠商程式前移除免密碼 sudo 時失敗；現在會確實移除，並檢查已經移除。
 - 公開的 CI 檢查已恢復正常。建立發行草稿前，預定發行的同一筆提交必須通過 CI 檢查。
 - 匯出發行版本前會先執行公開的 CI 檢查。即使檢查失敗或逾時，匯出工具也會結束它啟動的所有程序。

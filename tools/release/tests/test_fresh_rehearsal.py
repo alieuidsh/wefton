@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 import types
 import unittest
 from unittest import mock
@@ -63,9 +64,14 @@ EXAMPLES = ('make_test_release_envelope', 'check_release_runtime_list')
 @functools.cache
 def build_examples():
     """Build tools that the Python tests need to execute on this machine."""
+    # 'rustup which' returns Cargo itself, bypassing the proxy that sets
+    # RUSTUP_TOOLCHAIN for rustc invocations in dependency directories.
+    with (ROOT / 'rust-toolchain.toml').open('rb') as stream:
+        channel = tomllib.load(stream)['toolchain']['channel']
+    env = dict(os.environ, RUSTUP_TOOLCHAIN=channel)
     cargo = os.environ.get('CARGO')
     if not cargo and shutil.which('rustup'):
-        found = subprocess.run(['rustup', 'which', 'cargo'], cwd=ROOT,
+        found = subprocess.run(['rustup', 'which', 'cargo'], cwd=ROOT, env=env,
                                capture_output=True, text=True, timeout=30)
         if found.returncode:
             return {}, 'the repository Rust toolchain is unavailable locally'
@@ -77,7 +83,7 @@ def build_examples():
                '--message-format=json']
     for example in EXAMPLES:
         command.extend(('--example', example))
-    built = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=900)
+    built = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=900)
     if built.returncode and ('offline mode' in built.stderr and
                              ('no matching package' in built.stderr or
                               'attempting to make an HTTP request' in built.stderr)):

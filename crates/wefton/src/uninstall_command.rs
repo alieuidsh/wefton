@@ -223,10 +223,9 @@ impl Plan {
         let owned = if !unit.starts_with(data)
             && !link.starts_with(data)
             && let Ok(entry) = &service
-            && let Ok(expected) = runner_unit::resume_unit_content(exe, data)
-            && entry.stat.len() == expected.len() as u64
+            && entry.stat.len() <= RECORD_MAX_BYTES
         {
-            entry.read(expected.len() as u64)? == expected.as_bytes()
+            runner_unit::matches_resume_unit(exe, data, &entry.read(RECORD_MAX_BYTES)?)
         } else {
             false
         };

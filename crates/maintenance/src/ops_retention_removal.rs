@@ -139,6 +139,9 @@ pub(crate) fn remove_manual(
     path: &Path,
     expected: &EntryIdentity,
 ) -> Result<(), WeftonError> {
+    // An earlier file of this pass may have stopped half way on a busy
+    // store and been left for later: finish it before its record is reused.
+    recover_manual(store, boundary)?;
     remove(store, boundary, path, expected, MANUAL)
 }
 

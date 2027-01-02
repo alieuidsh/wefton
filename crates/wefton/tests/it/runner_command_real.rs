@@ -818,7 +818,15 @@ fn ends_when_data_dir_removed(interval: Option<&str>) {
     let mut daemon = spawn_runner_daemon(&f, interval);
     wait_alive_rounds(&f, 2);
     // The folder goes away; the next round must end the daemon, not rebuild it.
-    std::fs::remove_dir_all(&f.data).unwrap();
+    // The daemon may write a file while the removal walks: remove again.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while let Err(error) = std::fs::remove_dir_all(&f.data) {
+        match error.kind() {
+            std::io::ErrorKind::NotFound => break,
+            std::io::ErrorKind::DirectoryNotEmpty if std::time::Instant::now() < end => {}
+            _ => panic!("cannot remove the data folder: {error}"),
+        }
+    }
     let exited = wait_daemon_exit(&mut daemon, 60);
     let out = daemon.wait_with_output().unwrap();
     assert!(

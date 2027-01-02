@@ -40,6 +40,18 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - name: Install bubblewrap and allow it on this disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Use the pinned toolchain in every folder
+        # The runner's default is the newest stable. A build that starts outside
+        # this checkout would take that one and mix two compilers in target/.
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
       - name: Fetch the locked dependencies
         run: cargo fetch --locked
       - name: Install the pinned test runner

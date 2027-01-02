@@ -199,6 +199,22 @@ fn installed_wefton_find_bounds_slow_git_discovery_and_large_absent_tree_with_wo
     use std::collections::BTreeSet;
     use std::time::{Duration, Instant};
 
+    if std::env::var_os("WEFTON_TEST_DISCOVERY_CHILD").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let mut child = wefton_testkit::command_from(std::env::current_exe().unwrap());
+        child.args(["--exact", "ci_code_index_containment::installed_wefton_find_bounds_slow_git_discovery_and_large_absent_tree_with_working_cursor", "--nocapture"])
+            .env("WEFTON_TEST_DISCOVERY_CHILD", "1")
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"));
+        let out =
+            crate::harness::ext::run_command_timeout(&mut child, Duration::from_secs(45)).unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
     let tmp = crate::ci_code_index_scratch::ScratchDir::new("ci10-discovery-dl");
     let root = tmp.path.canonicalize().unwrap();
     let data = root.join("data");
@@ -269,14 +285,21 @@ exit 1
     let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
     let slow_path = format!("{}:{base_path}", fake_bin.display());
 
-    // The cursor digest binds the exclusion policy, which expands `$HOME`:
-    // both children below compute with the same home the in-process oracle
-    // used, or their checkpoints can never be equal to its. An empty home
-    // matches the engine's skip-if-empty rule on both sides.
-    let oracle_home = std::env::var_os("HOME").unwrap_or_default();
-    let slow_out = crate::harness::ext::wefton_command_from(&wefton_bin)
-        .env_remove("META_API_KEY")
-        .env("HOME", &oracle_home)
+    // Both the manual clock and the installed program must expand the
+    // same protected paths. The test launcher normally removes XDG paths.
+    let find = || {
+        let mut cmd = crate::harness::ext::wefton_command_from(&wefton_bin);
+        cmd.env_remove("META_API_KEY");
+        for key in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            } else {
+                cmd.env_remove(key);
+            }
+        }
+        cmd
+    };
+    let slow_out = find()
         .env("PATH", &slow_path)
         .args([
             "find",
@@ -344,9 +367,7 @@ exit 1
     let mut seen: Vec<String> = Vec::new();
     let mut pages = 0usize;
     loop {
-        let out = crate::harness::ext::wefton_command_from(&wefton_bin)
-            .env_remove("META_API_KEY")
-            .env("HOME", &oracle_home)
+        let out = find()
             .args([
                 "find",
                 "files",

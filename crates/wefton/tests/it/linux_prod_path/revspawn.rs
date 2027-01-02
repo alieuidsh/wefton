@@ -1688,8 +1688,7 @@ fn sampled_review(scenario: Sample) {
     while !envelope.join("scratch/files/hold-ready").is_file() {
         assert!(
             start.elapsed() < Duration::from_secs(60),
-            "reviewer never started: {:?}",
-            rows(&rig.root, PROJECT, "runs")
+            "reviewer never signalled readiness for {request}"
         );
         std::thread::sleep(Duration::from_millis(100));
     }

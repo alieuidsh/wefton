@@ -1598,7 +1598,7 @@ test -e /run/wefton-worker/cli.sock && echo SOCKET-LEAK || echo no-socket
 test -e /run/wefton-index && echo INDEX-LEAK || echo no-index
 test -e /host && echo HOST-LEAK || echo no-host
 test -e /run/wefton-sandbox && echo mark-present || echo MARK-MISSING
-find / -maxdepth 5 -name '*.sock' -print 2>/dev/null | grep . && echo SOCK-FOUND || echo no-socks
+find / -maxdepth 5 -xtype s -print 2>/dev/null | grep . && echo SOCK-FOUND || echo no-socks
 echo '--- SECTION search ---'
 {bin} search shared_target --source code --json; echo 'rc='$?
 echo '--- SECTION relations ---'

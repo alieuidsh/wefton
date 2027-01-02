@@ -231,17 +231,19 @@ case "$1" in
   project) echo '{"id": "project_perf_test"}';;
   task) echo '{"taskId": "task_perf_test"}';;
   mcp) cat >/dev/null; printf 'f1\\nf2\\n';;
-  *) {body};;
+  status) {body};;
 esac
 '''
-        # A busy host still finishes; wait for the check instead of a short limit.
-        # A longer pause stays stable under load, so the slow case is judged.
+        # Only status exceeds its budget. An unstable scenario gets up to
+        # ten samples, so sleeping in all three unmatched commands alone
+        # could consume the entire 300 seconds.
         code, report = self.check('perf', self.archive(script=fake), timeout=300)
         self.assertEqual(code, 0, report)
         self.assertIn('PASS    perf', report)
         code, report = self.check('perf', self.archive(body='sleep 10', script=fake), timeout=300)
         self.assertEqual(code, 1, report)
         self.assertIn('FAIL    perf', report)
+        self.assertIn('1 over budget', report)
 
 
 if __name__ == '__main__':

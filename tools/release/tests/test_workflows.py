@@ -49,9 +49,13 @@ class Workflows(unittest.TestCase):
 
     # Setup commands the disposable runner needs and the rehearsal never
     # runs. Each line is named alone, so an added line fails the test.
-    SETUP_COMMANDS = ('sudo apt-get update',
-                      'sudo apt-get install -y --no-install-recommends bubblewrap',
-                      'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0',
+    BUBBLEWRAP = ('sudo apt-get update',
+                  'sudo apt-get install -y --no-install-recommends bubblewrap',
+                  'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0')
+    SETUP_COMMANDS = (*BUBBLEWRAP, *BUBBLEWRAP,  # lint and test
+                      r"""channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)""",
+                      'test -n "$channel"',
+                      'echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"',
                       'cargo install cargo-deny --locked --version 0.20.2',
                       # Twice: the test jobs run the sets with it, and the
                       # lint job proves the set/test parity with it.

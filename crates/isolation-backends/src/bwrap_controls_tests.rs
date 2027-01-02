@@ -393,6 +393,14 @@ fn native_bubblewrap_denies_keyctl_read_of_launcher_key() {
         ),
     }
 
+    // Exercise a service's private session even on a developer login.
+    // SAFETY: KEYCTL_JOIN_SESSION_KEYRING with a null name creates an
+    // anonymous session for the calling test thread. No pointers are read.
+    #[allow(unsafe_code)]
+    let session =
+        unsafe { libc::syscall(libc::SYS_keyctl, 1usize, 0usize, 0usize, 0usize, 0usize) };
+    assert!(session > 0, "could not create the fixture session");
+
     // Use a named key for this test so it can be unlinked with the public backend.
     let mut random = [0; 16];
     getrandom::fill(&mut random).unwrap();
@@ -415,6 +423,14 @@ fn native_bubblewrap_denies_keyctl_read_of_launcher_key() {
     let _cleanup = Cleanup(root);
     let identity = wefton_foundation::sha256_hex(root.as_os_str().as_encoded_bytes());
     let description = std::ffi::CString::new(format!("wefton:{identity}:test-probe")).unwrap();
+    // A service session can search the user keyring without possessing it.
+    // The real launcher links it to the reading thread on EACCES. Check
+    // that path, then verify the exact serial handed to the sandbox below.
+    let read = wefton_host_state::signin_store::read_named_api_key(root, "test-probe").unwrap();
+    assert!(
+        read.as_deref() == Some(value.as_bytes()),
+        "fixture read failed"
+    );
     let serial = read_key_serial(&description, value.as_bytes());
 
     let script = "import ctypes, errno, sys\nlibc = ctypes.CDLL(None, use_errno=True)\nnumber, serial = map(int, sys.argv[1:])\nassert libc.syscall(number, 11, serial, 0, 0) == -1 and ctypes.get_errno() == errno.EPERM\n";

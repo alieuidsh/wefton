@@ -142,39 +142,55 @@ fn redfull_p1_probe_survives_fd_exhaustion() {
     // reports false on a kernel that HAS scope (ABI 7 here), so a
     // shared-network turn would run UNSCOPED (fail-open) while doctor (run
     // later, fds freed) says scoped. GET_ABI stays correct under exhaustion.
+    use rustix::process::{Resource, getrlimit, setrlimit};
     use wefton_isolation_backends::desktop_launch::landlock_scoping_available;
-    if !landlock_scoping_available() {
-        eprintln!("SKIP: kernel lacks Landlock scoping");
-        return; // old kernel without scope: nothing to prove here
+    use wefton_process::bounded::{BoundedSpec, BoundedStdin, run_bounded};
+    const CHILD: &str = "WEFTON_TEST_EMFILE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Lowering RLIMIT_NOFILE in this process would starve sibling tests.
+        let name = "app_entry::seat_network::tests::redfull_p1_probe_survives_fd_exhaustion";
+        let result = run_bounded(BoundedSpec {
+            program: std::env::current_exe().unwrap().to_str().unwrap().into(),
+            args: vec!["--exact".into(), name.into(), "--nocapture".into()],
+            env: [(CHILD.into(), "1".into())].into(),
+            cwd: std::env::current_dir().unwrap(),
+            stdin: BoundedStdin::Null,
+            timeout: std::time::Duration::from_secs(15),
+            cleanup: std::time::Duration::from_secs(2),
+            max_output: 8192,
+            stdout_cap: 4096,
+            stderr_cap: 4096,
+            appcontainer_sid: None,
+        });
+        assert!(
+            result.exit_code() == Some(0)
+                && String::from_utf8_lossy(&result.stdout).contains("probe checked under EMFILE"),
+            "child: {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
     }
+    let before = landlock_scoping_available();
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.current = Some(limit.current.unwrap_or(128).min(128));
+    setrlimit(Resource::Nofile, limit).unwrap();
     let mut held = Vec::new();
     let mut last_errno = None;
-    loop {
+    for _ in 0..=128 {
         match std::fs::File::open("/dev/null") {
-            Ok(f) => {
-                held.push(f);
-                if held.len() > 50000 {
-                    break;
-                }
-            }
-            Err(e) => {
-                last_errno = e.raw_os_error();
+            Ok(file) => held.push(file),
+            Err(error) => {
+                last_errno = error.raw_os_error();
                 break;
             }
         }
     }
-    assert_eq!(
-        last_errno,
-        Some(24),
-        "sanity: must hit EMFILE (24), got {last_errno:?} with {} fds",
-        held.len()
-    );
     let during = landlock_scoping_available();
     drop(held);
-    assert!(
-        during,
-        "probe fail-open under EMFILE: kernel HAS scope (pre-check true) but probe says false during exhaustion; use GET_ABI (fd-free) per task"
-    );
+    assert_eq!(last_errno, Some(libc::EMFILE));
+    assert_eq!(during, before, "scoping probe changed under EMFILE");
+    println!("probe checked under EMFILE");
 }
 
 #[test]

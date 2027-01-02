@@ -109,14 +109,24 @@ fn real_iso_sandbox_limits_parser_child_runs_in_a_scoped_sandbox() {
         )
     });
     let marker = root.to_string_lossy().into_owned();
-    let end = Instant::now() + Duration::from_secs(60);
-    let found = loop {
-        let found = pids_with_cmdline(&marker);
-        if !found.is_empty() || Instant::now() >= end {
-            break found;
+    // The launcher starts in the caller's group and moves itself into the
+    // scope: a busy host shows it before the move. Wait for the move, and
+    // below judge what was there last.
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut found = Vec::new();
+    while Instant::now() < end {
+        let now = pids_with_cmdline(&marker);
+        if !now.is_empty() {
+            let scoped = now.iter().all(|pid| {
+                cgroup_of(*pid).is_some_and(|(cgroup, _, _)| cgroup.contains("wefton-bwrap-"))
+            });
+            found = now;
+            if scoped {
+                break;
+            }
         }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert!(!found.is_empty(), "the parser child never appeared");
     for pid in &found {
         let Some((cgroup, memory, pids)) = cgroup_of(*pid) else {
