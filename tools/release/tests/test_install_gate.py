@@ -15,12 +15,18 @@ READMES = ('README.md', 'README.zh-TW.md')
 INSTALL = ('INSTALL_FOR_AGENTS.md',)
 VERIFY = ('docs/release-verification.md', 'docs/release-verification.zh-TW.md')
 ARTIFACTS = (ARCHIVE, 'install.sh', 'runtime-list.json')
+QUICK = f'''(cd "$(mktemp -d)" &&
+  U={ORIGIN} &&
+  curl -fsSLO "$U/install.sh" && curl -fsSLO "$U/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sh install.sh)
+'''
 
 
 def block(name):
     return next(part.split('```', 1)[0] for part in
                 (ROOT / name).read_text().split('```sh\n')[1:]
-                if 'sha256sum --check' in part.split('```', 1)[0])
+                if '_SUM=$(awk' in part.split('```', 1)[0])
 
 
 OWNER_STEPS = (ROOT.parent / 'OWNER-RELEASE.md',)
@@ -115,17 +121,33 @@ esac
         return self.run_text(text, **options)
 
     def test_install_surfaces_use_the_same_block(self):
-        # The READMEs publish the quick install. The agent guide carries
-        # the checked alternative exercised by the checksum tests below.
+        # The READMEs publish the quick install: download, check, run. The
+        # agent guide carries the longer form of the checksum tests below.
         for name in READMES:
             with self.subTest(name=name):
                 blocks = (ROOT / name).read_text().split('```sh\n')[1:]
-                commands = [b.split('```', 1)[0] for b in blocks if b.startswith('curl ')]
-                self.assertEqual(commands, [f'curl -fsSL {ORIGIN}/install.sh | sh\n'])
+                commands = [b.split('```', 1)[0] for b in blocks if 'install.sh' in b]
+                self.assertEqual(commands, [QUICK])
                 done = self.run_text(commands[0])
                 self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertEqual(done.stdout.splitlines(), ['INSTALLER-RAN'])
+                self.assertEqual(done.stdout.splitlines(), ['install.sh: OK', 'INSTALLER-RAN'])
+        for name in VERIFY:
+            self.assertIn('```sh\n' + QUICK + '```', (ROOT / name).read_text(), name)
         self.assertEqual(block(VERIFY[0]), block(VERIFY[1]))
+
+    def test_quick_install_runs_nothing_that_was_not_checked(self):
+        cases = {'changed installer': {'changed': 'install.sh'},
+                 'no checksum for it': {'manifest': (ARCHIVE,)},
+                 'empty checksum file': {'empty_manifest': True}}
+        for name, options in cases.items():
+            with self.subTest(name=name):
+                done = self.run_text(QUICK, **options)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertNotIn('INSTALLER-RAN', done.stdout)
+        # A failed download must end with an error, not with an empty script.
+        done = self.run_text(QUICK.replace(ORIGIN, 'https://example.invalid'))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn('INSTALLER-RAN', done.stdout)
 
     @unittest.skipUnless(HAVE_OWNER, NEEDS_OWNER)
     def test_owner_steps_use_the_same_check_core_and_tail(self):

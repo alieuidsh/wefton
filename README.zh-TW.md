@@ -46,7 +46,11 @@ sudo apt update && sudo apt install -y git curl bubblewrap xvfb xauth dbus-daemo
 ```
 
 ```sh
-curl -fsSL https://github.com/alieuidsh/wefton/releases/latest/download/install.sh | sh
+(cd "$(mktemp -d)" &&
+  U=https://github.com/alieuidsh/wefton/releases/latest/download &&
+  curl -fsSLO "$U/install.sh" && curl -fsSLO "$U/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sh install.sh)
 ```
 
 wefton 會裝在 `~/.local/bin`。安裝程式最後會印出 `wefton setup`；如果它的上一行是 `export PATH=` 開頭，先執行那一整行。接著進到至少有一個 commit 的 Git 專案，執行：

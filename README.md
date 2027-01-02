@@ -46,7 +46,11 @@ sudo apt update && sudo apt install -y git curl bubblewrap xvfb xauth dbus-daemo
 ```
 
 ```sh
-curl -fsSL https://github.com/alieuidsh/wefton/releases/latest/download/install.sh | sh
+(cd "$(mktemp -d)" &&
+  U=https://github.com/alieuidsh/wefton/releases/latest/download &&
+  curl -fsSLO "$U/install.sh" && curl -fsSLO "$U/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sh install.sh)
 ```
 
 wefton installs in `~/.local/bin`. The installer prints `wefton setup` last. If the line above it starts with `export PATH=`, run that whole line first. Then go to a Git project with at least one commit and run:

@@ -553,7 +553,11 @@ fn install_docs_zh_tw_download_step_matches_english() {
     for suffix in ["", ".zh-TW"] {
         let file = format!("README{suffix}.md");
         let text = std::fs::read_to_string(root.join(&file)).unwrap();
-        let command = "curl -fsSL https://github.com/alieuidsh/wefton/releases/latest/download/install.sh | sh";
+        let command = r#"(cd "$(mktemp -d)" &&
+  U=https://github.com/alieuidsh/wefton/releases/latest/download &&
+  curl -fsSLO "$U/install.sh" && curl -fsSLO "$U/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sh install.sh)"#;
         assert!(text.contains(&format!("```sh\n{command}\n```")), "{file}");
         assert!(
             text.contains(&format!("](docs/release-verification{suffix}.md)")),

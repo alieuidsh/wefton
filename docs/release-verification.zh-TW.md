@@ -3,10 +3,14 @@
 [English](release-verification.md)
 
 ```sh
-curl -fsSL https://github.com/alieuidsh/wefton/releases/latest/download/install.sh | sh
+(cd "$(mktemp -d)" &&
+  U=https://github.com/alieuidsh/wefton/releases/latest/download &&
+  curl -fsSLO "$U/install.sh" && curl -fsSLO "$U/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sh install.sh)
 ```
 
-這會執行 GitHub 提供的安裝程式，並依公布的校驗碼核對 Linux 壓縮檔。若要指定版本，請把 `| sh` 改為 `| sh -s -- --version v0.1.1`。視需要依提示設定 PATH，再執行 `wefton setup`。
+這會先依公布的校驗碼核對安裝程式，相符才執行；安裝程式再用同樣方式核對 Linux 壓縮檔。若要指定版本，請把最後一行改為 `sh install.sh --version v0.1.1)`。視需要依提示設定 PATH，再執行 `wefton setup`。
 
 ## 安裝前先驗證安裝程式與壓縮檔
 

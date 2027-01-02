@@ -3,10 +3,14 @@
 [繁體中文](release-verification.zh-TW.md)
 
 ```sh
-curl -fsSL https://github.com/alieuidsh/wefton/releases/latest/download/install.sh | sh
+(cd "$(mktemp -d)" &&
+  U=https://github.com/alieuidsh/wefton/releases/latest/download &&
+  curl -fsSLO "$U/install.sh" && curl -fsSLO "$U/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  sh install.sh)
 ```
 
-This runs the installer delivered by GitHub and checks the Linux archive against the published checksum. To pin the archive, replace `| sh` with `| sh -s -- --version v0.1.1`. Follow the printed PATH step if needed, then run `wefton setup`.
+This checks the installer against the published checksum and then runs it; the installer checks the Linux archive the same way. To pin the archive, end the last line with `sh install.sh --version v0.1.1)`. Follow the printed PATH step if needed, then run `wefton setup`.
 
 ## Verify the installer and archive before installing
 
